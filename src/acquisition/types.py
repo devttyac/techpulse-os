@@ -1,7 +1,7 @@
-"""TP11 typed complete-source handoff; only reviewed HTML profiles are routed.
+"""TP11/TP35 typed complete-source handoff for reviewed HTML/PDF profiles.
 
 The returned unit is a candidate until EvidenceStore.save repeats admission.
-No source profile ships enabled and no other source kind borrows the HTML path.
+No source profile ships enabled; research papers use a separate PDF path.
 """
 
 from dataclasses import dataclass
@@ -11,7 +11,9 @@ from urllib.parse import urlsplit
 
 from src.acquisition import readiness
 from src.acquisition.html import extract_html
-from src.acquisition.publication import assess_publication
+from src.acquisition.pdf import extract_pdf
+from src.acquisition.pdf_validation import inspect_paper_structure
+from src.acquisition.publication import assess_publication, assess_pdf_publication
 from src.evidence_contracts import (AcquisitionRecipe, CompletionCheck,
                                     CompletionEvidence, SourceUnit, build_source_unit)
 
@@ -47,7 +49,6 @@ def prepare_complete_unit(candidate, profile_id, article_id, window, zone_rules)
             or not set(fetched.safe_headers) <= {"content-type", "content-length"}
             or any(type(value) is not str or len(value) > 16384
                    for value in fetched.safe_headers.values())
-            or not fetched.safe_headers.get("content-type", "").lower().startswith("text/html")
             or candidate.publication is None or not candidate.publication.eligible):
         return _unready("incomplete_candidate")
     try:
@@ -70,16 +71,19 @@ def prepare_complete_unit(candidate, profile_id, article_id, window, zone_rules)
         # One HTML article cannot establish a documentation page set. A
         # separately reviewed HTML page-set/context validator is required.
         return _unready("page_set_validator_unavailable")
+    if profile.get("source_kind") == "research_paper":
+        return _prepare_pdf(candidate, profile, record, article_id, window, zone_rules)
     if profile.get("source_kind") not in _HTML_KINDS:
         return _unready("unsupported_source_kind")
+    if not fetched.safe_headers.get("content-type", "").lower().startswith("text/html"):
+        return _unready("incomplete_candidate")
     fixture = readiness.assess_profile_fixture(profile, record.get("current_binding"),
                                                record.get("fixture_observation"))
     if not fixture.fixture_policy_passed:
         return _unready(fixture.reason)
     if (not readiness._text_matches(record.get("rights_document"),
                                     profile["rights"]["evidence_sha256"])
-            or not readiness._text_matches(record.get("fixture_raw_text"),
-                                           profile["completeness"]["raw_sha256"])
+            or not readiness._raw_fixture_matches(record, profile)
             or not readiness._text_matches(record.get("fixture_body_text"),
                                            profile["completeness"]["body_sha256"])):
         return _unready("bound_evidence_mismatch")
@@ -122,3 +126,67 @@ def prepare_complete_unit(candidate, profile_id, article_id, window, zone_rules)
     if not admission.admitted or admission.version_id != unit.version_id:
         return _unready(admission.reason)
     return CompleteUnitResult(True, admission.reason, unit, fetched.raw_bytes)
+
+
+def _prepare_pdf(candidate, profile, record, article_id, window, zone_rules):
+    fetched = candidate.fetch
+    connector = profile.get("connector")
+    rules = profile.get("pdf_rules")
+    date_rules = profile.get("date_rules")
+    if (type(connector) is not dict or connector.get("id") != "controlled-http-pdf"
+            or fetched.client != connector["id"]
+            or fetched.client_revision != connector.get("revision")
+            or fetched.safe_headers.get("content-type", "").lower().split(";", 1)[0].strip()
+               != "application/pdf"
+            or type(rules) is not dict
+            or rules.get("revision") != profile.get("structural_rule_revision")
+            or type(date_rules) is not dict
+            or date_rules.get("revision") != profile.get("date_rule_revision")
+            or date_rules.get("publisher") != profile.get("publisher_host")
+            or date_rules.get("expected_pages") != rules.get("expected_pages")
+            or date_rules.get("publisher_line") != rules.get("publisher_line")
+            or date_rules.get("publication_prefix") != rules.get("publication_prefix")):
+        return _unready("unreviewed_rules")
+    fixture = readiness.assess_profile_fixture(profile, record.get("current_binding"),
+                                               record.get("fixture_observation"))
+    if not fixture.fixture_policy_passed:
+        return _unready(fixture.reason)
+    if (not readiness._text_matches(record.get("rights_document"),
+                                    profile["rights"]["evidence_sha256"])
+            or not readiness._raw_fixture_matches(record, profile)
+            or not readiness._text_matches(record.get("fixture_body_text"),
+                                           profile["completeness"]["body_sha256"])):
+        return _unready("bound_evidence_mismatch")
+    parsed = extract_pdf(fetched.raw_bytes, expected_pages=rules.get("expected_pages"))
+    checked = inspect_paper_structure(parsed, rules)
+    if checked.reason != "complete" or checked != candidate.extraction:
+        return _unready(checked.reason if checked.reason != "complete" else "wrong_body")
+    publication = assess_pdf_publication(parsed, fetched.final_url, date_rules,
+                                         window, zone_rules)
+    if not publication.eligible or publication != candidate.publication:
+        return _unready(publication.reason if not publication.eligible else "date_mismatch")
+    body = "\n".join(block.text for block in checked.blocks).encode("utf-8")
+    header_evidence = json.dumps(fetched.safe_headers, sort_keys=True,
+        separators=(",", ":"), ensure_ascii=False)
+    acquisition = AcquisitionRecipe("controlled_http", fetched.client,
+        fetched.client_revision, hashlib.sha256(fetched.raw_bytes).hexdigest(),
+        "binary", header_evidence, connector["extraction_policy_revision"],
+        checked.page_members)
+    checks = tuple(CompletionCheck(check, "passed", checked.source_structure_ref)
+                   for check in ("identity", "all_pages", "structure", "visual_meaning"))
+    completion = CompletionEvidence("tp35-pdf-structural-v1", profile["revision"], True,
+        hashlib.sha256(body).hexdigest(), profile["completeness"]["unit_scope"],
+        tuple(member.member_id for member in checked.page_members),
+        tuple(member.member_id for member in checked.page_members), checks)
+    try:
+        unit = build_source_unit(article_id, "research_paper",
+            profile["completeness"]["unit_scope"], publication.provenance,
+            acquisition, completion, checked.blocks)
+    except (ValueError, TypeError, AttributeError):
+        return _unready("invalid_complete_unit")
+    admission = readiness.admit_source_unit(unit, fetched.raw_bytes,
+                                           checked.member_bytes)
+    if not admission.admitted or admission.version_id != unit.version_id:
+        return _unready(admission.reason)
+    return CompleteUnitResult(True, admission.reason, unit, fetched.raw_bytes,
+                              checked.member_bytes)

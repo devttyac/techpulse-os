@@ -7,6 +7,8 @@ retrieve or process any publisher article. No production profile ships here.
 """
 
 from dataclasses import dataclass
+import base64
+import binascii
 import hashlib
 from importlib import import_module
 import json
@@ -15,6 +17,7 @@ import re
 from urllib.parse import urlsplit
 
 from src.evidence_contracts import validate_source_unit
+from src.acquisition.pdf import MAX_RAW_BYTES
 
 
 PROFILE_SCHEMA_VERSION = 1
@@ -25,6 +28,7 @@ _REQUIRED_ACTIONS = frozenset({"automated_discovery", "full_body_retrieval", "st
 _SOURCE_KINDS = frozenset({"publisher_article", "technical_documentation", "research_paper",
                            "repository", "discussion", "publisher_transcript"})
 _CONTROLLED_HTTP_CONNECTOR = "controlled-http-html"
+_CONTROLLED_PDF_CONNECTOR = "controlled-http-pdf"
 
 
 @dataclass(frozen=True)
@@ -70,12 +74,25 @@ def authorize_fetch(profile_id: str, host: str) -> FetchProfileDecision:
                                       record.get("fixture_observation"))
     if not decision.fixture_policy_passed:
         return FetchProfileDecision(False, decision.reason)
-    if profile["connector"]["id"] != _CONTROLLED_HTTP_CONNECTOR:
+    supported = (_CONTROLLED_PDF_CONNECTOR if profile["source_kind"] == "research_paper"
+                 else _CONTROLLED_HTTP_CONNECTOR)
+    if profile["connector"]["id"] != supported:
         return FetchProfileDecision(False, "unsupported_transport")
+    if profile["source_kind"] == "research_paper":
+        from src.acquisition.pdf_validation import _valid_rules
+        rules = profile.get("pdf_rules")
+        date_rules = profile.get("date_rules")
+        if (not _valid_rules(rules)
+                or rules["revision"] != profile["structural_rule_revision"]
+                or type(date_rules) is not dict
+                or date_rules.get("revision") != profile.get("date_rule_revision")
+                or date_rules.get("expected_pages") != rules["expected_pages"]
+                or date_rules.get("publisher_line") != rules["publisher_line"]
+                or date_rules.get("publication_prefix") != rules["publication_prefix"]):
+            return FetchProfileDecision(False, "unreviewed_rules")
     if (not _text_matches(record.get("rights_document"),
                           profile["rights"]["evidence_sha256"])
-            or not _text_matches(record.get("fixture_raw_text"),
-                                 profile["completeness"]["raw_sha256"])
+            or not _raw_fixture_matches(record, profile)
             or not _text_matches(record.get("fixture_body_text"),
                                  profile["completeness"]["body_sha256"])):
         return FetchProfileDecision(False, "bound_evidence_mismatch")
@@ -232,6 +249,21 @@ def _text_matches(value, digest) -> bool:
     return type(value) is str and _digest(digest) and _sha(value.encode("utf-8")) == digest
 
 
+def _raw_fixture_matches(record, profile) -> bool:
+    """PDF oracles bind actual frozen PDF bytes, not an HTML/text stand-in."""
+    digest = profile["completeness"]["raw_sha256"]
+    if profile["source_kind"] != "research_paper":
+        return _text_matches(record.get("fixture_raw_text"), digest)
+    encoded = record.get("fixture_raw_b64")
+    if type(encoded) is not str or len(encoded) > 4 * ((MAX_RAW_BYTES + 2) // 3):
+        return False
+    try:
+        raw = base64.b64decode(encoded, validate=True)
+    except (ValueError, binascii.Error):
+        return False
+    return bool(raw.startswith(b"%PDF-")) and len(raw) <= MAX_RAW_BYTES and _sha(raw) == digest
+
+
 def admit_source_unit(unit, raw_representation, members=()) -> AdmissionDecision:
     """Require repository-bound evidence and exact received bytes before save.
 
@@ -282,12 +314,14 @@ def admit_source_unit(unit, raw_representation, members=()) -> AdmissionDecision
         return _admission(decision.reason)
     if (not _text_matches(record.get("rights_document"),
                           profile["rights"]["evidence_sha256"])
-            or not _text_matches(record.get("fixture_raw_text"),
-                                 profile["completeness"]["raw_sha256"])
+            or not _raw_fixture_matches(record, profile)
             or not _text_matches(record.get("fixture_body_text"),
                                  profile["completeness"]["body_sha256"])):
         return _admission("bound_evidence_mismatch")
-    if (unit.source_kind == "publisher_article"
+    if (unit.source_kind == "research_paper"
+            and (profile["connector"]["id"] != _CONTROLLED_PDF_CONNECTOR
+                 or unit.acquisition.mode != "controlled_http")
+            or unit.source_kind == "publisher_article"
             and profile["connector"]["id"] == _CONTROLLED_HTTP_CONNECTOR
             and unit.acquisition.mode != "controlled_http"):
         return _admission("unsupported_transport")
@@ -330,16 +364,20 @@ def admit_source_unit(unit, raw_representation, members=()) -> AdmissionDecision
 
 
 def _load_structural_validator(source_kind):
-    """TP09 adapter slot; no built-in fallback or extractor-self oracle.
+    """Select reviewed HTML or PDF structure; no extractor-self fallback.
 
     The future module must inspect the actual raw source and return a
     decision, source-structure location, rule revision and byte bindings.
     Reviewed development fixtures validate its rules, not daily prose.
     """
-    if source_kind not in {"publisher_article", "technical_documentation"}:
+    if source_kind == "research_paper":
+        module_name = "src.acquisition.pdf_validation"
+    elif source_kind in {"publisher_article", "technical_documentation"}:
+        module_name = "src.acquisition.html_validation"
+    else:
         return None
     try:
-        module = import_module("src.acquisition.html_validation")
+        module = import_module(module_name)
     except ImportError:
         return None
     validator = getattr(module, "validate_source_structure", None)

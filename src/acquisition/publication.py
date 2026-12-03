@@ -331,3 +331,57 @@ def assess_publication(raw_bytes, source_url, date_rules, window, zone_rules,
         reason = "eligible"
     return PublicationAssessment(reason == "eligible", reason, provenance,
                                  tuple(observations), local_day, utc)
+
+
+def assess_pdf_publication(parsed, source_url, date_rules, window, zone_rules):
+    """Use printed, publisher-owned first-page date; never PDF file metadata."""
+    publisher = date_rules.get("publisher", "") if type(date_rules) is dict else ""
+    empty = lambda reason: unavailable(reason, publisher, source_url)
+    if (type(date_rules) is not dict
+            or set(date_rules) != {"revision", "publisher", "expected_pages",
+                                   "publisher_line", "publication_prefix"}
+            or any(type(date_rules[k]) is not str or not date_rules[k].strip()
+                   for k in ("revision", "publisher", "publisher_line", "publication_prefix"))
+            or type(date_rules["expected_pages"]) is not int):
+        return empty("unreviewed_rules")
+    try:
+        host = urlsplit(source_url).hostname
+    except (TypeError, ValueError):
+        host = None
+    if host != publisher:
+        return empty("unowned_source")
+    if (not isinstance(window, FrozenWindow) or not isinstance(zone_rules, ZoneRules)
+            or window.timezone_id != zone_rules.zone_id
+            or window.rule_sha256 != zone_rules.sha256
+            or window.upper_utc.tzinfo is None):
+        return empty("invalid_window")
+    try:
+        zone = zone_rules.zone()
+    except ValueError:
+        return empty("invalid_window")
+    if (getattr(parsed, "reason", None) != "complete"
+            or len(parsed.pages) != date_rules["expected_pages"]):
+        return empty("incomplete_paper")
+    lines = [line.strip() for line in parsed.pages[0].text.splitlines() if line.strip()]
+    if (len(lines) < 3 or lines[0] != date_rules["publisher_line"]
+            or not lines[2].startswith(date_rules["publication_prefix"])):
+        return empty("unowned_source")
+    raw = lines[2][len(date_rules["publication_prefix"]):].strip()
+    precision, offset, local_day, utc, explanation = _parse(raw, zone)
+    observation = DateObservation("publisher_publication", raw, "pdf:page:1:line:3",
+        publisher, precision, offset, local_day, utc, explanation,
+        date.fromisoformat(raw[:10]) if precision != "unknown" else None)
+    event = _event("publisher_publication", (observation,), publisher)
+    provenance = PublicationProvenance(publisher, source_url, (event,))
+    if event.status != "known" or local_day is None:
+        return PublicationAssessment(False, "unknown_publication", provenance, (observation,))
+    if local_day < window.lower_date or local_day > window.local_date:
+        reason = "future_publication" if local_day > window.local_date else "outside_window"
+    elif utc is not None and utc > window.upper_utc:
+        reason = "future_publication"
+    elif utc is not None and utc < window.lower_utc:
+        reason = "outside_window"
+    else:
+        reason = "eligible"
+    return PublicationAssessment(reason == "eligible", reason, provenance,
+                                 (observation,), local_day, utc)
