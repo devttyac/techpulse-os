@@ -104,27 +104,38 @@ class DueLedgerTests(unittest.TestCase):
 
     def test_one_fold_wall_slot_survives_restart(self):
         with StateStore.open(self.root / "state") as store:
-            self.assertTrue(store.record_schedule_slot(1, "2026-11-01T01:30:00",
-                             "2026-11-01T05:30:00+00:00", "fold_first", "due"))
-            self.assertFalse(store.record_schedule_slot(1, "2026-11-01T01:30:00",
-                              "2026-11-01T06:30:00+00:00", "fold_first", "due"))
+            effective = datetime.fromisoformat(store.schedule_revisions()[0]["effective_from_utc"])
+            first = (effective + timedelta(days=1)).replace(
+                hour=5, minute=30, second=0, microsecond=0)
+            second = first + timedelta(hours=1)
+            nominal = first.strftime("%Y-%m-%dT01:30:00")
+            self.assertTrue(store.record_schedule_slot(1, nominal,
+                             first.isoformat(), "fold_first", "due"))
+            self.assertFalse(store.record_schedule_slot(1, nominal,
+                              second.isoformat(), "fold_first", "due"))
         with StateStore.open(self.root / "state") as store:
             self.assertEqual(store.schedule_slots()[0]["resolved_utc"],
-                             "2026-11-01T05:30:00+00:00")
+                             first.isoformat())
             self.assertEqual(len(store.schedule_slots()), 1)
 
     def test_stale_schedule_cannot_record_a_future_due_slot(self):
         SettingsService(self.root).save({**SETTINGS, "timezone_id": "Asia/Singapore"},
                                         expected_revision=1)
         with StateStore.open(self.root / "state") as store:
-            with self.assertRaises(ValueError):
-                store.record_schedule_slot(1, "2026-10-23T01:30:00",
-                                           "2026-10-23T05:30:00+00:00", "on_time", "due")
+            later = datetime.fromisoformat(store.schedule_revisions()[-1]["effective_from_utc"])
+            future = (later + timedelta(hours=1)).replace(microsecond=0)
+            nominal = future.replace(tzinfo=None).isoformat()
+            with self.assertRaisesRegex(ValueError, "stale schedule revision cannot create future slot"):
+                store.record_schedule_slot(1, nominal,
+                                           future.isoformat(), "on_time", "due")
 
     def test_handled_miss_cannot_be_reclaimed_after_restart(self):
-        nominal = "2026-11-01T01:30:00"
-        resolved = "2026-11-01T05:30:00+00:00"
         with StateStore.open(self.root / "state") as store:
+            effective = datetime.fromisoformat(store.schedule_revisions()[0]["effective_from_utc"])
+            first = (effective + timedelta(days=1)).replace(
+                hour=5, minute=30, second=0, microsecond=0)
+            nominal = first.strftime("%Y-%m-%dT01:30:00")
+            resolved = first.isoformat()
             store.record_schedule_slot(1, nominal, resolved, "fold_first", "missed")
             self.assertTrue(store.set_schedule_slot_status(1, nominal, "missed", "handled",
                                                            run_id="run-catchup"))
