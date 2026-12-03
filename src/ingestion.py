@@ -1,6 +1,6 @@
 """TP07/TP08 boundaries: discovery disabled; controlled fetch is explicit.
 
-Publisher-body acquisition and admission belong to TP08–TP11. This module
+Publisher-body acquisition and admission belong to TP08–TP11/TP35. This module
 cannot supply a new article corpus to the legacy synthesis pipeline.
 """
 
@@ -11,8 +11,11 @@ from urllib.parse import urlsplit
 from src.acquisition.tldr import discover_live
 from src.acquisition.http import fetch_publisher
 from src.acquisition.html import HtmlExtractionResult, extract_html
+from src.acquisition.pdf import extract_pdf
+from src.acquisition.pdf_validation import inspect_paper_structure
 from src.acquisition.readiness import _load_registry
-from src.acquisition.publication import PublicationAssessment, assess_publication, unavailable
+from src.acquisition.publication import (PublicationAssessment, assess_publication,
+                                         assess_pdf_publication, unavailable)
 from src.acquisition.types import prepare_complete_unit
 from src.content_availability import DOMAIN_ORDER, LEGACY_SOURCE_NAMES
 from src.provenance import discovery_record
@@ -36,7 +39,7 @@ async def fetch_candidate(url, profile_id, **transport_options):
 class FetchExtractionCandidate:
     reason: str
     fetch: object | None = None
-    extraction: HtmlExtractionResult | None = None
+    extraction: object | None = None
 
     @property
     def blocks(self):
@@ -55,8 +58,7 @@ async def fetch_and_extract_candidate(url, profile_id, **transport_options):
     if (type(fetched.raw_bytes) is not bytes or not fetched.raw_bytes
             or hashlib.sha256(fetched.raw_bytes).hexdigest() != fetched.raw_sha256
             or type(fetched.final_url) is not str
-            or type(fetched.safe_headers) is not dict
-            or not fetched.safe_headers.get("content-type", "").lower().startswith("text/html")):
+            or type(fetched.safe_headers) is not dict):
         return FetchExtractionCandidate("invalid_fetch", fetched)
     registry = _load_registry()
     try:
@@ -71,11 +73,26 @@ async def fetch_and_extract_candidate(url, profile_id, **transport_options):
             and type(record["profile"].get("connector")) is dict
             and record["profile"]["connector"].get("id") == fetched.client
             and record["profile"]["connector"].get("revision") == fetched.client_revision]
-    if (len(matches) != 1 or type(matches[0].get("html_rules")) is not dict
-            or matches[0]["html_rules"].get("revision")
-               != matches[0].get("structural_rule_revision")):
+    if len(matches) != 1:
         return FetchExtractionCandidate("unreviewed_rules", fetched)
-    extracted = extract_html(fetched.raw_bytes, fetched.final_url, matches[0]["html_rules"])
+    profile = matches[0]
+    content_type = fetched.safe_headers.get("content-type", "").lower()
+    if profile.get("source_kind") == "research_paper":
+        rules = profile.get("pdf_rules")
+        if (content_type.split(";", 1)[0].strip() != "application/pdf"
+                or type(rules) is not dict
+                or rules.get("revision") != profile.get("structural_rule_revision")):
+            return FetchExtractionCandidate("unreviewed_rules", fetched)
+        parsed = extract_pdf(fetched.raw_bytes, expected_pages=rules.get("expected_pages"))
+        checked = inspect_paper_structure(parsed, rules)
+        return FetchExtractionCandidate("validated" if checked.reason == "complete"
+                                        else checked.reason, fetched, checked)
+    if (not content_type.startswith("text/html")
+            or type(profile.get("html_rules")) is not dict
+            or profile["html_rules"].get("revision")
+               != profile.get("structural_rule_revision")):
+        return FetchExtractionCandidate("unreviewed_rules", fetched)
+    extracted = extract_html(fetched.raw_bytes, fetched.final_url, profile["html_rules"])
     return FetchExtractionCandidate(extracted.reason, fetched, extracted)
 
 
@@ -85,7 +102,7 @@ class FetchPublicationCandidate:
 
     reason: str
     fetch: object | None
-    extraction: HtmlExtractionResult | None
+    extraction: object | None
     publication: PublicationAssessment
 
 
@@ -136,7 +153,6 @@ async def fetch_and_assess_candidate(url, profile_id, window, zone_rules,
         and record["profile"].get("publisher_host") == host
         and record["profile"].get("revision") == fetched.profile_revision
         and type(record["profile"].get("connector")) is dict
-        and type(record["profile"].get("html_rules")) is dict
         and type(record["profile"].get("date_rules")) is dict
         and record["profile"]["connector"].get("id") == fetched.client
         and record["profile"]["connector"].get("revision") == fetched.client_revision
@@ -144,15 +160,27 @@ async def fetch_and_assess_candidate(url, profile_id, window, zone_rules,
         and bool(record["profile"]["date_rule_revision"])
         and record["profile"]["date_rule_revision"]
             == record["profile"]["date_rules"].get("revision")
-        and record["profile"]["date_rules"].get("article_xpath")
-            == record["profile"]["html_rules"].get("article_xpath")]
+        and (record["profile"].get("source_kind") == "research_paper"
+             and type(record["profile"].get("pdf_rules")) is dict
+             and record["profile"]["date_rules"].get("expected_pages")
+                 == record["profile"]["pdf_rules"].get("expected_pages")
+             or record["profile"].get("source_kind") != "research_paper"
+             and type(record["profile"].get("html_rules")) is dict
+             and record["profile"]["date_rules"].get("article_xpath")
+                 == record["profile"]["html_rules"].get("article_xpath"))]
     if len(matches) != 1:
         publication = unavailable("unreviewed_rules", source_url=fetched.final_url)
     else:
         profile = matches[0]
-        publication = assess_publication(fetched.raw_bytes, fetched.final_url,
-            profile["date_rules"], window, zone_rules,
-            source_kind=profile.get("source_kind", "publisher_article"))
+        if profile.get("source_kind") == "research_paper":
+            parsed = extract_pdf(fetched.raw_bytes,
+                                 expected_pages=profile["pdf_rules"]["expected_pages"])
+            publication = assess_pdf_publication(parsed, fetched.final_url,
+                profile["date_rules"], window, zone_rules)
+        else:
+            publication = assess_publication(fetched.raw_bytes, fetched.final_url,
+                profile["date_rules"], window, zone_rules,
+                source_kind=profile.get("source_kind", "publisher_article"))
     return FetchPublicationCandidate(extracted.reason, fetched,
                                      extracted.extraction, publication)
 
