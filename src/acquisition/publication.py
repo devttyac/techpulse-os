@@ -6,6 +6,7 @@ interprets source-owned date evidence from the bytes already fetched by TP08.
 
 from dataclasses import dataclass
 from datetime import date, datetime, timezone
+import json
 import re
 from urllib.parse import urlsplit
 
@@ -370,6 +371,152 @@ def assess_pdf_publication(parsed, source_url, date_rules, window, zone_rules):
     precision, offset, local_day, utc, explanation = _parse(raw, zone)
     observation = DateObservation("publisher_publication", raw, "pdf:page:1:line:3",
         publisher, precision, offset, local_day, utc, explanation,
+        date.fromisoformat(raw[:10]) if precision != "unknown" else None)
+    event = _event("publisher_publication", (observation,), publisher)
+    provenance = PublicationProvenance(publisher, source_url, (event,))
+    if event.status != "known" or local_day is None:
+        return PublicationAssessment(False, "unknown_publication", provenance, (observation,))
+    if local_day < window.lower_date or local_day > window.local_date:
+        reason = "future_publication" if local_day > window.local_date else "outside_window"
+    elif utc is not None and utc > window.upper_utc:
+        reason = "future_publication"
+    elif utc is not None and utc < window.lower_utc:
+        reason = "outside_window"
+    else:
+        reason = "eligible"
+    return PublicationAssessment(reason == "eligible", reason, provenance,
+                                 (observation,), local_day, utc)
+
+
+def assess_repository_publication(raw_representation, source_url, date_rules,
+                                  window, zone_rules):
+    """Use declared file-owned publication date; never Git commit/update timestamps."""
+    publisher = date_rules.get("publisher", "") if type(date_rules) is dict else ""
+    empty = lambda reason: unavailable(reason, publisher, source_url)
+    if (type(date_rules) is not dict
+            or set(date_rules) != {"revision", "publisher", "repository",
+                                   "primary_path", "publication_prefix"}
+            or any(type(date_rules[k]) is not str or not date_rules[k].strip()
+                   for k in ("revision", "publisher", "repository",
+                             "primary_path", "publication_prefix"))):
+        return empty("unreviewed_rules")
+    try:
+        host = urlsplit(source_url).hostname
+    except (TypeError, ValueError):
+        host = None
+    if host != publisher:
+        return empty("unowned_source")
+    if (not isinstance(window, FrozenWindow) or not isinstance(zone_rules, ZoneRules)
+            or window.timezone_id != zone_rules.zone_id
+            or window.rule_sha256 != zone_rules.sha256
+            or window.upper_utc.tzinfo is None):
+        return empty("invalid_window")
+    try:
+        zone = zone_rules.zone()
+        payload = json.loads(raw_representation.decode("utf-8"))
+    except (ValueError, UnicodeDecodeError, AttributeError):
+        return empty("invalid_repository_payload")
+    if (type(payload) is not dict
+            or payload.get("repository") != date_rules["repository"]
+            or type(payload.get("resolved_commit")) is not str
+            or len(payload["resolved_commit"]) != 40
+            or type(payload.get("files")) is not list):
+        return empty("unowned_source")
+    commit = payload["resolved_commit"]
+    primary_path = date_rules["primary_path"]
+    prefix = date_rules["publication_prefix"]
+    entry = next((f for f in payload["files"]
+                  if type(f) is dict and f.get("path") == primary_path
+                  and type(f.get("content")) is str), None)
+    if entry is None:
+        return empty("incomplete_repository_unit")
+    observations = []
+    for line_no, line in enumerate(entry["content"].splitlines(), 1):
+        stripped = line.strip()
+        if stripped.startswith(prefix):
+            raw = stripped[len(prefix):].strip()
+            precision, offset, local_day, utc, explanation = _parse(raw, zone)
+            observations.append(DateObservation(
+                "publisher_publication", raw,
+                f"repository:{commit}:{primary_path}:line:{line_no}",
+                publisher, precision, offset, local_day, utc, explanation,
+                date.fromisoformat(raw[:10]) if precision != "unknown" else None))
+    if not observations:
+        provenance = PublicationProvenance(publisher, source_url, (DateEvidence(
+            "publisher_publication", "unknown", "", "", "unknown", "", publisher, (),
+            "no publisher-owned publication date in repository unit; commit timestamps are not substitutes"),))
+        return PublicationAssessment(False, "unknown_publication", provenance, ())
+    event = _event("publisher_publication", tuple(observations), publisher)
+    provenance = PublicationProvenance(publisher, source_url, (event,))
+    if event.status == "conflict":
+        return PublicationAssessment(False, "conflicting_publication", provenance, tuple(observations))
+    if event.status != "known":
+        return PublicationAssessment(False, "unknown_publication", provenance, tuple(observations))
+    selected = next(item for item in observations
+                    if item.raw_value == event.raw_value and item.source_location == event.source_location)
+    local_day, utc = selected.local_date, selected.utc_instant
+    if local_day is None:
+        return PublicationAssessment(False, "unknown_publication", provenance, tuple(observations))
+    if local_day < window.lower_date or local_day > window.local_date:
+        reason = "future_publication" if local_day > window.local_date else "outside_window"
+    elif utc is not None and utc > window.upper_utc:
+        reason = "future_publication"
+    elif utc is not None and utc < window.lower_utc:
+        reason = "outside_window"
+    else:
+        reason = "eligible"
+    return PublicationAssessment(reason == "eligible", reason, provenance,
+                                 tuple(observations), local_day, utc)
+
+
+def assess_discussion_publication(raw_representation, source_url, date_rules,
+                                  window, zone_rules):
+    """Use root post publication date; never thread updatedAt as a blind substitute."""
+    publisher = date_rules.get("publisher", "") if type(date_rules) is dict else ""
+    empty = lambda reason: unavailable(reason, publisher, source_url)
+    if (type(date_rules) is not dict
+            or set(date_rules) != {"revision", "publisher", "community", "thread_id"}
+            or any(type(date_rules[k]) is not str or not date_rules[k].strip()
+                   for k in ("revision", "publisher", "community", "thread_id"))):
+        return empty("unreviewed_rules")
+    try:
+        host = urlsplit(source_url).hostname
+    except (TypeError, ValueError):
+        host = None
+    if host != publisher:
+        return empty("unowned_source")
+    if (not isinstance(window, FrozenWindow) or not isinstance(zone_rules, ZoneRules)
+            or window.timezone_id != zone_rules.zone_id
+            or window.rule_sha256 != zone_rules.sha256
+            or window.upper_utc.tzinfo is None):
+        return empty("invalid_window")
+    try:
+        zone = zone_rules.zone()
+        payload = json.loads(raw_representation.decode("utf-8"))
+    except (ValueError, UnicodeDecodeError, AttributeError):
+        return empty("invalid_discussion_payload")
+    if (type(payload) is not dict
+            or payload.get("community") != date_rules["community"]
+            or payload.get("thread_id") != date_rules["thread_id"]
+            or type(payload.get("pages")) is not list or not payload["pages"]
+            or type(payload["pages"][0]) is not dict
+            or type(payload["pages"][0].get("entries")) is not list
+            or not payload["pages"][0]["entries"]):
+        return empty("incomplete_thread_membership")
+    root = payload["pages"][0]["entries"][0]
+    if type(root) is not dict or root.get("role") != "root" or type(root.get("member_id")) is not str:
+        return empty("missing_or_duplicate_root")
+    raw = root.get("published_at")
+    if type(raw) is not str or not raw.strip():
+        provenance = PublicationProvenance(publisher, source_url, (DateEvidence(
+            "publisher_publication", "unknown", "", "", "unknown", "", publisher, (),
+            "root post published_at is absent; thread updatedAt is not a publication substitute"),))
+        return PublicationAssessment(False, "unknown_publication", provenance, ())
+    raw = raw.strip()
+    precision, offset, local_day, utc, explanation = _parse(raw, zone)
+    loc = f"discussion:{date_rules['community']}:{date_rules['thread_id']}:root:{root['member_id']}:published_at"
+    observation = DateObservation("publisher_publication", raw, loc, publisher,
+        precision, offset, local_day, utc, explanation,
         date.fromisoformat(raw[:10]) if precision != "unknown" else None)
     event = _event("publisher_publication", (observation,), publisher)
     provenance = PublicationProvenance(publisher, source_url, (event,))
