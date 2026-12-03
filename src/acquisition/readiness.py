@@ -29,6 +29,15 @@ _SOURCE_KINDS = frozenset({"publisher_article", "technical_documentation", "rese
                            "repository", "discussion", "publisher_transcript"})
 _CONTROLLED_HTTP_CONNECTOR = "controlled-http-html"
 _CONTROLLED_PDF_CONNECTOR = "controlled-http-pdf"
+_CONTROLLED_REPO_CONNECTOR = "controlled-http-repository"
+_CONTROLLED_DISCUSSION_CONNECTOR = "controlled-http-discussion"
+_KIND_CONNECTORS = {
+    "publisher_article": _CONTROLLED_HTTP_CONNECTOR,
+    "technical_documentation": _CONTROLLED_HTTP_CONNECTOR,
+    "research_paper": _CONTROLLED_PDF_CONNECTOR,
+    "repository": _CONTROLLED_REPO_CONNECTOR,
+    "discussion": _CONTROLLED_DISCUSSION_CONNECTOR,
+}
 
 
 @dataclass(frozen=True)
@@ -74,8 +83,7 @@ def authorize_fetch(profile_id: str, host: str) -> FetchProfileDecision:
                                       record.get("fixture_observation"))
     if not decision.fixture_policy_passed:
         return FetchProfileDecision(False, decision.reason)
-    supported = (_CONTROLLED_PDF_CONNECTOR if profile["source_kind"] == "research_paper"
-                 else _CONTROLLED_HTTP_CONNECTOR)
+    supported = _KIND_CONNECTORS.get(profile["source_kind"], _CONTROLLED_HTTP_CONNECTOR)
     if profile["connector"]["id"] != supported:
         return FetchProfileDecision(False, "unsupported_transport")
     if profile["source_kind"] == "research_paper":
@@ -89,6 +97,33 @@ def authorize_fetch(profile_id: str, host: str) -> FetchProfileDecision:
                 or date_rules.get("expected_pages") != rules["expected_pages"]
                 or date_rules.get("publisher_line") != rules["publisher_line"]
                 or date_rules.get("publication_prefix") != rules["publication_prefix"]):
+            return FetchProfileDecision(False, "unreviewed_rules")
+    elif profile["source_kind"] == "repository":
+        from src.acquisition.repository import _valid_rules
+        rules = profile.get("repository_rules")
+        date_rules = profile.get("date_rules")
+        if (not _valid_rules(rules)
+                or rules["revision"] != profile["structural_rule_revision"]
+                or type(date_rules) is not dict
+                or not _filled(profile.get("date_rule_revision"))
+                or date_rules.get("revision") != profile["date_rule_revision"]
+                or date_rules.get("publisher") != profile["publisher_host"]
+                or date_rules.get("repository") != rules["repository"]
+                or date_rules.get("primary_path") != rules["required_paths"][0]
+                or date_rules.get("publication_prefix") != rules["publication_prefix"]):
+            return FetchProfileDecision(False, "unreviewed_rules")
+    elif profile["source_kind"] == "discussion":
+        from src.acquisition.discussion import _valid_rules
+        rules = profile.get("discussion_rules")
+        date_rules = profile.get("date_rules")
+        if (not _valid_rules(rules)
+                or rules["revision"] != profile["structural_rule_revision"]
+                or type(date_rules) is not dict
+                or not _filled(profile.get("date_rule_revision"))
+                or date_rules.get("revision") != profile["date_rule_revision"]
+                or date_rules.get("publisher") != profile["publisher_host"]
+                or date_rules.get("community") != rules["community"]
+                or date_rules.get("thread_id") != rules["thread_id"]):
             return FetchProfileDecision(False, "unreviewed_rules")
     if (not _text_matches(record.get("rights_document"),
                           profile["rights"]["evidence_sha256"])
@@ -318,8 +353,9 @@ def admit_source_unit(unit, raw_representation, members=()) -> AdmissionDecision
             or not _text_matches(record.get("fixture_body_text"),
                                  profile["completeness"]["body_sha256"])):
         return _admission("bound_evidence_mismatch")
-    if (unit.source_kind == "research_paper"
-            and (profile["connector"]["id"] != _CONTROLLED_PDF_CONNECTOR
+    expected_connector = _KIND_CONNECTORS.get(unit.source_kind)
+    if (unit.source_kind in ("research_paper", "repository", "discussion")
+            and (profile["connector"]["id"] != expected_connector
                  or unit.acquisition.mode != "controlled_http")
             or unit.source_kind == "publisher_article"
             and profile["connector"]["id"] == _CONTROLLED_HTTP_CONNECTOR
@@ -372,6 +408,10 @@ def _load_structural_validator(source_kind):
     """
     if source_kind == "research_paper":
         module_name = "src.acquisition.pdf_validation"
+    elif source_kind == "repository":
+        module_name = "src.acquisition.repository"
+    elif source_kind == "discussion":
+        module_name = "src.acquisition.discussion"
     elif source_kind in {"publisher_article", "technical_documentation"}:
         module_name = "src.acquisition.html_validation"
     else:

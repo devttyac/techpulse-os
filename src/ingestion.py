@@ -10,12 +10,15 @@ from urllib.parse import urlsplit
 
 from src.acquisition.tldr import discover_live
 from src.acquisition.http import fetch_publisher
+from src.acquisition.discussion import inspect_discussion_unit
 from src.acquisition.html import HtmlExtractionResult, extract_html
 from src.acquisition.pdf import extract_pdf
 from src.acquisition.pdf_validation import inspect_paper_structure
+from src.acquisition.repository import inspect_repository_unit
 from src.acquisition.readiness import _load_registry
-from src.acquisition.publication import (PublicationAssessment, assess_publication,
-                                         assess_pdf_publication, unavailable)
+from src.acquisition.publication import (PublicationAssessment, assess_discussion_publication,
+                                         assess_pdf_publication, assess_publication,
+                                         assess_repository_publication, unavailable)
 from src.acquisition.types import prepare_complete_unit
 from src.content_availability import DOMAIN_ORDER, LEGACY_SOURCE_NAMES
 from src.provenance import discovery_record
@@ -85,6 +88,24 @@ async def fetch_and_extract_candidate(url, profile_id, **transport_options):
             return FetchExtractionCandidate("unreviewed_rules", fetched)
         parsed = extract_pdf(fetched.raw_bytes, expected_pages=rules.get("expected_pages"))
         checked = inspect_paper_structure(parsed, rules)
+        return FetchExtractionCandidate("validated" if checked.reason == "complete"
+                                        else checked.reason, fetched, checked)
+    if profile.get("source_kind") == "repository":
+        rules = profile.get("repository_rules")
+        if (content_type.split(";", 1)[0].strip() != "application/json"
+                or type(rules) is not dict
+                or rules.get("revision") != profile.get("structural_rule_revision")):
+            return FetchExtractionCandidate("unreviewed_rules", fetched)
+        checked = inspect_repository_unit(fetched.raw_bytes, rules)
+        return FetchExtractionCandidate("validated" if checked.reason == "complete"
+                                        else checked.reason, fetched, checked)
+    if profile.get("source_kind") == "discussion":
+        rules = profile.get("discussion_rules")
+        if (content_type.split(";", 1)[0].strip() != "application/json"
+                or type(rules) is not dict
+                or rules.get("revision") != profile.get("structural_rule_revision")):
+            return FetchExtractionCandidate("unreviewed_rules", fetched)
+        checked = inspect_discussion_unit(fetched.raw_bytes, rules)
         return FetchExtractionCandidate("validated" if checked.reason == "complete"
                                         else checked.reason, fetched, checked)
     if (not content_type.startswith("text/html")
@@ -164,7 +185,15 @@ async def fetch_and_assess_candidate(url, profile_id, window, zone_rules,
              and type(record["profile"].get("pdf_rules")) is dict
              and record["profile"]["date_rules"].get("expected_pages")
                  == record["profile"]["pdf_rules"].get("expected_pages")
-             or record["profile"].get("source_kind") != "research_paper"
+             or record["profile"].get("source_kind") == "repository"
+             and type(record["profile"].get("repository_rules")) is dict
+             and record["profile"]["date_rules"].get("repository")
+                 == record["profile"]["repository_rules"].get("repository")
+             or record["profile"].get("source_kind") == "discussion"
+             and type(record["profile"].get("discussion_rules")) is dict
+             and record["profile"]["date_rules"].get("thread_id")
+                 == record["profile"]["discussion_rules"].get("thread_id")
+             or record["profile"].get("source_kind") not in {"research_paper", "repository", "discussion"}
              and type(record["profile"].get("html_rules")) is dict
              and record["profile"]["date_rules"].get("article_xpath")
                  == record["profile"]["html_rules"].get("article_xpath"))]
@@ -177,6 +206,12 @@ async def fetch_and_assess_candidate(url, profile_id, window, zone_rules,
                                  expected_pages=profile["pdf_rules"]["expected_pages"])
             publication = assess_pdf_publication(parsed, fetched.final_url,
                 profile["date_rules"], window, zone_rules)
+        elif profile.get("source_kind") == "repository":
+            publication = assess_repository_publication(fetched.raw_bytes,
+                fetched.final_url, profile["date_rules"], window, zone_rules)
+        elif profile.get("source_kind") == "discussion":
+            publication = assess_discussion_publication(fetched.raw_bytes,
+                fetched.final_url, profile["date_rules"], window, zone_rules)
         else:
             publication = assess_publication(fetched.raw_bytes, fetched.final_url,
                 profile["date_rules"], window, zone_rules,
