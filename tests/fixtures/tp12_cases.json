@@ -1,0 +1,124 @@
+{
+  "schema_version": 1,
+  "description": "Independent TP12 / AC-TP12 fixture cases for whole-article eight-domain eligibility, F03 candidate binding, timezone recomputation, and complete block/caveat coverage.",
+  "candidate": {
+    "schema_version": 1,
+    "candidate_id": "qwen3-1.7b-eval-fixture-01",
+    "model_id": "Qwen/Qwen3-1.7B",
+    "pinned_revision": "fixture-rev-20261204",
+    "artifact_sha256": "1111111111111111111111111111111111111111111111111111111111111111",
+    "license_spdx": "Apache-2.0",
+    "license_reviewed": true,
+    "runtime_package": "transformers",
+    "runtime_version": "4.51.0-fixture",
+    "inference_mode": "non_thinking_text_only",
+    "max_context_tokens": 4096,
+    "reserved_overhead_tokens": 1024,
+    "resources": {
+      "max_ram_mb": 4096,
+      "max_cpu_threads": 4,
+      "max_seconds_per_unit": 30,
+      "max_paid_usd": 0
+    },
+    "evaluation_status": "evaluation_only",
+    "production_adopted": false,
+    "paid_fallback_allowed": false
+  },
+  "windows": {
+    "sgt_oct8": {
+      "timezone_id": "Asia/Singapore",
+      "started_utc": "2026-10-07T22:00:00Z"
+    },
+    "nyc_oct8": {
+      "timezone_id": "America/New_York",
+      "started_utc": "2026-10-08T14:00:00Z"
+    },
+    "utc_oct8": {
+      "timezone_id": "UTC",
+      "started_utc": "2026-10-08T02:00:00Z"
+    }
+  },
+  "normal_cases": [
+    {
+      "case_id": "kubectl_sec_from_tldr_devops",
+      "article_id": "art-tp12-kubectl-sec",
+      "source_kind": "publisher_article",
+      "unit_scope": "single_html_article",
+      "publisher": "security.example.com",
+      "source_url": "https://security.example.com/advisories/kubectl-exec-mitigation",
+      "discovery_edition": "tldr_devops",
+      "date_event": {
+        "event_type": "publisher_publication",
+        "status": "known",
+        "raw_value": "2026-10-06T09:30:00+08:00",
+        "source_location": "/html/body/article/header/time/@datetime",
+        "precision": "instant",
+        "offset": "+08:00",
+        "owner": "security.example.com",
+        "conflicting_values": [],
+        "explanation": ""
+      },
+      "blocks": [
+        {
+          "block_id": "b1",
+          "kind": "heading",
+          "text": "Mitigating credential leakage in kubectl exec sessions",
+          "locator": {"kind": "html", "details": {"selector": "article > h1"}}
+        },
+        {
+          "block_id": "b2",
+          "kind": "paragraph",
+          "text": "Cluster administrators should restrict pod exec RBAC rules and audit ephemeral debug containers to block lateral credential theft.",
+          "locator": {"kind": "html", "details": {"selector": "article > p:nth-of-type(1)"}}
+        },
+        {
+          "block_id": "b3",
+          "kind": "code",
+          "text": "kubectl auth can-i create pods/exec --all-namespaces",
+          "locator": {"kind": "html", "details": {"selector": "article > pre:nth-of-type(1)"}}
+        },
+        {
+          "block_id": "b4",
+          "kind": "qualification",
+          "text": "Applies only to clusters running Kubernetes 1.29 through 1.31 without admission policy enforcement.",
+          "locator": {"kind": "html", "details": {"selector": "article > aside:nth-of-type(1)"}},
+          "relations": [{"relation": "qualifies", "target_block_id": "b2"}]
+        }
+      ]
+    },
+    {
+      "case_id": "tz_boundary_instant",
+      "article_id": "art-tp12-tz-boundary",
+      "source_kind": "technical_documentation",
+      "unit_scope": "documentation_page_set",
+      "publisher": "docs.example.org",
+      "source_url": "https://docs.example.org/storage/compaction-notes",
+      "discovery_edition": "tldr_data",
+      "date_event": {
+        "event_type": "publisher_publication",
+        "status": "known",
+        "raw_value": "2026-10-01T17:30:00Z",
+        "source_location": "/html/head/meta[1]/@content",
+        "precision": "instant",
+        "offset": "Z",
+        "owner": "docs.example.org",
+        "conflicting_values": [],
+        "explanation": ""
+      },
+      "blocks": [
+        {
+          "block_id": "b1",
+          "kind": "heading",
+          "text": "Compaction write-amplification bounds",
+          "locator": {"kind": "document", "details": {"section": "sec-1"}}
+        },
+        {
+          "block_id": "b2",
+          "kind": "paragraph",
+          "text": "Tiered compaction reduces write amplification at the cost of temporary disk space overhead.",
+          "locator": {"kind": "document", "details": {"section": "sec-1.1"}}
+        }
+      ]
+    }
+  ]
+}
