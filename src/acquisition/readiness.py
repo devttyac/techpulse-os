@@ -31,12 +31,14 @@ _CONTROLLED_HTTP_CONNECTOR = "controlled-http-html"
 _CONTROLLED_PDF_CONNECTOR = "controlled-http-pdf"
 _CONTROLLED_REPO_CONNECTOR = "controlled-http-repository"
 _CONTROLLED_DISCUSSION_CONNECTOR = "controlled-http-discussion"
+_CONTROLLED_TRANSCRIPT_CONNECTOR = "controlled-http-transcript"
 _KIND_CONNECTORS = {
     "publisher_article": _CONTROLLED_HTTP_CONNECTOR,
     "technical_documentation": _CONTROLLED_HTTP_CONNECTOR,
     "research_paper": _CONTROLLED_PDF_CONNECTOR,
     "repository": _CONTROLLED_REPO_CONNECTOR,
     "discussion": _CONTROLLED_DISCUSSION_CONNECTOR,
+    "publisher_transcript": _CONTROLLED_TRANSCRIPT_CONNECTOR,
 }
 
 
@@ -124,6 +126,20 @@ def authorize_fetch(profile_id: str, host: str) -> FetchProfileDecision:
                 or date_rules.get("publisher") != profile["publisher_host"]
                 or date_rules.get("community") != rules["community"]
                 or date_rules.get("thread_id") != rules["thread_id"]):
+            return FetchProfileDecision(False, "unreviewed_rules")
+    elif profile["source_kind"] == "publisher_transcript":
+        from src.acquisition.transcript import _valid_rules
+        rules = profile.get("transcript_rules")
+        date_rules = profile.get("date_rules")
+        if (not _valid_rules(rules)
+                or rules["revision"] != profile["structural_rule_revision"]
+                or rules["publisher"] != profile["publisher_host"]
+                or type(date_rules) is not dict
+                or not _filled(profile.get("date_rule_revision"))
+                or date_rules.get("revision") != profile["date_rule_revision"]
+                or date_rules.get("publisher") != profile["publisher_host"]
+                or date_rules.get("media_id") != rules["media_id"]
+                or date_rules.get("media_version") != rules["media_version"]):
             return FetchProfileDecision(False, "unreviewed_rules")
     if (not _text_matches(record.get("rights_document"),
                           profile["rights"]["evidence_sha256"])
@@ -354,7 +370,7 @@ def admit_source_unit(unit, raw_representation, members=()) -> AdmissionDecision
                                  profile["completeness"]["body_sha256"])):
         return _admission("bound_evidence_mismatch")
     expected_connector = _KIND_CONNECTORS.get(unit.source_kind)
-    if (unit.source_kind in ("research_paper", "repository", "discussion")
+    if (unit.source_kind in ("research_paper", "repository", "discussion", "publisher_transcript")
             and (profile["connector"]["id"] != expected_connector
                  or unit.acquisition.mode != "controlled_http")
             or unit.source_kind == "publisher_article"
@@ -412,6 +428,8 @@ def _load_structural_validator(source_kind):
         module_name = "src.acquisition.repository"
     elif source_kind == "discussion":
         module_name = "src.acquisition.discussion"
+    elif source_kind == "publisher_transcript":
+        module_name = "src.acquisition.transcript"
     elif source_kind in {"publisher_article", "technical_documentation"}:
         module_name = "src.acquisition.html_validation"
     else:

@@ -92,7 +92,7 @@ class TypedAdmissionTests(unittest.TestCase):
         from src.acquisition.types import prepare_complete_unit
         candidate = self.candidate()
         registry = deepcopy(self.registry)
-        registry["profiles"][0]["profile"]["source_kind"] = "publisher_transcript"
+        registry["profiles"][0]["profile"]["source_kind"] = "unknown_kind"
         with patch("src.acquisition.readiness._load_registry", return_value=registry):
             result = prepare_complete_unit(candidate, "alder-article", "alder-story",
                                            self.window, self.rules)
