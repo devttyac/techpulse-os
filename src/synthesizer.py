@@ -834,3 +834,27 @@ async def synthesize_briefing(domain_corpus, episode_num=142, previous_titles=No
     if result is not None and stats['path'] == 'deterministic_selection':
         result['fallback_content'] = 'source_derived'
     return result
+
+
+def prepare_curation_eligibility_inputs(
+    units,
+    window,
+    zone_rules,
+    candidate,
+    *,
+    discoveries=None,
+    visual_limitations_by_article=None,
+    max_chunks_budget=None,
+):
+    """TP12 curation eligibility handoff without feed-category shortcuts."""
+    from src.curation.eligibility import evaluate_curation_batch
+
+    return evaluate_curation_batch(
+        units,
+        window,
+        zone_rules,
+        candidate,
+        discoveries=discoveries,
+        visual_limitations_by_article=visual_limitations_by_article,
+        max_chunks_budget=max_chunks_budget,
+    )
