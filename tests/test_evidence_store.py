@@ -252,11 +252,13 @@ class CompleteSourceStoreTests(unittest.TestCase):
             DateEvidence("transcript_publication", "known", "2026-10-14", "transcript-page",
                          "day", "", "Alder Labs", (), ""),
         )
-        unit = build_source_unit(base.article_id, "publisher_transcript", "whole_transcript",
-                                 replace(base.publication, events=events), base.acquisition,
-                                 completion_for(base, "publisher_transcript", "whole_transcript"),
-                                 (SourceBlock("cue-1", "transcript_cue", base.blocks[0].text,
-                                              SourceLocator("transcript", {})),))
+        unit = build_source_unit(
+            base.article_id, "publisher_transcript", "whole_transcript",
+            replace(base.publication, events=events),
+            replace(base.acquisition, mode="controlled_http", client="controlled-http-transcript"),
+            completion_for(base, "publisher_transcript", "whole_transcript"),
+            (SourceBlock("cue-1", "transcript_cue", base.blocks[0].text,
+                         SourceLocator("transcript", {})),))
         with StateStore.create(self.root) as state:
             evidence = EvidenceStore(state)
             self.save_synthetic(evidence, unit, RAW_BYTES)
