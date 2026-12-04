@@ -1,5 +1,10 @@
-"""TP12 curation eligibility, eight-domain definitions, and F03 candidate binding."""
+"""TP12/TP13 curation eligibility, semantic judgment, and event-history novelty."""
 
+from src.curation.assessment import (
+    ASSESSMENT_SCHEMA_VERSION,
+    ArticleCurationAssessment,
+    assess_curation_candidates,
+)
 from src.curation.candidate import (
     CANDIDATE_SCHEMA_VERSION,
     DEFAULT_EVALUATION_CANDIDATE_SPEC,
@@ -29,15 +34,46 @@ from src.curation.eligibility import (
     evaluate_curation_batch,
     prepare_curation_input,
 )
+from src.curation.history import (
+    HISTORY_SCHEMA_VERSION,
+    NOVELTY_DECISIONS,
+    PAIR_VERDICTS,
+    ComparisonCache,
+    EventDossier,
+    HistorySnapshot,
+    NoveltyDecision,
+    PairComparisonResult,
+    evaluate_novelty,
+    validate_event_dossier,
+    validate_history_snapshot,
+)
+from src.curation.semantic import (
+    ALLOWED_RATIONALE_BASES,
+    SEMANTIC_SCHEMA_VERSION,
+    USEFULNESS_BANDS,
+    SemanticAssessmentCache,
+    SemanticChunkAssessment,
+    WholeArticleJudgment,
+    assess_whole_article,
+)
 
 __all__ = [
+    "ALLOWED_RATIONALE_BASES",
+    "ASSESSMENT_SCHEMA_VERSION",
     "CANDIDATE_SCHEMA_VERSION",
     "DEFAULT_EVALUATION_CANDIDATE_SPEC",
     "DOMAIN_POLICY_REVISION",
     "EIGHT_DOMAINS",
     "ELIGIBILITY_SCHEMA_VERSION",
+    "HISTORY_SCHEMA_VERSION",
+    "NOVELTY_DECISIONS",
+    "PAIR_VERDICTS",
+    "SEMANTIC_SCHEMA_VERSION",
+    "USEFULNESS_BANDS",
+    "ArticleCurationAssessment",
     "CandidateResourceEnvelope",
     "CaveatReference",
+    "ComparisonCache",
     "CoverageChunk",
     "CoverageManifest",
     "CurationBatchResult",
@@ -45,13 +81,25 @@ __all__ = [
     "DiscoveryProvenance",
     "DomainDefinition",
     "EligibleCurationInput",
+    "EventDossier",
+    "HistorySnapshot",
     "LocalCandidateBinding",
+    "NoveltyDecision",
+    "PairComparisonResult",
+    "SemanticAssessmentCache",
+    "SemanticChunkAssessment",
+    "WholeArticleJudgment",
     "WindowEligibility",
+    "assess_curation_candidates",
+    "assess_whole_article",
     "domain_ids",
     "domain_policy_digest",
     "evaluate_curation_batch",
+    "evaluate_novelty",
     "get_domain_definition",
     "prepare_curation_input",
     "validate_candidate_binding",
     "validate_discovery_provenance",
+    "validate_event_dossier",
+    "validate_history_snapshot",
 ]

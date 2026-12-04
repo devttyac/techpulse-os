@@ -858,3 +858,31 @@ def prepare_curation_eligibility_inputs(
         visual_limitations_by_article=visual_limitations_by_article,
         max_chunks_budget=max_chunks_budget,
     )
+
+
+def assess_curation_candidates(
+    eligible_inputs,
+    history,
+    chunk_assessor,
+    comparator,
+    *,
+    semantic_cache=None,
+    comparison_cache=None,
+    full_body_lookup=None,
+    max_chunk_calls=None,
+    max_comparisons_budget=None,
+):
+    """TP13 semantic and exhaustive event-history handoff (no keyword/hash proof)."""
+    from src.curation.assessment import assess_curation_candidates as _assess
+
+    return _assess(
+        eligible_inputs,
+        history,
+        chunk_assessor,
+        comparator,
+        semantic_cache=semantic_cache,
+        comparison_cache=comparison_cache,
+        full_body_lookup=full_body_lookup,
+        max_chunk_calls=max_chunk_calls,
+        max_comparisons_budget=max_comparisons_budget,
+    )
