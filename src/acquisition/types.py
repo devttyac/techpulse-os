@@ -18,9 +18,12 @@ from src.acquisition.pdf_validation import inspect_paper_structure
 from src.acquisition.publication import (assess_discussion_publication,
                                          assess_pdf_publication,
                                          assess_publication,
-                                         assess_repository_publication)
+                                         assess_repository_publication,
+                                         assess_transcript_publication)
 from src.acquisition.repository import (_valid_rules as _valid_repository_rules,
                                         inspect_repository_unit)
+from src.acquisition.transcript import (_valid_rules as _valid_transcript_rules,
+                                        inspect_transcript_unit)
 from src.evidence_contracts import (AcquisitionRecipe, CompletionCheck,
                                     CompletionEvidence, SourceUnit, build_source_unit)
 
@@ -84,6 +87,8 @@ def prepare_complete_unit(candidate, profile_id, article_id, window, zone_rules)
         return _prepare_repository(candidate, profile, record, article_id, window, zone_rules)
     if profile.get("source_kind") == "discussion":
         return _prepare_discussion(candidate, profile, record, article_id, window, zone_rules)
+    if profile.get("source_kind") == "publisher_transcript":
+        return _prepare_transcript(candidate, profile, record, article_id, window, zone_rules)
     if profile.get("source_kind") not in _HTML_KINDS:
         return _unready("unsupported_source_kind")
     if not fetched.safe_headers.get("content-type", "").lower().startswith("text/html"):
@@ -320,6 +325,72 @@ def _prepare_discussion(candidate, profile, record, article_id, window, zone_rul
         tuple(member.member_id for member in checked.cursor_members), checks)
     try:
         unit = build_source_unit(article_id, "discussion",
+            profile["completeness"]["unit_scope"], publication.provenance,
+            acquisition, completion, checked.blocks)
+    except (ValueError, TypeError, AttributeError):
+        return _unready("invalid_complete_unit")
+    admission = readiness.admit_source_unit(unit, fetched.raw_bytes,
+                                           checked.member_bytes)
+    if not admission.admitted or admission.version_id != unit.version_id:
+        return _unready(admission.reason)
+    return CompleteUnitResult(True, admission.reason, unit, fetched.raw_bytes,
+                              checked.member_bytes)
+
+
+def _prepare_transcript(candidate, profile, record, article_id, window, zone_rules):
+    fetched = candidate.fetch
+    connector = profile.get("connector")
+    rules = profile.get("transcript_rules")
+    date_rules = profile.get("date_rules")
+    date_rule_rev = profile.get("date_rule_revision")
+    if (type(connector) is not dict or connector.get("id") != "controlled-http-transcript"
+            or fetched.client != connector["id"]
+            or fetched.client_revision != connector.get("revision")
+            or fetched.safe_headers.get("content-type", "").lower().split(";", 1)[0].strip()
+               != "application/json"
+            or not _valid_transcript_rules(rules)
+            or rules["revision"] != profile.get("structural_rule_revision")
+            or rules["publisher"] != profile.get("publisher_host")
+            or type(date_rules) is not dict
+            or type(date_rule_rev) is not str or not date_rule_rev.strip() or "\x00" in date_rule_rev
+            or date_rules.get("revision") != date_rule_rev
+            or date_rules.get("publisher") != profile.get("publisher_host")
+            or date_rules.get("media_id") != rules["media_id"]
+            or date_rules.get("media_version") != rules["media_version"]):
+        return _unready("unreviewed_rules")
+    fixture = readiness.assess_profile_fixture(profile, record.get("current_binding"),
+                                               record.get("fixture_observation"))
+    if not fixture.fixture_policy_passed:
+        return _unready(fixture.reason)
+    if (not readiness._text_matches(record.get("rights_document"),
+                                    profile["rights"]["evidence_sha256"])
+            or not readiness._raw_fixture_matches(record, profile)
+            or not readiness._text_matches(record.get("fixture_body_text"),
+                                           profile["completeness"]["body_sha256"])):
+        return _unready("bound_evidence_mismatch")
+    checked = inspect_transcript_unit(fetched.raw_bytes, rules)
+    if checked.reason != "complete" or checked != candidate.extraction:
+        return _unready(checked.reason if checked.reason != "complete" else "wrong_body")
+    publication = assess_transcript_publication(
+        fetched.raw_bytes, fetched.final_url, date_rules, window, zone_rules)
+    if not publication.eligible or publication != candidate.publication:
+        return _unready(publication.reason if not publication.eligible else "date_mismatch")
+    body = "\n".join(block.text for block in checked.blocks).encode("utf-8")
+    header_evidence = json.dumps(fetched.safe_headers, sort_keys=True,
+        separators=(",", ":"), ensure_ascii=False)
+    acquisition = AcquisitionRecipe("controlled_http", fetched.client,
+        fetched.client_revision, hashlib.sha256(fetched.raw_bytes).hexdigest(),
+        "utf-8", header_evidence, connector["extraction_policy_revision"],
+        checked.transcript_members)
+    checks = tuple(CompletionCheck(check, "passed", checked.source_structure_ref)
+                   for check in ("identity", "media_identity", "speech_coverage",
+                                 "visual_context", "structure"))
+    completion = CompletionEvidence("tp37-transcript-structural-v1", profile["revision"], True,
+        hashlib.sha256(body).hexdigest(), profile["completeness"]["unit_scope"],
+        tuple(member.member_id for member in checked.transcript_members),
+        tuple(member.member_id for member in checked.transcript_members), checks)
+    try:
+        unit = build_source_unit(article_id, "publisher_transcript",
             profile["completeness"]["unit_scope"], publication.provenance,
             acquisition, completion, checked.blocks)
     except (ValueError, TypeError, AttributeError):

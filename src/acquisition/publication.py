@@ -532,3 +532,102 @@ def assess_discussion_publication(raw_representation, source_url, date_rules,
         reason = "eligible"
     return PublicationAssessment(reason == "eligible", reason, provenance,
                                  (observation,), local_day, utc)
+
+
+def assess_transcript_publication(raw_representation, source_url, date_rules,
+                                  window, zone_rules):
+    """Use underlying media original_media_release; retain transcript/revision dates separately."""
+    publisher = date_rules.get("publisher", "") if type(date_rules) is dict else ""
+    empty = lambda reason: unavailable(reason, publisher, source_url)
+    if (type(date_rules) is not dict
+            or set(date_rules) != {"revision", "publisher", "media_id", "media_version"}
+            or any(type(date_rules[k]) is not str or not date_rules[k].strip() or "\x00" in date_rules[k]
+                   for k in ("revision", "publisher", "media_id", "media_version"))):
+        return empty("unreviewed_rules")
+    try:
+        host = urlsplit(source_url).hostname
+    except (TypeError, ValueError):
+        host = None
+    if host != publisher:
+        return empty("unowned_source")
+    if (not isinstance(window, FrozenWindow) or not isinstance(zone_rules, ZoneRules)
+            or window.timezone_id != zone_rules.zone_id
+            or window.rule_sha256 != zone_rules.sha256
+            or window.upper_utc.tzinfo is None):
+        return empty("invalid_window")
+    try:
+        zone = zone_rules.zone()
+        payload = json.loads(raw_representation.decode("utf-8"))
+    except (ValueError, UnicodeDecodeError, AttributeError):
+        return empty("invalid_transcript_payload")
+    if (type(payload) is not dict
+            or payload.get("publisher") != date_rules["publisher"]
+            or payload.get("media_id") != date_rules["media_id"]
+            or payload.get("media_version") != date_rules["media_version"]):
+        return empty("wrong_media_identity")
+
+    media_ref = f"transcript:{date_rules['media_id']}@{date_rules['media_version']}"
+    secondary_obs = []
+    secondary_events = []
+    for field_name, event_type in (
+        ("transcript_publication", "transcript_publication"),
+        ("transcript_revision", "revision"),
+        ("transcript_retrieval", "retrieval"),
+    ):
+        val = payload.get(field_name)
+        if type(val) is str and val.strip() and "\x00" not in val:
+            raw_v = val.strip()
+            prec, off, lday, uinst, expl = _parse(raw_v, zone)
+            obs = DateObservation(
+                event_type, raw_v, f"{media_ref}:{field_name}", publisher,
+                prec, off, lday, uinst, expl,
+                date.fromisoformat(raw_v[:10]) if prec != "unknown" else None)
+            secondary_obs.append(obs)
+            secondary_events.append(_event(event_type, (obs,), publisher))
+
+    release_candidates = payload.get("conflicting_media_releases")
+    if type(release_candidates) is list and len(release_candidates) >= 2:
+        cleaned = tuple(v.strip() for v in release_candidates
+                        if type(v) is str and v.strip() and "\x00" not in v)
+        if len(cleaned) >= 2:
+            conflict_event = DateEvidence(
+                "original_media_release", "conflict", "", "", "unknown", "",
+                publisher, cleaned,
+                "conflicting publisher claims for original_media_release; excluded without substitution")
+            provenance = PublicationProvenance(publisher, source_url,
+                                               (conflict_event, *secondary_events))
+            return PublicationAssessment(False, "conflicting_publication", provenance,
+                                         tuple(secondary_obs))
+
+    raw_release = payload.get("original_media_release")
+    if type(raw_release) is not str or not raw_release.strip() or "\x00" in raw_release:
+        unknown_event = DateEvidence(
+            "original_media_release", "unknown", "", "", "unknown", "", publisher, (),
+            "original_media_release absent; recording, event, and transcript dates are not substitutes")
+        provenance = PublicationProvenance(publisher, source_url,
+                                           (unknown_event, *secondary_events))
+        return PublicationAssessment(False, "unknown_publication", provenance,
+                                     tuple(secondary_obs))
+
+    raw_release = raw_release.strip()
+    precision, offset, local_day, utc, explanation = _parse(raw_release, zone)
+    rel_obs = DateObservation(
+        "original_media_release", raw_release, f"{media_ref}:original_media_release",
+        publisher, precision, offset, local_day, utc, explanation,
+        date.fromisoformat(raw_release[:10]) if precision != "unknown" else None)
+    rel_event = _event("original_media_release", (rel_obs,), publisher)
+    provenance = PublicationProvenance(publisher, source_url,
+                                       (rel_event, *secondary_events))
+    all_obs = (rel_obs, *secondary_obs)
+    if rel_event.status != "known" or local_day is None:
+        return PublicationAssessment(False, "unknown_publication", provenance, all_obs)
+    if local_day < window.lower_date or local_day > window.local_date:
+        reason = "future_publication" if local_day > window.local_date else "outside_window"
+    elif utc is not None and utc > window.upper_utc:
+        reason = "future_publication"
+    elif utc is not None and utc < window.lower_utc:
+        reason = "outside_window"
+    else:
+        reason = "eligible"
+    return PublicationAssessment(reason == "eligible", reason, provenance,
+                                 all_obs, local_day, utc)
