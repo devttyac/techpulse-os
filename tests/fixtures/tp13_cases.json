@@ -1,0 +1,57 @@
+{
+  "schema_version": 1,
+  "description": "Independent TP13 / AC-TP13 full-body fixture cases covering eight-domain main purpose, abstention, usefulness bands, exhaustive event-history comparison, and adverse failure cases.",
+  "history_revision": "hist-2026-10-08-rev-01",
+  "dossiers": [
+    {
+      "dossier_id": "dos-kubectl-001",
+      "event_id": "evt-kubectl-exec-cve",
+      "episode_id": "ep-205",
+      "article_id": "art-prior-kubectl",
+      "version_id": "2222222222222222222222222222222222222222222222222222222222222222",
+      "supported_facts": [
+        "Advisory disclosed kubectl exec credential leakage on Kubernetes 1.29-1.31 without an upstream patch."
+      ],
+      "qualifications": [
+        "Only affects clusters permitting ephemeral debug containers."
+      ],
+      "lexical_terms": ["kubectl", "kubernetes", "rbac", "credential"]
+    },
+    {
+      "dossier_id": "dos-storage-002",
+      "event_id": "evt-iceberg-compaction-v2",
+      "episode_id": "ep-204",
+      "article_id": "art-prior-iceberg",
+      "version_id": "3333333333333333333333333333333333333333333333333333333333333333",
+      "supported_facts": [
+        "Release notes introduced tiered compaction for Iceberg tables."
+      ],
+      "qualifications": [
+        "Measured on single-region SSD clusters."
+      ],
+      "lexical_terms": ["iceberg", "compaction", "storage", "lakehouse"]
+    }
+  ],
+  "expected_domain_cases": [
+    {
+      "article_id": "art-tp13-sec-patch",
+      "title": "Upstream Kubernetes 1.31.4 ships mandatory RBAC fix for kubectl exec leakage",
+      "body": "Kubernetes 1.31.4 patches the kubectl exec token exposure by isolating ephemeral container mounts and enforcing stricter pod/exec RBAC defaults.",
+      "expected_primary": "sec",
+      "expected_secondary_tags": ["devops"],
+      "expected_usefulness": "substantive_actionable",
+      "expected_novelty": "meaningful_update",
+      "absent_before_info": "Upstream Kubernetes 1.31.4 patch now isolates ephemeral container mounts.",
+      "practical_effect": "Operators should upgrade to 1.31.4 instead of relying solely on manual RBAC workarounds."
+    },
+    {
+      "article_id": "art-tp13-finops-new",
+      "title": "Measured GPU spot-instance preemption costs across multi-zone inference pools",
+      "body": "Benchmarking 90 days of spot GPU preemption across three availability zones shows checkpoint restart overhead can erase 40% of nominal spot discounts unless batch sizes stay below 16.",
+      "expected_primary": "finops",
+      "expected_secondary_tags": ["ai", "cloud"],
+      "expected_usefulness": "substantive_explanatory",
+      "expected_novelty": "new"
+    }
+  ]
+}
