@@ -928,3 +928,81 @@ def validate_grounded_support(
         interpretation_claims=interpretation_claims,
         uncertainty_claims=uncertainty_claims,
     )
+
+
+def generate_article_briefings(
+    episode_id,
+    selections,
+    draft_generator,
+    claim_verifier,
+    *,
+    generator_id,
+    validator_id,
+    t57_receipt,
+    require_human_frozen_t57=False,
+    max_jobs_budget=None,
+    max_context_tokens=None,
+    max_verification_groups=None,
+):
+    """TP16 isolated grounded article/domain briefing handoff (retires generic-card fallback)."""
+    from src.generation.briefing import generate_domain_briefings
+
+    return generate_domain_briefings(
+        episode_id,
+        selections,
+        draft_generator,
+        claim_verifier,
+        generator_id=generator_id,
+        validator_id=validator_id,
+        t57_receipt=t57_receipt,
+        require_human_frozen_t57=require_human_frozen_t57,
+        max_jobs_budget=max_jobs_budget,
+        max_context_tokens=max_context_tokens,
+        max_verification_groups=max_verification_groups,
+    )
+
+
+def retry_article_briefing(
+    prior_job,
+    selection,
+    draft_generator,
+    claim_verifier,
+    *,
+    episode_id,
+    generator_id,
+    validator_id,
+    t57_receipt,
+    require_human_frozen_t57=False,
+    max_context_tokens=None,
+    max_verification_groups=None,
+):
+    """TP16 explicit manual retry bound strictly to one unavailable article/version job."""
+    from src.generation.briefing import retry_article_briefing_job
+
+    return retry_article_briefing_job(
+        prior_job,
+        selection,
+        draft_generator,
+        claim_verifier,
+        episode_id=episode_id,
+        generator_id=generator_id,
+        validator_id=validator_id,
+        t57_receipt=t57_receipt,
+        require_human_frozen_t57=require_human_frozen_t57,
+        max_context_tokens=max_context_tokens,
+        max_verification_groups=max_verification_groups,
+    )
+
+
+def build_briefing_practice_cards(jobs):
+    """TP16 read-only PracticeCard projection from validated InterviewAngles."""
+    from src.generation.briefing import build_practice_cards
+
+    return build_practice_cards(jobs)
+
+
+def accept_grounded_briefing_payload(payload):
+    """TP16 negative-regression guard rejecting legacy generic-card/RSS-takeaway payloads."""
+    from src.generation.briefing import reject_legacy_briefing_payload
+
+    return reject_legacy_briefing_payload(payload)
