@@ -29,7 +29,7 @@ jobs:
 
       - name: Syntax & PyCompile Check
         run: |
-          python -m py_compile src/main.py src/ingestion.py src/synthesizer.py src/tts_engine.py src/grounded_chat.py src/provenance.py src/content_availability.py src/story_manifest.py src/state_store.py src/operations.py src/settings.py src/run_coordinator.py src/evidence_contracts.py src/evidence_store.py src/legacy_reader.py src/lifecycle.py src/acquisition/readiness.py src/acquisition/catalogue.py src/acquisition/tldr.py src/acquisition/http.py src/acquisition/html.py src/acquisition/html_validation.py src/acquisition/pdf.py src/acquisition/pdf_validation.py src/acquisition/repository.py src/acquisition/discussion.py src/acquisition/transcript.py src/acquisition/publication.py src/acquisition/types.py src/curation/__init__.py src/curation/domains.py src/curation/candidate.py src/curation/eligibility.py src/curation/semantic.py src/curation/history.py src/curation/assessment.py src/curation/ranking.py src/curation/pilot.py
+          python -m py_compile src/main.py src/ingestion.py src/synthesizer.py src/tts_engine.py src/grounded_chat.py src/provenance.py src/content_availability.py src/story_manifest.py src/state_store.py src/operations.py src/settings.py src/run_coordinator.py src/evidence_contracts.py src/evidence_store.py src/legacy_reader.py src/lifecycle.py src/acquisition/readiness.py src/acquisition/catalogue.py src/acquisition/tldr.py src/acquisition/http.py src/acquisition/html.py src/acquisition/html_validation.py src/acquisition/pdf.py src/acquisition/pdf_validation.py src/acquisition/repository.py src/acquisition/discussion.py src/acquisition/transcript.py src/acquisition/publication.py src/acquisition/types.py src/curation/__init__.py src/curation/domains.py src/curation/candidate.py src/curation/eligibility.py src/curation/semantic.py src/curation/history.py src/curation/assessment.py src/curation/ranking.py src/curation/pilot.py src/generation/__init__.py src/generation/support_contracts.py src/generation/support_validator.py
 
       - name: Run Complete Source Contract Tests
         run: python tests/test_evidence_contracts.py
@@ -69,6 +69,9 @@ jobs:
 
       - name: TP14 curation ranking and 80/40 pilot gate checks
         run: python tests/test_curation_ranking_pilot.py
+
+      - name: TP15 shared claim and answer-support validation checks
+        run: python tests/test_generation_support_validator.py
 
       - name: Run TLDR Discovery Contract Tests
         run: python tests/test_tldr_discovery.py
