@@ -886,3 +886,23 @@ def assess_curation_candidates(
         max_chunk_calls=max_chunk_calls,
         max_comparisons_budget=max_comparisons_budget,
     )
+
+
+def select_ranked_curation_candidates(
+    assessments,
+    eligible_inputs,
+    candidate,
+    *,
+    max_per_primary=2,
+    complementary_event_groups=None,
+):
+    """TP14 deterministic ranking and selection handoff (max two per primary)."""
+    from src.curation.ranking import select_ranked_candidates
+
+    return select_ranked_candidates(
+        assessments,
+        eligible_inputs,
+        candidate,
+        max_per_primary=max_per_primary,
+        complementary_event_groups=complementary_event_groups,
+    )
