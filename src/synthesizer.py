@@ -906,3 +906,25 @@ def select_ranked_curation_candidates(
         max_per_primary=max_per_primary,
         complementary_event_groups=complementary_event_groups,
     )
+
+
+def validate_grounded_support(
+    units,
+    claims,
+    output_sentences,
+    claim_verifier,
+    *,
+    interpretation_claims=(),
+    uncertainty_claims=(),
+):
+    """TP15 shared locator-aware claim and answer-support validation handoff."""
+    from src.generation.support_validator import validate_grounded_claims
+
+    return validate_grounded_claims(
+        units,
+        claims,
+        output_sentences,
+        claim_verifier,
+        interpretation_claims=interpretation_claims,
+        uncertainty_claims=uncertainty_claims,
+    )
