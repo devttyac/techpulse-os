@@ -371,3 +371,98 @@ SUMMARY: {active_episode.get('summary')}
         "grounded_episode_id": active_episode.get("id")
     }
 
+
+def retrieve_episode_chat_passages(
+    *,
+    state_store,
+    evidence_store,
+    episode_id,
+    question,
+    completed_history=(),
+    top_k=5,
+    semantic_scorer=None,
+    candidate_units=(),
+):
+    """TP18 episode-bound full-article retrieval handoff (no ep-142 or live fetch fallback)."""
+    from src.chat.contracts import CHAT_SCHEMA_VERSION, RetrievalResult
+    from src.chat.retrieval import (
+        load_episode_evidence_units,
+        resolve_followup_references,
+        retrieve_episode_passages,
+    )
+
+    loaded = load_episode_evidence_units(
+        state_store,
+        evidence_store,
+        episode_id,
+        question=question,
+        candidate_units=candidate_units,
+    )
+    if loaded.status != "loaded":
+        return RetrievalResult(
+            schema_version=CHAT_SCHEMA_VERSION,
+            status="grounding_unavailable",
+            episode_id=loaded.episode_id,
+            preserved_question=loaded.preserved_question,
+            resolved_query=loaded.preserved_question,
+            bound_unit_versions=(),
+            passages=(),
+            reference_resolution=None,
+            reason=loaded.reason,
+            excluded_nonmember_count=loaded.excluded_nonmember_count,
+        )
+    assert loaded.episode_id is not None
+    ref = resolve_followup_references(loaded.preserved_question, loaded.episode_id, completed_history)
+    result = retrieve_episode_passages(
+        loaded.units,
+        ref.resolved_query,
+        top_k=top_k,
+        semantic_scorer=semantic_scorer,
+        episode_id=loaded.episode_id,
+        reference_resolution=ref,
+    )
+    return RetrievalResult(
+        schema_version=result.schema_version,
+        status=result.status,
+        episode_id=result.episode_id,
+        preserved_question=result.preserved_question,
+        resolved_query=result.resolved_query,
+        bound_unit_versions=result.bound_unit_versions,
+        passages=result.passages,
+        reference_resolution=result.reference_resolution,
+        reason=result.reason,
+        excluded_nonmember_count=loaded.excluded_nonmember_count,
+        live_fetch_attempted=result.live_fetch_attempted,
+        source_cue_audio_substituted=result.source_cue_audio_substituted,
+        unseen_visual_inferred=result.unseen_visual_inferred,
+    )
+
+
+def build_episode_chat_request(**kwargs):
+    """TP18 request-start frozen chat request builder wired strictly to src.chat."""
+    from src.chat.requests import build_grounded_chat_request
+
+    return build_grounded_chat_request(**kwargs)
+
+
+def retry_episode_chat_request(prior_request, **kwargs):
+    """TP18 manual retry handoff preserving episode_id, question, and history."""
+    from src.chat.requests import retry_grounded_chat_request
+
+    return retry_grounded_chat_request(prior_request, **kwargs)
+
+
+def validate_episode_chat_answer(**kwargs):
+    """TP18 T57 + TP15 grounded chat answer validation handoff."""
+    from src.chat.requests import validate_grounded_chat_answer
+
+    return validate_grounded_chat_answer(**kwargs)
+
+
+def accept_grounded_chat_context(payload):
+    """TP18 negative-regression guard rejecting legacy excerpt/ep-142/live-fetch payloads."""
+    from src.chat.requests import reject_legacy_chat_context
+
+    return reject_legacy_chat_context(payload)
+
+
