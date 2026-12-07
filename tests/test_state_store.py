@@ -47,10 +47,10 @@ class StateStoreTests(unittest.TestCase):
 
     def test_v4_run_tables_and_schedule_history_survive_restart(self):
         with StateStore.create(self.root) as store:
-            self.assertEqual(store.schema_version(), 4)
+            self.assertEqual(store.schema_version(), 5)
             self.assertEqual(store.schedule_revisions(), [])
         with StateStore.open(self.root) as store:
-            self.assertEqual(store.schema_version(), 4)
+            self.assertEqual(store.schema_version(), 5)
             self.assertEqual(store.schedule_revisions(), [])
 
     def test_singleton_run_claim_is_durable_and_compare_and_set(self):
@@ -220,7 +220,7 @@ class StateStoreTests(unittest.TestCase):
             self.assertEqual(store.pending_operations(), [
                 {"id": "restore-198", "kind": "restoration", "metadata": {"episode_id": "ep-198"}}
             ])
-            self.assertEqual(store._db.execute("PRAGMA user_version").fetchone()[0], 4)
+            self.assertEqual(store._db.execute("PRAGMA user_version").fetchone()[0], 5)
             self.assertEqual(store.operation_events("restore-198"), [])
         self.assertGreaterEqual((self.root / "state.sqlite3").stat().st_size, before)
         with StateStore.open(self.root) as store:
@@ -248,7 +248,7 @@ class StateStoreTests(unittest.TestCase):
                 db.execute(f"DROP TABLE {table}")
             db.execute("PRAGMA user_version = 3")
         with StateStore.open(self.root) as store:
-            self.assertEqual(store.schema_version(), 4)
+            self.assertEqual(store.schema_version(), 5)
             self.assertEqual(store.episode("ep-1"), before)
             self.assertEqual(store.coverage_owner("coverage-1"), "ep-1")
 
