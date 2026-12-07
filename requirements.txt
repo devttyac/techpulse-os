@@ -15,3 +15,5 @@ pydantic>=2.6.0
 python-dotenv>=1.0.1
 aiofiles>=23.2.1
 mutagen>=1.47.0
+cryptography==51.0.0
+argon2-cffi==25.1.0
