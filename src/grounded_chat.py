@@ -466,3 +466,27 @@ def accept_grounded_chat_context(payload):
     return reject_legacy_chat_context(payload)
 
 
+def admit_chat_model(evidence, runtime_bindings, **kwargs):
+    """TP19 model-admission handoff; pure decision that never writes Settings."""
+    from src.chat.admission import evaluate_model_admission
+
+    return evaluate_model_admission(evidence, runtime_bindings, **kwargs)
+
+
+def plan_chat_provider_call(request, credential, price, **kwargs):
+    """TP19 preflight handoff: freeze one secret-free single-call plan before any HTTP."""
+    from src.chat.providers import plan_provider_call
+
+    return plan_provider_call(request, credential, price, **kwargs)
+
+
+async def stream_chat_provider_response(plan, credential, **kwargs):
+    """TP19 single-call streaming handoff returning the observed (unvalidated) result.
+
+    No cascade, retry, SDK, tool or provider fallback; not wired to any route.
+    """
+    from src.chat.providers import run_provider_call
+
+    return await run_provider_call(plan, credential, **kwargs)
+
+
