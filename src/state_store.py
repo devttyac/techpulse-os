@@ -19,7 +19,7 @@ from urllib.parse import quote
 from src.operations import OperationEvent, OperationPolicy, membership_digest
 
 
-_SCHEMA_VERSION = 4
+_SCHEMA_VERSION = 5
 _APPLICATION_ID = 0x54504F53
 _DIGEST = re.compile(r"[0-9a-f]{64}\Z")
 _TABLES = frozenset({
@@ -29,6 +29,7 @@ _TABLES = frozenset({
 _TABLES_V2 = _TABLES | frozenset({"operation_events", "effect_intents", "diagnostic_events"})
 _TABLES_V3 = _TABLES_V2 | frozenset({"schedule_revisions", "schedule_slots", "run_claims"})
 _TABLES_V4 = _TABLES_V3 | frozenset({"lifecycle_episode_status", "lifecycle_leases", "lifecycle_tombstones"})
+_TABLES_V5 = _TABLES_V4 | frozenset({"provider_credentials"})
 _EXPECTED_COLUMNS = {
     "artifacts": ("artifact_id", "kind", "content_sha256", "byte_length", "metadata_json"),
     "episodes": ("episode_id", "metadata_json"),
@@ -52,6 +53,8 @@ _EXPECTED_COLUMNS = {
                              "byte_length", "file_device", "file_inode", "file_mtime_ns",
                              "safe_path_digest", "prior_reference_count", "prior_lease_count",
                              "intended_effect"),
+    "provider_credentials": ("provider", "source", "credential_revision",
+                             "key_version", "envelope_json", "updated_at_utc"),
 }
 
 
@@ -124,6 +127,8 @@ class StateStore:
             db.executescript(schema_v3)
             schema_v4 = (Path(__file__).parent / "storage" / "schema_v4.sql").read_text(encoding="utf-8")
             db.executescript(schema_v4)
+            schema_v5 = (Path(__file__).parent / "storage" / "schema_v5.sql").read_text(encoding="utf-8")
+            db.executescript(schema_v5)
             db.execute(f"PRAGMA application_id = {_APPLICATION_ID}")
             db.execute(f"PRAGMA user_version = {_SCHEMA_VERSION}")
             db.commit()
@@ -157,6 +162,9 @@ class StateStore:
             if db.execute("PRAGMA user_version").fetchone()[0] == 3:
                 store._migrate_v3()
                 store._verify()
+            if db.execute("PRAGMA user_version").fetchone()[0] == 4:
+                store._migrate_v4()
+                store._verify()
             return store
         except sqlite3.Error as exc:
             raise StoreIntegrityError("retained database is unreadable") from exc
@@ -181,7 +189,8 @@ class StateStore:
             tables = {row[0] for row in self._db.execute(
                 "SELECT name FROM sqlite_master WHERE type = 'table'")}
             expected = (_TABLES if version == 1 else _TABLES_V2 if version == 2 else
-                        _TABLES_V3 if version == 3 else _TABLES_V4 if version == 4 else None)
+                        _TABLES_V3 if version == 3 else _TABLES_V4 if version == 4 else
+                        _TABLES_V5 if version == 5 else None)
             if expected is None or app_id != _APPLICATION_ID or not expected <= tables:
                 raise StoreIntegrityError("retained schema is missing or incompatible")
             for table in expected:
@@ -196,6 +205,8 @@ class StateStore:
                 self._verify_schedule()
             if version >= 4:
                 self._verify_lifecycle()
+            if version >= 5:
+                self._verify_provider_credentials()
         except sqlite3.Error as exc:
             raise StoreIntegrityError("retained database failed integrity check") from exc
 
@@ -270,6 +281,28 @@ class StateStore:
             self._db.rollback()
             raise StoreIntegrityError("retained lifecycle migration failed") from exc
 
+    def _migrate_v4(self):
+        """Add provider_credentials table atomically without changing v1-v4 records."""
+        schema = (Path(__file__).parent / "storage" / "schema_v5.sql").read_text(encoding="utf-8")
+        try:
+            exists = self._db.execute(
+                "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'provider_credentials'"
+            ).fetchone() is not None
+            if exists:
+                columns = tuple(
+                    row[1] for row in self._db.execute("PRAGMA table_info(provider_credentials)")
+                )
+                if columns != _EXPECTED_COLUMNS["provider_credentials"]:
+                    raise StoreIntegrityError("retained provider credentials table is incompatible")
+                self._verify_provider_credentials()
+                self._db.executescript("BEGIN IMMEDIATE;\nPRAGMA user_version = 5;\nCOMMIT;")
+            else:
+                self._db.executescript("BEGIN IMMEDIATE;\n" + schema +
+                                       "\nPRAGMA user_version = 5;\nCOMMIT;")
+        except sqlite3.Error as exc:
+            self._db.rollback()
+            raise StoreIntegrityError("retained provider credentials migration failed") from exc
+
     def schema_version(self):
         return self._db.execute("PRAGMA user_version").fetchone()[0]
 
@@ -306,6 +339,186 @@ class StateStore:
                         "prior_reference_count": refs, "prior_lease_count": leases,
                         "intended_effect": effect}.items())):
                 raise StoreIntegrityError("lifecycle tombstone binding is invalid")
+
+    def _verify_provider_credentials(self):
+        for provider, source, revision, key_version, envelope_json, updated_at in self._db.execute(
+            "SELECT provider, source, credential_revision, key_version, envelope_json, updated_at_utc "
+            "FROM provider_credentials"
+        ):
+            if (provider not in ("gemini", "openrouter")
+                    or source not in ("managed", "environment", "disabled")
+                    or type(revision) is not int or revision < 1
+                    or not isinstance(updated_at, str)):
+                raise StoreIntegrityError("provider credential row is invalid")
+            try:
+                instant = datetime.fromisoformat(updated_at)
+            except ValueError as exc:
+                raise StoreIntegrityError("provider credential timestamp is invalid") from exc
+            if instant.utcoffset() is None:
+                raise StoreIntegrityError("provider credential timestamp lacks offset")
+            if source == "managed":
+                if (not isinstance(key_version, str) or not key_version
+                        or not isinstance(envelope_json, str) or not envelope_json):
+                    raise StoreIntegrityError("managed provider credential lacks envelope metadata")
+            elif key_version is not None or envelope_json is not None:
+                raise StoreIntegrityError("non-managed provider credential retains envelope data")
+
+    @staticmethod
+    def provider_credential_digest(provider, source, credential_revision, key_version, envelope_json):
+        envelope_sha = (
+            hashlib.sha256(envelope_json.encode("utf-8")).hexdigest()
+            if envelope_json is not None else None
+        )
+        payload = {
+            "credential_revision": credential_revision,
+            "envelope_sha256": envelope_sha,
+            "key_version": key_version,
+            "provider": provider,
+            "source": source,
+        }
+        return hashlib.sha256(
+            json.dumps(payload, sort_keys=True, separators=(",", ":"), allow_nan=False).encode("utf-8")
+        ).hexdigest()
+
+    @staticmethod
+    def provider_rotation_digest(records):
+        items = [
+            {
+                "credential_revision": item["new_revision"],
+                "envelope_sha256": hashlib.sha256(item["envelope_json"].encode("utf-8")).hexdigest(),
+                "key_version": item["key_version"],
+                "provider": item["provider"],
+                "source": "managed",
+            }
+            for item in sorted(records, key=lambda rec: rec["provider"])
+        ]
+        return hashlib.sha256(
+            json.dumps(items, sort_keys=True, separators=(",", ":"), allow_nan=False).encode("utf-8")
+        ).hexdigest()
+
+    def read_provider_credentials(self):
+        if self.schema_version() < 5:
+            return {}
+        rows = self._db.execute(
+            "SELECT provider, source, credential_revision, key_version, envelope_json, updated_at_utc "
+            "FROM provider_credentials ORDER BY provider"
+        )
+        return {
+            provider: {
+                "provider": provider,
+                "source": source,
+                "credential_revision": revision,
+                "key_version": key_version,
+                "envelope_json": envelope_json,
+                "updated_at_utc": updated_at,
+            }
+            for provider, source, revision, key_version, envelope_json, updated_at in rows
+        }
+
+    def write_provider_credential_audited(
+        self,
+        provider,
+        source,
+        expected_revision,
+        *,
+        key_version=None,
+        envelope_json=None,
+        event,
+    ):
+        """Atomically persist one provider credential source/envelope revision with required audit."""
+        self._require_event(event, "settings", "result")
+        if provider not in ("gemini", "openrouter"):
+            raise ValueError("unsupported provider")
+        if source not in ("managed", "environment", "disabled"):
+            raise ValueError("unsupported provider credential source")
+        if type(expected_revision) is not int or expected_revision < 0:
+            raise ValueError("invalid provider credential revision")
+        if source == "managed":
+            if (not isinstance(key_version, str) or not key_version
+                    or not isinstance(envelope_json, str) or not envelope_json):
+                raise ValueError("managed provider credential requires key_version and envelope_json")
+        elif key_version is not None or envelope_json is not None:
+            raise ValueError("non-managed provider credential cannot carry envelope_json or key_version")
+        if event.fields.get("control_key") != "provider_source":
+            raise ValueError("provider credential audit requires control_key provider_source")
+        allowed_outcomes = ("disabled", "committed") if source == "disabled" else ("committed",)
+        with self._transaction():
+            row = self._db.execute(
+                "SELECT credential_revision FROM provider_credentials WHERE provider = ?",
+                (provider,),
+            ).fetchone()
+            actual = row[0] if row else 0
+            if actual != expected_revision:
+                raise ValueError("stale provider credential revision")
+            new_revision = actual + 1
+            expected_digest = self.provider_credential_digest(
+                provider, source, new_revision, key_version, envelope_json
+            )
+            if (event.fields.get("outcome") not in allowed_outcomes
+                    or event.fields.get("control_revision") != new_revision
+                    or event.fields.get("evidence_digest") != expected_digest):
+                raise ValueError("provider credential audit contradicts committed state")
+            now_utc = datetime.now(timezone.utc).isoformat()
+            self._db.execute(
+                "INSERT INTO provider_credentials VALUES (?, ?, ?, ?, ?, ?) "
+                "ON CONFLICT(provider) DO UPDATE SET "
+                "source = excluded.source, "
+                "credential_revision = excluded.credential_revision, "
+                "key_version = excluded.key_version, "
+                "envelope_json = excluded.envelope_json, "
+                "updated_at_utc = excluded.updated_at_utc",
+                (provider, source, new_revision, key_version, envelope_json, now_utc),
+            )
+            self._insert_required_event(event)
+            return new_revision
+
+    def rotate_provider_key_envelopes_audited(self, rotated_records, event):
+        """Atomically re-encrypt all managed provider envelopes under a new key_version with required audit."""
+        self._require_event(event, "settings", "result")
+        if event.fields.get("control_key") != "provider_source" or event.fields.get("outcome") != "committed":
+            raise ValueError("provider key rotation audit requires committed provider_source event")
+        if not isinstance(rotated_records, (list, tuple)) or not rotated_records:
+            raise ValueError("rotated_records must be a non-empty sequence")
+        by_provider = {}
+        for item in rotated_records:
+            if not isinstance(item, dict):
+                raise ValueError("rotated record must be a dict")
+            provider = item.get("provider")
+            if provider not in ("gemini", "openrouter") or provider in by_provider:
+                raise ValueError("duplicate or invalid provider in rotation batch")
+            if (type(item.get("expected_revision")) is not int or item["expected_revision"] < 1
+                    or type(item.get("new_revision")) is not int
+                    or item["new_revision"] != item["expected_revision"] + 1
+                    or not isinstance(item.get("key_version"), str) or not item["key_version"]
+                    or not isinstance(item.get("envelope_json"), str) or not item["envelope_json"]):
+                raise ValueError("invalid rotated record payload")
+            by_provider[provider] = item
+        with self._transaction():
+            managed_rows = self._db.execute(
+                "SELECT provider, credential_revision FROM provider_credentials WHERE source = 'managed' ORDER BY provider"
+            ).fetchall()
+            if {row[0] for row in managed_rows} != set(by_provider):
+                raise ValueError("rotation batch must cover all managed providers atomically")
+            for provider, current_rev in managed_rows:
+                item = by_provider[provider]
+                if current_rev != item["expected_revision"]:
+                    raise ValueError("stale provider credential revision during rotation")
+            max_rev = max(item["new_revision"] for item in by_provider.values())
+            expected_digest = self.provider_rotation_digest(list(by_provider.values()))
+            if (event.fields.get("control_revision") != max_rev
+                    or event.fields.get("count") != len(by_provider)
+                    or event.fields.get("evidence_digest") != expected_digest):
+                raise ValueError("provider key rotation audit contradicts committed batch")
+            now_utc = datetime.now(timezone.utc).isoformat()
+            for provider in sorted(by_provider):
+                item = by_provider[provider]
+                self._db.execute(
+                    "UPDATE provider_credentials SET credential_revision = ?, key_version = ?, "
+                    "envelope_json = ?, updated_at_utc = ? WHERE provider = ? AND source = 'managed'",
+                    (item["new_revision"], item["key_version"], item["envelope_json"], now_utc, provider),
+                )
+            self._insert_required_event(event)
+            return sorted(by_provider)
 
     def close(self):
         self._db.close()

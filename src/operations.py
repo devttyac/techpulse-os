@@ -47,7 +47,9 @@ _ENUM_FIELDS = {
                          "auth_failed", "rate_limited", "token_invalid", "mfa_invalid",
                          "expired", "origin_rejected", "proxy_rejected",
                          "transport_rejected", "corrupt_state", "missing_key",
-                         "csrf_rejected"}),
+                         "csrf_rejected", "provider_managed",
+                         "provider_environment", "provider_disabled",
+                         "provider_key_rotated"}),
     "error_category": frozenset({"cancelled", "timeout", "transport", "auth", "quota",
                                  "unexpected_error", "integrity", "policy", "resource", "unknown"}),
     "source_kind": frozenset({"rss", "html", "api", "manual", "unknown"}),
@@ -112,7 +114,8 @@ def _safe_identifier(value):
         raise ValueError("secret-like value is not an operation identifier")
     for name in ("GEMINI_API_KEY", "OPENROUTER_API_KEY", "API_SECRET_KEY",
                  "TECHPULSE_BOOTSTRAP_TOKEN", "TECHPULSE_MFA_ENCRYPTION_KEY",
-                 "TECHPULSE_PROVIDER_KEY_ENCRYPTION_KEY"):
+                 "TECHPULSE_PROVIDER_KEY_ENCRYPTION_KEY",
+                 "TECHPULSE_PROVIDER_KEY_ENCRYPTION_KEY_NEXT"):
         secret = os.environ.get(name, "").strip()
         if secret and secret in value:
             raise ValueError("operation value contains a secret")
