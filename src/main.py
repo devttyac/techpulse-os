@@ -18,7 +18,7 @@ from typing import Dict, List, Any, Optional
 from dotenv import load_dotenv
 from fastapi import FastAPI, HTTPException, BackgroundTasks, Request, Header, Depends
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import HTMLResponse, Response, FileResponse
+from fastapi.responses import HTMLResponse, JSONResponse, Response, FileResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ConfigDict, Field
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
@@ -44,6 +44,21 @@ from src.settings import (SettingsConflict, SettingsIntegrityError, SettingsServ
 from src.run_coordinator import RunCoordinator
 from src.state_store import StateStore, StoreIntegrityError
 from src.lifecycle import LifecycleService, measure_storage
+from src.auth import (
+    ABSOLUTE_TIMEOUT_SECONDS,
+    SESSION_COOKIE_NAME,
+    AdminAuthService,
+    AuthConflictError,
+    AuthIntegrityError,
+    AuthValidationError,
+    TransportPolicy,
+    TransportPolicyError,
+    constant_time_equals,
+    is_security_acceptance_active,
+    resolve_transport_policy,
+    validate_origin,
+    validate_proxy_and_client_ip,
+)
 
 load_dotenv()
 
@@ -152,6 +167,24 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+
+@app.middleware("http")
+async def _auth_security_headers_middleware(request: Request, call_next):
+    response = await call_next(request)
+    if request.url.path.startswith("/auth/"):
+        for header_name in (
+            "access-control-allow-origin",
+            "access-control-allow-credentials",
+            "access-control-allow-methods",
+            "access-control-allow-headers",
+            "access-control-expose-headers",
+        ):
+            if header_name in response.headers:
+                del response.headers[header_name]
+        for key, value in _auth_no_store_headers().items():
+            response.headers[key] = value
+    return response
 
 SAFE_METHODS = {"GET", "HEAD", "OPTIONS"}
 
@@ -1317,6 +1350,331 @@ async def podcast_rss(request: Request):
 
     xml_str = ET.tostring(rss, encoding="utf-8", method="xml")
     return Response(content=xml_str, media_type="application/rss+xml")
+
+class AuthSetupRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    username: str
+    password: str
+    bootstrap_token: str
+
+
+class AuthLoginRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    username: str
+    password: str
+    totp_code: Optional[str] = None
+    recovery_code: Optional[str] = None
+
+
+class MfaEnrollStartRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    password: Optional[str] = None
+    totp_code: Optional[str] = None
+    recovery_code: Optional[str] = None
+
+
+class MfaEnrollVerifyRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    totp_code: str
+
+
+class MfaDisableRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    password: str
+    totp_code: Optional[str] = None
+    recovery_code: Optional[str] = None
+
+
+def _auth_no_store_headers() -> Dict[str, str]:
+    return {
+        "Cache-Control": "no-store",
+        "Pragma": "no-cache",
+        "X-Content-Type-Options": "nosniff",
+    }
+
+
+def _auth_preflight(request: Request, *, mutating: bool) -> tuple[TransportPolicy, str]:
+    policy = resolve_transport_policy()
+    peer_ip = request.client.host if request.client else None
+    try:
+        client_ip = validate_proxy_and_client_ip(policy, peer_ip=peer_ip, headers=request.headers)
+    except TransportPolicyError as exc:
+        raise HTTPException(status_code=403, detail=exc.code) from exc
+    if mutating:
+        if not is_security_acceptance_active():
+            raise HTTPException(
+                status_code=503,
+                detail="Admin authentication is pending independent security acceptance",
+            )
+        if not policy.allowed:
+            raise HTTPException(status_code=403, detail=policy.block_reason or "transport_blocked")
+        try:
+            validate_origin(policy, request.headers)
+        except TransportPolicyError as exc:
+            raise HTTPException(status_code=403, detail=exc.code) from exc
+    return policy, client_ip
+
+
+def _require_auth_session_and_csrf(request: Request, service: AdminAuthService) -> str:
+    session_token = request.cookies.get(SESSION_COOKIE_NAME)
+    validated = service.validate_session(session_token) if session_token else None
+    if validated is None:
+        raise HTTPException(status_code=401, detail="Unauthorized: valid admin session required")
+    _record, expected_csrf = validated
+    csrf_token = request.headers.get("X-CSRF-Token")
+    if not isinstance(csrf_token, str) or not csrf_token or not constant_time_equals(csrf_token.strip(), expected_csrf):
+        raise HTTPException(status_code=403, detail="csrf_invalid")
+    return session_token
+
+
+async def _dep_auth_read_preflight(request: Request) -> tuple[TransportPolicy, str]:
+    return _auth_preflight(request, mutating=False)
+
+
+async def _dep_auth_write_preflight(request: Request) -> tuple[TransportPolicy, str]:
+    return _auth_preflight(request, mutating=True)
+
+
+async def _dep_auth_session_csrf(request: Request) -> str:
+    return _require_auth_session_and_csrf(request, AdminAuthService(STORAGE_DIR))
+
+
+def _set_auth_cookie(response: Response, policy: TransportPolicy, token: str) -> None:
+    response.set_cookie(
+        key=SESSION_COOKIE_NAME,
+        value=token,
+        max_age=ABSOLUTE_TIMEOUT_SECONDS,
+        httponly=True,
+        secure=policy.cookie_secure,
+        samesite=policy.cookie_samesite,
+        path="/",
+    )
+
+
+def _clear_auth_cookie(response: Response, policy: TransportPolicy) -> None:
+    response.delete_cookie(
+        key=SESSION_COOKIE_NAME,
+        path="/",
+        httponly=True,
+        secure=policy.cookie_secure,
+        samesite=policy.cookie_samesite,
+    )
+
+
+@app.get("/auth/status")
+async def auth_status(request: Request, _preflight: tuple[TransportPolicy, str] = Depends(_dep_auth_read_preflight)):
+    service = AdminAuthService(STORAGE_DIR)
+    snapshot, csrf_token = service.get_status(request.cookies.get(SESSION_COOKIE_NAME))
+    payload = snapshot.to_public_dict()
+    if csrf_token is not None:
+        payload["csrf_token"] = csrf_token
+    return JSONResponse(content=payload, headers=_auth_no_store_headers())
+
+
+@app.post("/auth/setup")
+async def auth_setup(
+    payload: AuthSetupRequest,
+    preflight: tuple[TransportPolicy, str] = Depends(_dep_auth_write_preflight),
+):
+    policy, client_ip = preflight
+    service = AdminAuthService(STORAGE_DIR)
+    try:
+        outcome = service.complete_bootstrap(
+            payload.username, payload.password, payload.bootstrap_token, client_ip=client_ip
+        )
+    except AuthValidationError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except (AuthConflictError, AuthIntegrityError) as exc:
+        logger.warning("Admin bootstrap failed closed (%s)", type(exc).__name__)
+        raise HTTPException(status_code=409, detail="Bootstrap unavailable or state integrity error") from exc
+    if not outcome.ok:
+        status_code = (
+            429
+            if outcome.status == "rate_limited"
+            else (503 if outcome.reason == "bootstrap_token_unconfigured" else 403)
+        )
+        raise HTTPException(status_code=status_code, detail=outcome.reason or "bootstrap_rejected")
+    response = JSONResponse(
+        content={
+            "status": outcome.status,
+            "username": outcome.username,
+            "mfa_enabled": outcome.mfa_enabled,
+            "csrf_token": outcome.csrf_token,
+            "transport_warning": policy.transport_warning,
+        },
+        headers=_auth_no_store_headers(),
+    )
+    _set_auth_cookie(response, policy, outcome.session_token)
+    return response
+
+
+@app.post("/auth/login")
+async def auth_login(
+    payload: AuthLoginRequest,
+    request: Request,
+    preflight: tuple[TransportPolicy, str] = Depends(_dep_auth_write_preflight),
+):
+    policy, client_ip = preflight
+    service = AdminAuthService(STORAGE_DIR)
+    try:
+        outcome = service.login(
+            payload.username,
+            payload.password,
+            totp_code=payload.totp_code,
+            recovery_code=payload.recovery_code,
+            client_ip=client_ip,
+            current_session_token=request.cookies.get(SESSION_COOKIE_NAME),
+        )
+    except AuthIntegrityError as exc:
+        logger.warning("Admin login failed closed (%s)", type(exc).__name__)
+        raise HTTPException(status_code=503, detail="Authentication state unavailable") from exc
+    if not outcome.ok:
+        if outcome.status == "rate_limited":
+            raise HTTPException(status_code=429, detail=outcome.reason or "rate_limited")
+        if outcome.status == "blocked":
+            raise HTTPException(status_code=503, detail=outcome.reason or "auth_blocked")
+        if outcome.status == "mfa_required":
+            return JSONResponse(
+                content={
+                    "status": "mfa_required",
+                    "mfa_enabled": True,
+                    "detail": "Authenticator or recovery code required",
+                },
+                status_code=401,
+                headers=_auth_no_store_headers(),
+            )
+        raise HTTPException(status_code=401, detail=outcome.reason or "invalid_credentials")
+    response = JSONResponse(
+        content={
+            "status": outcome.status,
+            "username": outcome.username,
+            "mfa_enabled": outcome.mfa_enabled,
+            "csrf_token": outcome.csrf_token,
+            "transport_warning": policy.transport_warning,
+        },
+        headers=_auth_no_store_headers(),
+    )
+    _set_auth_cookie(response, policy, outcome.session_token)
+    return response
+
+
+@app.post("/auth/logout")
+async def auth_logout(
+    preflight: tuple[TransportPolicy, str] = Depends(_dep_auth_write_preflight),
+    session_token: str = Depends(_dep_auth_session_csrf),
+):
+    policy, _ = preflight
+    service = AdminAuthService(STORAGE_DIR)
+    try:
+        outcome = service.logout(session_token)
+    except AuthIntegrityError as exc:
+        logger.warning("Admin logout failed closed (%s)", type(exc).__name__)
+        raise HTTPException(status_code=503, detail="Authentication state unavailable") from exc
+    if not outcome.ok:
+        raise HTTPException(status_code=401, detail=outcome.reason or "session_invalid")
+    response = JSONResponse(content={"status": outcome.status}, headers=_auth_no_store_headers())
+    _clear_auth_cookie(response, policy)
+    return response
+
+
+@app.post("/auth/mfa/enroll")
+async def auth_mfa_enroll(
+    payload: MfaEnrollStartRequest,
+    preflight: tuple[TransportPolicy, str] = Depends(_dep_auth_write_preflight),
+    session_token: str = Depends(_dep_auth_session_csrf),
+):
+    policy, client_ip = preflight
+    service = AdminAuthService(STORAGE_DIR)
+    try:
+        outcome = service.start_mfa_enrollment(
+            session_token,
+            password=payload.password,
+            current_totp_code=payload.totp_code,
+            current_recovery_code=payload.recovery_code,
+            client_ip=client_ip,
+        )
+    except AuthIntegrityError as exc:
+        logger.warning("MFA enroll failed closed (%s)", type(exc).__name__)
+        raise HTTPException(status_code=503, detail="Authentication state unavailable") from exc
+    if not outcome.ok:
+        code = 429 if outcome.status == "rate_limited" else (503 if outcome.status == "blocked" else 401)
+        raise HTTPException(status_code=code, detail=outcome.reason or "mfa_enrollment_rejected")
+    return JSONResponse(
+        content={
+            "status": outcome.status,
+            "mfa_enabled": outcome.mfa_enabled,
+            "enrollment_secret": outcome.enrollment_secret,
+            "enrollment_uri": outcome.enrollment_uri,
+            "transport_warning": policy.transport_warning,
+        },
+        headers=_auth_no_store_headers(),
+    )
+
+
+@app.post("/auth/mfa/verify")
+async def auth_mfa_verify(
+    payload: MfaEnrollVerifyRequest,
+    preflight: tuple[TransportPolicy, str] = Depends(_dep_auth_write_preflight),
+    session_token: str = Depends(_dep_auth_session_csrf),
+):
+    policy, client_ip = preflight
+    service = AdminAuthService(STORAGE_DIR)
+    try:
+        outcome = service.verify_mfa_enrollment(session_token, payload.totp_code, client_ip=client_ip)
+    except AuthIntegrityError as exc:
+        logger.warning("MFA verify failed closed (%s)", type(exc).__name__)
+        raise HTTPException(status_code=503, detail="Authentication state unavailable") from exc
+    if not outcome.ok:
+        code = 429 if outcome.status == "rate_limited" else (503 if outcome.status == "blocked" else 401)
+        raise HTTPException(status_code=code, detail=outcome.reason or "mfa_verification_rejected")
+    response = JSONResponse(
+        content={
+            "status": outcome.status,
+            "mfa_enabled": outcome.mfa_enabled,
+            "csrf_token": outcome.csrf_token,
+            "recovery_codes": list(outcome.recovery_codes),
+            "transport_warning": policy.transport_warning,
+        },
+        headers=_auth_no_store_headers(),
+    )
+    _set_auth_cookie(response, policy, outcome.session_token)
+    return response
+
+
+@app.post("/auth/mfa/disable")
+async def auth_mfa_disable(
+    payload: MfaDisableRequest,
+    preflight: tuple[TransportPolicy, str] = Depends(_dep_auth_write_preflight),
+    session_token: str = Depends(_dep_auth_session_csrf),
+):
+    policy, client_ip = preflight
+    service = AdminAuthService(STORAGE_DIR)
+    try:
+        outcome = service.disable_mfa(
+            session_token,
+            password=payload.password,
+            totp_code=payload.totp_code,
+            recovery_code=payload.recovery_code,
+            client_ip=client_ip,
+        )
+    except AuthIntegrityError as exc:
+        logger.warning("MFA disable failed closed (%s)", type(exc).__name__)
+        raise HTTPException(status_code=503, detail="Authentication state unavailable") from exc
+    if not outcome.ok:
+        code = 429 if outcome.status == "rate_limited" else (503 if outcome.status == "blocked" else 401)
+        raise HTTPException(status_code=code, detail=outcome.reason or "mfa_disable_rejected")
+    response = JSONResponse(
+        content={
+            "status": outcome.status,
+            "mfa_enabled": outcome.mfa_enabled,
+            "csrf_token": outcome.csrf_token,
+            "transport_warning": policy.transport_warning,
+        },
+        headers=_auth_no_store_headers(),
+    )
+    _set_auth_cookie(response, policy, outcome.session_token)
+    return response
+
 
 @app.get("/favicon.ico", include_in_schema=False)
 @app.get("/favicon.svg", include_in_schema=False)
