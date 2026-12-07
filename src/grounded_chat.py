@@ -490,3 +490,38 @@ async def stream_chat_provider_response(plan, credential, **kwargs):
     return await run_provider_call(plan, credential, **kwargs)
 
 
+def start_episode_chat_attempt(store, request, **kwargs):
+    """TP20 handoff: persist one running attempt; an idempotency replay never dispatches again."""
+    from src.chat.events import start_chat_attempt
+
+    return start_chat_attempt(store, request, **kwargs)
+
+
+async def run_episode_chat_attempt(store, request, plan, credential, validator, **kwargs):
+    """TP20 handoff: one durable, validated provider call; not wired to any route."""
+    from src.chat.events import run_chat_attempt
+
+    return await run_chat_attempt(store, request, plan, credential, validator, **kwargs)
+
+
+def stop_episode_chat_attempt(store, attempt_id, **kwargs):
+    """TP20 handoff: Stop marks cancelled first, then requests provider cancellation."""
+    from src.chat.events import stop_chat_attempt
+
+    return stop_chat_attempt(store, attempt_id, **kwargs)
+
+
+def retry_episode_chat_attempt(store, prior_attempt_id, new_attempt_id, **kwargs):
+    """TP20 handoff: explicit manual retry preserving episode, question and history."""
+    from src.chat.events import retry_chat_attempt
+
+    return retry_chat_attempt(store, prior_attempt_id, new_attempt_id, **kwargs)
+
+
+def read_episode_conversation(store, episode_id):
+    """TP20 handoff: durable same-episode history, preserved questions and ordered events."""
+    from src.chat.events import read_chat_conversation
+
+    return read_chat_conversation(store, episode_id)
+
+
