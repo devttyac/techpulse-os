@@ -524,3 +524,214 @@ def new_narration_recipe_fingerprint(script_or_recipe: object) -> str:
         return script_or_recipe.recipe_digest
 
     raise ValueError('Expected v2 ValidatedEpisodeScript or NarrationRecipe')
+
+
+def _verify_v2_audio_store_match(
+    script: object,
+    artifact: object,
+    state_store: object,
+    *,
+    audio_decoder=None,
+) -> tuple[bool, str]:
+    """Verify script, VersionedMainAudioArtifact, and StateStore bytes/metadata align."""
+    from src.audio_contracts import (
+        VersionedMainAudioArtifact,
+        validate_main_audio_store_metadata,
+        validate_versioned_main_audio_artifact,
+        verify_script_matches_artifact,
+    )
+    from src.generation.narration import validate_narration_recipe_compatibility
+    from src.generation.narration_contracts import ValidatedEpisodeScript
+    from src.tts_engine import reject_legacy_audio_path, verify_decoded_audio_bytes
+
+    try:
+        legacy_ok, legacy_err = reject_legacy_audio_path(script)
+        if not legacy_ok:
+            return False, legacy_err
+        if not isinstance(script, ValidatedEpisodeScript):
+            return False, 'expected_validated_episode_script'
+        script_ok, script_err = validate_narration_recipe_compatibility(script)
+        if not script_ok:
+            return False, script_err
+        if not isinstance(artifact, VersionedMainAudioArtifact):
+            return False, 'expected_versioned_main_audio_artifact'
+        art_ok, art_err = validate_versioned_main_audio_artifact(artifact)
+        if not art_ok:
+            return False, art_err
+        match_ok, match_err = verify_script_matches_artifact(script, artifact)
+        if not match_ok:
+            return False, match_err
+
+        if not (hasattr(state_store, 'read_artifact') and callable(getattr(state_store, 'read_artifact'))):
+            return False, 'invalid_state_store'
+
+        stored = state_store.read_artifact(artifact.artifact_id)
+        if stored is None:
+            return False, 'main_audio_artifact_missing_in_state_store'
+        stored_bytes, stored_meta = stored
+        ver = verify_decoded_audio_bytes(
+            stored_bytes,
+            expected_sha256=artifact.content_sha256,
+            expected_byte_length=artifact.byte_length,
+            audio_decoder=audio_decoder,
+        )
+        if not ver.valid:
+            return False, ver.failure_reason or 'stored_audio_decode_failed'
+        if abs(ver.duration_seconds - float(artifact.measured_duration_seconds)) > 1e-3:
+            return False, 'stored_audio_duration_mismatch'
+
+        meta_ok, meta_err, stored_artifact = validate_main_audio_store_metadata(
+            stored_meta,
+            expected_episode_id=artifact.episode_id,
+            expected_artifact_id=artifact.artifact_id,
+            audio_bytes=stored_bytes,
+        )
+        if not meta_ok or stored_artifact is None:
+            return False, meta_err or 'stored_audio_metadata_invalid'
+        if stored_artifact != artifact:
+            return False, 'stored_audio_artifact_mismatch'
+
+        if hasattr(state_store, 'artifact_file') and callable(getattr(state_store, 'artifact_file')):
+            blob_path = state_store.artifact_file(artifact.artifact_id)
+            if blob_path.is_symlink() or not blob_path.is_file():
+                return False, 'stored_audio_blob_file_unavailable'
+        if hasattr(state_store, '_db') and state_store._db is not None:
+            row = state_store._db.execute(
+                'SELECT kind FROM artifacts WHERE artifact_id = ?',
+                (artifact.artifact_id,),
+            ).fetchone()
+            if row is None or row[0] != 'main_audio':
+                return False, 'stored_artifact_kind_not_main_audio'
+
+        return True, ''
+    except Exception as exc:
+        return False, f'v2_audio_store_check_failed:{type(exc).__name__}'
+
+
+def bind_episode_main_audio_publication(
+    script: object,
+    artifact: object,
+    state_store: object,
+    *,
+    audio_decoder=None,
+):
+    """Create a verified E03 V2AudioPublicationBinding before episode publication."""
+    from src.audio_contracts import (
+        V2_PUBLICATION_BINDING_SCHEMA_VERSION,
+        V2AudioPublicationBinding,
+        VersionedMainAudioArtifact,
+        compute_v2_publication_binding_digest,
+    )
+
+    ok, err = _verify_v2_audio_store_match(
+        script,
+        artifact,
+        state_store,
+        audio_decoder=audio_decoder,
+    )
+    if not ok:
+        raise ValueError(err)
+    assert isinstance(artifact, VersionedMainAudioArtifact)
+
+    draft = V2AudioPublicationBinding(
+        schema_version=V2_PUBLICATION_BINDING_SCHEMA_VERSION,
+        episode_id=artifact.episode_id,
+        artifact_id=artifact.artifact_id,
+        version_tag=artifact.version_tag,
+        presenter_name=artifact.recipe.presenter_name,
+        voice_id=artifact.recipe.voice_id,
+        script_digest=artifact.recipe.script_digest,
+        narration_recipe_digest=artifact.recipe.narration_recipe_digest,
+        audio_recipe_digest=artifact.recipe.recipe_digest,
+        tts_pin_digest=artifact.recipe.tts_pin_digest,
+        content_sha256=artifact.content_sha256,
+        byte_length=artifact.byte_length,
+        measured_duration_seconds=artifact.measured_duration_seconds,
+        duration_display=artifact.duration_display,
+        cue_status=artifact.cue_contract.status,
+        seeks_enabled=artifact.cue_contract.seeks_enabled,
+        cue_contract_digest=artifact.cue_contract_digest,
+        artifact_digest=artifact.artifact_digest,
+        bound_unit_versions=artifact.recipe.bound_unit_versions,
+        chapters=artifact.cue_contract.chapters,
+        binding_digest='',
+    )
+    return replace(draft, binding_digest=compute_v2_publication_binding_digest(draft))
+
+
+def validate_v2_audio_publication_binding(
+    binding: object,
+    *,
+    script: object,
+    state_store: object,
+    audio_decoder=None,
+) -> tuple[bool, str]:
+    """Verify V2AudioPublicationBinding matches script, recipes, cues, and StateStore."""
+    from src.audio_contracts import (
+        V2_PUBLICATION_BINDING_SCHEMA_VERSION,
+        V2AudioPublicationBinding,
+        compute_v2_publication_binding_digest,
+        is_sha256_hex,
+        validate_main_audio_store_metadata,
+    )
+
+    try:
+        if not isinstance(binding, V2AudioPublicationBinding):
+            return False, 'invalid_v2_audio_publication_binding_type'
+        if type(binding.schema_version) is not int or binding.schema_version != V2_PUBLICATION_BINDING_SCHEMA_VERSION:
+            return False, 'invalid_v2_audio_publication_binding_schema'
+        if not is_sha256_hex(binding.binding_digest):
+            return False, 'invalid_v2_audio_publication_binding_digest'
+        if binding.binding_digest != compute_v2_publication_binding_digest(binding):
+            return False, 'v2_audio_publication_binding_digest_mismatch'
+        if not (hasattr(state_store, 'read_artifact') and callable(getattr(state_store, 'read_artifact'))):
+            return False, 'invalid_state_store'
+
+        stored = state_store.read_artifact(binding.artifact_id)
+        if stored is None:
+            return False, 'main_audio_artifact_missing_in_state_store'
+        stored_bytes, stored_meta = stored
+        meta_ok, meta_err, stored_artifact = validate_main_audio_store_metadata(
+            stored_meta,
+            expected_episode_id=binding.episode_id,
+            expected_artifact_id=binding.artifact_id,
+            audio_bytes=stored_bytes,
+        )
+        if not meta_ok or stored_artifact is None:
+            return False, meta_err or 'stored_audio_metadata_invalid'
+
+        match_ok, match_err = _verify_v2_audio_store_match(
+            script,
+            stored_artifact,
+            state_store,
+            audio_decoder=audio_decoder,
+        )
+        if not match_ok:
+            return False, match_err
+
+        if (
+            binding.episode_id != stored_artifact.episode_id
+            or binding.artifact_id != stored_artifact.artifact_id
+            or binding.version_tag != stored_artifact.version_tag
+            or binding.presenter_name != stored_artifact.recipe.presenter_name
+            or binding.voice_id != stored_artifact.recipe.voice_id
+            or binding.script_digest != stored_artifact.recipe.script_digest
+            or binding.narration_recipe_digest != stored_artifact.recipe.narration_recipe_digest
+            or binding.audio_recipe_digest != stored_artifact.recipe.recipe_digest
+            or binding.tts_pin_digest != stored_artifact.recipe.tts_pin_digest
+            or binding.content_sha256 != stored_artifact.content_sha256
+            or binding.byte_length != stored_artifact.byte_length
+            or abs(float(binding.measured_duration_seconds) - float(stored_artifact.measured_duration_seconds)) > 1e-6
+            or binding.duration_display != stored_artifact.duration_display
+            or binding.cue_status != stored_artifact.cue_contract.status
+            or binding.seeks_enabled is not stored_artifact.cue_contract.seeks_enabled
+            or binding.cue_contract_digest != stored_artifact.cue_contract_digest
+            or binding.artifact_digest != stored_artifact.artifact_digest
+            or binding.bound_unit_versions != stored_artifact.recipe.bound_unit_versions
+            or binding.chapters != stored_artifact.cue_contract.chapters
+        ):
+            return False, 'v2_audio_publication_binding_store_mismatch'
+
+        return True, ''
+    except Exception as exc:
+        return False, f'v2_audio_publication_binding_error:{type(exc).__name__}'
