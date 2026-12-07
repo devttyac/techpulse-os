@@ -1006,3 +1006,92 @@ def accept_grounded_briefing_payload(payload):
     from src.generation.briefing import reject_legacy_briefing_payload
 
     return reject_legacy_briefing_payload(payload)
+
+
+def generate_episode_narration(
+    request,
+    draft_generator,
+    claim_verifier,
+    *,
+    generator_id,
+    validator_id,
+    t57_receipt,
+    require_human_frozen_t57=False,
+    max_context_tokens=None,
+    max_verification_groups=None,
+):
+    """TP17 one-presenter grounded episode narration handoff (retires Host A/B RSS scripts)."""
+    from src.generation.narration import generate_episode_narration as _generate
+
+    return _generate(
+        request,
+        draft_generator,
+        claim_verifier,
+        generator_id=generator_id,
+        validator_id=validator_id,
+        t57_receipt=t57_receipt,
+        require_human_frozen_t57=require_human_frozen_t57,
+        max_context_tokens=max_context_tokens,
+        max_verification_groups=max_verification_groups,
+    )
+
+
+def validate_episode_narration_recipe(
+    script,
+    *,
+    expected_episode_id=None,
+    expected_unit_versions=None,
+    expected_story_joins=None,
+    expected_presenter_name=None,
+    expected_voice_id=None,
+    expected_script_digest=None,
+):
+    """TP17 recipe/input/voice/script compatibility check before audio synthesis or reuse."""
+    from src.generation.narration import validate_narration_recipe_compatibility
+
+    return validate_narration_recipe_compatibility(
+        script,
+        expected_episode_id=expected_episode_id,
+        expected_unit_versions=expected_unit_versions,
+        expected_story_joins=expected_story_joins,
+        expected_presenter_name=expected_presenter_name,
+        expected_voice_id=expected_voice_id,
+        expected_script_digest=expected_script_digest,
+    )
+
+
+def bind_measured_narration_cues(
+    script,
+    *,
+    episode_id,
+    script_digest,
+    recipe_digest,
+    voice_id,
+    audio_validated,
+    measured_total_duration_seconds,
+    chapter_onsets_seconds=None,
+    timing_source="measured_generated_audio",
+    is_source_transcript_cue=False,
+):
+    """TP17 measured audio cue attachment (or plain_audio_only without invented seeks)."""
+    from src.generation.narration import attach_measured_audio_cues
+
+    return attach_measured_audio_cues(
+        script,
+        episode_id=episode_id,
+        script_digest=script_digest,
+        recipe_digest=recipe_digest,
+        voice_id=voice_id,
+        audio_validated=audio_validated,
+        measured_total_duration_seconds=measured_total_duration_seconds,
+        chapter_onsets_seconds=chapter_onsets_seconds,
+        timing_source=timing_source,
+        is_source_transcript_cue=is_source_transcript_cue,
+    )
+
+
+def accept_grounded_narration_payload(payload):
+    """TP17 negative-regression guard rejecting legacy dual-host/RSS-excerpt narration payloads."""
+    from src.generation.narration import reject_legacy_narration_payload
+
+    return reject_legacy_narration_payload(payload)
