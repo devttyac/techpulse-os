@@ -217,19 +217,26 @@ class ProviderCredentialLifecycleTests(unittest.TestCase):
         self.svc.save(VALID_SETTINGS, expected_revision=0, initialization="fresh")
 
     def test_v4_to_v5_migration_preserves_existing_state(self):
+        # The store is created at the current schema (v6); rewind it to a genuine v4 shape by
+        # removing the later v5 (provider_credentials) and v6 (chat) tables.
         with StateStore.open(self.root / "state") as store:
-            self.assertEqual(store.schema_version(), 5)
+            self.assertEqual(store.schema_version(), 6)
             store.put_artifact("art-1", "article", b"retained body", {})
         with sqlite3.connect(self.root / "state" / "state.sqlite3") as db:
+            db.execute("DROP TABLE chat_events")
+            db.execute("DROP TABLE chat_attempts")
             db.execute("DROP TABLE provider_credentials")
             db.execute("PRAGMA user_version = 4")
         with StateStore.open(self.root / "state") as store:
-            self.assertEqual(store.schema_version(), 5)
+            self.assertEqual(store.schema_version(), 6)
             self.assertEqual(store.read_artifact("art-1")[0], b"retained body")
             self.assertEqual(store.read_provider_credentials(), {})
+            self.assertEqual(store.read_chat_attempts(), [])
 
         # Obstructed provider_credentials table during v4->v5 migration fails closed.
         with sqlite3.connect(self.root / "state" / "state.sqlite3") as db:
+            db.execute("DROP TABLE chat_events")
+            db.execute("DROP TABLE chat_attempts")
             db.execute("DROP TABLE provider_credentials")
             db.execute("CREATE TABLE provider_credentials (obstruction TEXT)")
             db.execute("PRAGMA user_version = 4")

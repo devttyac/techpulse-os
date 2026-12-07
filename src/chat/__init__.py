@@ -1,4 +1,5 @@
-"""TP18 episode-bound chat retrieval and request-context package; TP19 provider adapters."""
+"""TP18 episode-bound chat retrieval and request-context package; TP19 provider adapters;
+TP20 durable chat events, Stop, stall timeout, retry and restart reconciliation."""
 
 from src.chat.admission import (
     ADAPTER_REVISIONS,
@@ -26,6 +27,28 @@ from src.chat.contracts import (
     RetrievedPassage,
     SettingsSnapshotBinding,
     ValidatedChatAnswer,
+)
+from src.chat.event_contracts import (
+    ChatAttemptRecord,
+    ChatAttemptStart,
+    ChatConversationView,
+    ChatEventError,
+    ChatEventRecord,
+    ChatRetryResult,
+    ChatTerminalState,
+    LateEventRejected,
+)
+from src.chat.events import (
+    ParsedCitedAnswer,
+    build_chat_answer_validator,
+    parse_cited_answer,
+    read_chat_conversation,
+    reconcile_interrupted_attempts,
+    record_event,
+    retry_chat_attempt,
+    run_chat_attempt,
+    start_chat_attempt,
+    stop_chat_attempt,
 )
 from src.chat.provider_contracts import (
     AdmissionDecision,
@@ -58,6 +81,24 @@ from src.chat.retrieval import (
 )
 
 __all__ = [
+    "ChatAttemptRecord",
+    "ChatAttemptStart",
+    "ChatConversationView",
+    "ChatEventError",
+    "ChatEventRecord",
+    "ChatRetryResult",
+    "ChatTerminalState",
+    "LateEventRejected",
+    "ParsedCitedAnswer",
+    "build_chat_answer_validator",
+    "parse_cited_answer",
+    "read_chat_conversation",
+    "reconcile_interrupted_attempts",
+    "record_event",
+    "retry_chat_attempt",
+    "run_chat_attempt",
+    "start_chat_attempt",
+    "stop_chat_attempt",
     "ADAPTER_REVISIONS",
     "AdmissionDecision",
     "AdmissionEvidence",
