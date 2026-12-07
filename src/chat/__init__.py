@@ -1,5 +1,10 @@
-"""TP18 episode-bound chat retrieval and request-context package."""
+"""TP18 episode-bound chat retrieval and request-context package; TP19 provider adapters."""
 
+from src.chat.admission import (
+    ADAPTER_REVISIONS,
+    evaluate_model_admission,
+    is_supported_model,
+)
 from src.chat.contracts import (
     ALLOWED_CHAT_PROVIDERS,
     ALLOWED_CREDENTIAL_SOURCES,
@@ -22,6 +27,20 @@ from src.chat.contracts import (
     SettingsSnapshotBinding,
     ValidatedChatAnswer,
 )
+from src.chat.provider_contracts import (
+    AdmissionDecision,
+    AdmissionEvidence,
+    ObservedProviderResult,
+    ProviderCallPlan,
+    ProviderPrice,
+    ProviderStreamEvent,
+    ProviderUsage,
+)
+from src.chat.providers import (
+    iter_provider_events,
+    plan_provider_call,
+    run_provider_call,
+)
 from src.chat.requests import (
     build_grounded_chat_request,
     compute_answer_digest,
@@ -39,6 +58,19 @@ from src.chat.retrieval import (
 )
 
 __all__ = [
+    "ADAPTER_REVISIONS",
+    "AdmissionDecision",
+    "AdmissionEvidence",
+    "ObservedProviderResult",
+    "ProviderCallPlan",
+    "ProviderPrice",
+    "ProviderStreamEvent",
+    "ProviderUsage",
+    "evaluate_model_admission",
+    "is_supported_model",
+    "iter_provider_events",
+    "plan_provider_call",
+    "run_provider_call",
     "ALLOWED_CHAT_PROVIDERS",
     "ALLOWED_CREDENTIAL_SOURCES",
     "ALLOWED_CREDENTIAL_STATUSES",
