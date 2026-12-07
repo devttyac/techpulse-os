@@ -1,15 +1,19 @@
 import asyncio
+import hashlib
+import inspect
 import logging
 import math
-import re
-from dataclasses import dataclass
-from pathlib import Path
 import os
+from pathlib import Path
+import re
 import shutil
+import sqlite3
 import tempfile
-from typing import Dict, List, Any, Tuple, Optional
+from dataclasses import dataclass, replace
+from typing import Any, Callable, Dict, List, Optional, Tuple
 from src.content_availability import DOMAIN_ORDER, active_domains
 import edge_tts
+from mutagen import MutagenError
 from mutagen.mp3 import MP3
 
 logging.basicConfig(level=logging.INFO)
@@ -540,3 +544,1038 @@ async def generate_story_audio_bundle(episode_data: dict, output_dir: str) -> St
             raise
         finally:
             shutil.rmtree(staging)
+
+
+_DOMAIN_AUDIO_FILE_RE = re.compile(
+    r"(?:^|[\\/])(?:article-[a-z]+|ep-[0-9]+-[a-z]+)\.mp3\Z",
+    re.IGNORECASE,
+)
+_SEED_AUDIO_PATH_RE = re.compile(r"(?:^|[\\/])seed_data[\\/]audio(?:[\\/]|\Z)", re.IGNORECASE)
+_RETIRED_DOMAIN_KEYS = frozenset({
+    "domain_audio",
+    "domain_paths",
+    "domain_narration",
+    "listen_control",
+    "listen_url",
+    "generate_all_domain_audios",
+    "generate_domain_standalone_audio",
+})
+_RETIRED_DOMAIN_FUNCS = frozenset({
+    "domain_audio",
+    "generate_all_domain_audios",
+    "generate_domain_standalone_audio",
+})
+
+
+def evaluate_tts_pin(
+    *,
+    evaluation_id: object,
+    package_name: object,
+    package_version: object,
+    wheel_sha256: object,
+    license_spdx: object,
+    isolated_probe_passed: object,
+    probe_evidence_ref: object,
+    expected_package_name: object = "edge-tts",
+    expected_package_version: object = None,
+    expected_wheel_sha256: object = None,
+    approved_licenses: tuple[str, ...] | frozenset[str] = (),
+    is_synthetic_fixture: object = False,
+) -> "TTSPinEvaluationReceipt":
+    """Evaluate a TTS dependency pin fail-closed (E15 / AC-TP21).
+
+    Requires exact package name, exact pinned version (no range specifiers),
+    64-hex wheel/artifact SHA-256, approved license, passed isolated probe,
+    non-synthetic evidence, and explicit expected pin lock. Any missing,
+    unapproved, synthetic, or mismatched input yields adoption_eligible=False
+    with blocking_reasons starting with tts_pin_unready.
+    """
+    from src.audio_contracts import (
+        AUDIO_CONTRACT_SCHEMA_VERSION,
+        DEFAULT_APPROVED_TTS_LICENSES,
+        TTSPinEvaluationReceipt,
+        compute_tts_pin_receipt_digest,
+        is_exact_pinned_version,
+        is_nonempty_safe_str,
+        is_sha256_hex,
+    )
+
+    allowed_licenses = (
+        frozenset(approved_licenses) if approved_licenses else DEFAULT_APPROVED_TTS_LICENSES
+    )
+    reasons: list[str] = []
+
+    eval_id_str = evaluation_id.strip() if is_nonempty_safe_str(evaluation_id) else "invalid-eval-id"
+    if not is_nonempty_safe_str(evaluation_id):
+        reasons.append("tts_pin_unready:missing_evaluation_id")
+
+    pkg_str = package_name.strip() if is_nonempty_safe_str(package_name) else ""
+    if not pkg_str:
+        reasons.append("tts_pin_unready:missing_package_name")
+
+    ver_str = package_version.strip() if type(package_version) is str else ""
+    if not is_exact_pinned_version(ver_str):
+        reasons.append("tts_pin_unready:unpinned_or_invalid_version")
+
+    sha_str = wheel_sha256.strip() if type(wheel_sha256) is str else ""
+    if not is_sha256_hex(sha_str):
+        reasons.append("tts_pin_unready:invalid_wheel_sha256")
+
+    lic_str = license_spdx.strip() if is_nonempty_safe_str(license_spdx) else ""
+    if not lic_str or lic_str not in allowed_licenses:
+        reasons.append("tts_pin_unready:unapproved_or_missing_license")
+
+    probe_ok = isolated_probe_passed is True
+    if type(isolated_probe_passed) is not bool or not probe_ok:
+        reasons.append("tts_pin_unready:isolated_probe_failed")
+
+    probe_ref_str = probe_evidence_ref.strip() if is_nonempty_safe_str(probe_evidence_ref) else ""
+    if not probe_ref_str:
+        reasons.append("tts_pin_unready:missing_probe_evidence_ref")
+
+    if type(is_synthetic_fixture) is not bool:
+        reasons.append("tts_pin_unready:invalid_synthetic_flag")
+        synthetic_flag = True
+    else:
+        synthetic_flag = is_synthetic_fixture
+        if synthetic_flag:
+            reasons.append("tts_pin_unready:synthetic_fixture_not_adoption_eligible")
+
+    if not is_nonempty_safe_str(expected_package_name):
+        reasons.append("tts_pin_unready:missing_expected_package_name")
+    elif pkg_str and pkg_str != expected_package_name.strip():
+        reasons.append("tts_pin_unready:package_name_mismatch")
+
+    if not is_exact_pinned_version(expected_package_version):
+        reasons.append("tts_pin_unready:unapproved_pin_missing_expected_version")
+    elif ver_str and ver_str != str(expected_package_version).strip():
+        reasons.append("tts_pin_unready:package_version_mismatch")
+
+    if not is_sha256_hex(expected_wheel_sha256):
+        reasons.append("tts_pin_unready:unapproved_pin_missing_expected_wheel_sha256")
+    elif sha_str and sha_str != expected_wheel_sha256:
+        reasons.append("tts_pin_unready:wheel_sha256_mismatch")
+
+    blocking = tuple(dict.fromkeys(reasons))
+    adoption_eligible = not blocking
+    draft = TTSPinEvaluationReceipt(
+        schema_version=AUDIO_CONTRACT_SCHEMA_VERSION,
+        evaluation_id=eval_id_str,
+        package_name=pkg_str,
+        package_version=ver_str,
+        wheel_sha256=sha_str,
+        license_spdx=lic_str,
+        isolated_probe_passed=probe_ok,
+        probe_evidence_ref=probe_ref_str,
+        is_synthetic_fixture=synthetic_flag,
+        adoption_eligible=adoption_eligible,
+        blocking_reasons=blocking,
+        receipt_digest="",
+    )
+    return replace(draft, receipt_digest=compute_tts_pin_receipt_digest(draft))
+
+
+def _decode_mp3_bytes_via_mutagen(audio_bytes: bytes) -> float:
+    with tempfile.TemporaryDirectory(prefix="tp21-decode-") as tmp_dir:
+        tmp_path = Path(tmp_dir) / "probe.mp3"
+        tmp_path.write_bytes(audio_bytes)
+        audio = MP3(str(tmp_path))
+        info = getattr(audio, "info", None)
+        length = getattr(info, "length", None)
+        if type(length) not in (int, float) or type(length) is bool:
+            raise ValueError("missing_decoded_mp3_length")
+        return float(length)
+
+
+def verify_decoded_audio_bytes(
+    audio_bytes: object,
+    *,
+    expected_sha256: str | None = None,
+    expected_byte_length: int | None = None,
+    audio_decoder: Callable[[bytes], float] | None = None,
+) -> "DecodedAudioVerification":
+    """Verify non-empty complete decoded audio bytes (never word-count or size > 1000)."""
+    from src.audio_contracts import (
+        DecodedAudioVerification,
+        is_finite_positive_number,
+        is_sha256_hex,
+    )
+
+    if type(audio_bytes) is not bytes or len(audio_bytes) == 0:
+        return DecodedAudioVerification(
+            valid=False,
+            byte_length=0,
+            content_sha256="",
+            duration_seconds=0.0,
+            failure_category="decode_concat",
+            failure_reason="empty_or_invalid_audio_bytes",
+        )
+
+    actual_len = len(audio_bytes)
+    actual_sha = hashlib.sha256(audio_bytes).hexdigest()
+
+    if expected_byte_length is not None:
+        if type(expected_byte_length) is not int or expected_byte_length <= 0 or actual_len != expected_byte_length:
+            return DecodedAudioVerification(
+                valid=False,
+                byte_length=actual_len,
+                content_sha256=actual_sha,
+                duration_seconds=0.0,
+                failure_category="decode_concat",
+                failure_reason="audio_byte_length_mismatch",
+            )
+
+    if expected_sha256 is not None:
+        if not is_sha256_hex(expected_sha256) or actual_sha != expected_sha256:
+            return DecodedAudioVerification(
+                valid=False,
+                byte_length=actual_len,
+                content_sha256=actual_sha,
+                duration_seconds=0.0,
+                failure_category="decode_concat",
+                failure_reason="audio_sha256_mismatch",
+            )
+
+    decoder = audio_decoder if audio_decoder is not None else _decode_mp3_bytes_via_mutagen
+    if not callable(decoder):
+        return DecodedAudioVerification(
+            valid=False,
+            byte_length=actual_len,
+            content_sha256=actual_sha,
+            duration_seconds=0.0,
+            failure_category="decode_concat",
+            failure_reason="invalid_audio_decoder",
+        )
+
+    try:
+        duration = decoder(audio_bytes)
+    except (MutagenError, OSError, ValueError, TypeError, RuntimeError):
+        return DecodedAudioVerification(
+            valid=False,
+            byte_length=actual_len,
+            content_sha256=actual_sha,
+            duration_seconds=0.0,
+            failure_category="decode_concat",
+            failure_reason="corrupt_or_undecodable_audio",
+        )
+    except Exception:
+        return DecodedAudioVerification(
+            valid=False,
+            byte_length=actual_len,
+            content_sha256=actual_sha,
+            duration_seconds=0.0,
+            failure_category="decode_concat",
+            failure_reason="audio_decode_error",
+        )
+
+    if not is_finite_positive_number(duration):
+        return DecodedAudioVerification(
+            valid=False,
+            byte_length=actual_len,
+            content_sha256=actual_sha,
+            duration_seconds=0.0,
+            failure_category="decode_concat",
+            failure_reason="audio_zero_or_nonfinite_duration",
+        )
+
+    return DecodedAudioVerification(
+        valid=True,
+        byte_length=actual_len,
+        content_sha256=actual_sha,
+        duration_seconds=float(duration),
+        failure_category=None,
+        failure_reason=None,
+    )
+
+
+def reject_legacy_audio_path(payload: object) -> tuple[bool, str]:
+    """Negative-regression guard retiring new domain audio, dual-host voice, and seed replacement."""
+    from src.audio_contracts import (
+        AudioArtifactRecipe,
+        VersionedMainAudioArtifact,
+        is_nonempty_safe_str,
+        is_valid_single_presenter,
+        is_valid_single_voice,
+        validate_audio_artifact_recipe,
+        validate_versioned_main_audio_artifact,
+    )
+    from src.generation.narration import validate_narration_recipe_compatibility
+    from src.generation.narration_contracts import ValidatedEpisodeScript
+
+    try:
+        if isinstance(payload, VersionedMainAudioArtifact):
+            ok, err = validate_versioned_main_audio_artifact(payload)
+            return (True, "") if ok else (False, err)
+
+        if isinstance(payload, AudioArtifactRecipe):
+            ok, err = validate_audio_artifact_recipe(payload)
+            return (True, "") if ok else (False, err)
+
+        if isinstance(payload, ValidatedEpisodeScript):
+            ok, err = validate_narration_recipe_compatibility(payload)
+            if not ok:
+                if "host" in err or "presenter" in err:
+                    return False, "dual_host_retired"
+                return False, err
+            return True, ""
+
+        if isinstance(payload, str):
+            if not is_nonempty_safe_str(payload):
+                return False, "unknown"
+            cleaned = payload.strip()
+            lowered = cleaned.lower()
+            if _SEED_AUDIO_PATH_RE.search(cleaned):
+                return False, "seed_replacement_retired"
+            if lowered in _RETIRED_DOMAIN_FUNCS or _DOMAIN_AUDIO_FILE_RE.search(cleaned):
+                return False, "domain_audio_retired"
+            if not is_valid_single_presenter(cleaned):
+                return False, "dual_host_retired"
+            return True, ""
+
+        if isinstance(payload, dict):
+            keys = set(payload.keys())
+            if keys & _RETIRED_DOMAIN_KEYS:
+                return False, "domain_audio_retired"
+            if "story_manifest" in keys:
+                return False, "domain_audio_retired"
+            for path_key in ("seed_path", "audio_path", "target_path", "audio_url", "filename", "path"):
+                val = payload.get(path_key)
+                if isinstance(val, str):
+                    if _SEED_AUDIO_PATH_RE.search(val):
+                        return False, "seed_replacement_retired"
+                    if _DOMAIN_AUDIO_FILE_RE.search(val):
+                        return False, "domain_audio_retired"
+            avail = payload.get("audio_availability")
+            if isinstance(avail, dict) and isinstance(avail.get("domains"), dict) and avail["domains"]:
+                return False, "domain_audio_retired"
+            voice_map = payload.get("voice_map")
+            if isinstance(voice_map, dict):
+                if len(voice_map) != 1 or any(
+                    not is_valid_single_presenter(k) or not is_valid_single_voice(v)
+                    for k, v in voice_map.items()
+                ):
+                    return False, "dual_host_retired"
+            for host_key in ("hosts", "speakers", "speaker", "presenter_name"):
+                val = payload.get(host_key)
+                if isinstance(val, (list, tuple)):
+                    if len(val) != 1 or not is_valid_single_presenter(val[0]):
+                        return False, "dual_host_retired"
+                elif isinstance(val, str) and not is_valid_single_presenter(val):
+                    return False, "dual_host_retired"
+            segments = payload.get("script_segments")
+            if isinstance(segments, (list, tuple)):
+                for seg in segments:
+                    if isinstance(seg, dict):
+                        spk = seg.get("speaker")
+                        if isinstance(spk, str) and not is_valid_single_presenter(spk):
+                            return False, "dual_host_retired"
+            return True, ""
+
+        return False, "unknown"
+    except Exception:
+        return False, "unknown"
+
+
+def _classify_renderer_exception(exc: BaseException) -> tuple[str, str]:
+    """Map provider/segment exceptions to sanitized AUDIO_FAILURE_CATEGORIES."""
+    if isinstance(exc, (TimeoutError, asyncio.TimeoutError)):
+        return "timeout_budget", "tts_segment_timeout"
+    cls_name = type(exc).__name__.lower()
+    msg = str(exc).lower()
+    status = getattr(exc, "status", None)
+    if (
+        "handshake" in cls_name
+        or "wsserverhandshakeerror" in cls_name
+        or "handshake" in msg
+        or "403" in msg
+        or status == 403
+        or "ssl" in cls_name
+    ):
+        return "provider_handshake", f"provider_handshake_{status if type(status) is int else 'rejected'}"
+    if (
+        isinstance(exc, (ConnectionError, BrokenPipeError))
+        or "transport" in cls_name
+        or "connector" in cls_name
+        or "clientconnection" in cls_name
+        or "socket" in cls_name
+    ):
+        return "provider_transport", f"provider_transport_{type(exc).__name__}"
+    if (
+        (type(status) is int and 400 <= status < 600)
+        or "noaudioreceived" in cls_name
+        or "rejection" in cls_name
+        or "429" in msg
+        or "rate limit" in msg
+    ):
+        return "provider_rejection", f"provider_rejection_{status if type(status) is int else type(exc).__name__}"
+    if isinstance(exc, OSError):
+        return "provider_transport", f"provider_transport_{type(exc).__name__}"
+    return "segment_render", f"segment_render_{type(exc).__name__}"
+
+
+def _make_render_failure(
+    *,
+    episode_id: object,
+    version_tag: object,
+    stage_outcome: str,
+    failure_category: str,
+    failure_reason: object,
+    tts_pin_digest: str | None = None,
+    attempted: int = 0,
+    rendered: int = 0,
+    existing_preserved: bool = True,
+) -> "MainAudioRenderOutcome":
+    from src.audio_contracts import (
+        AUDIO_CONTRACT_SCHEMA_VERSION,
+        AUDIO_FAILURE_CATEGORIES,
+        MainAudioRenderOutcome,
+        TTS_STAGE_OUTCOMES,
+        is_nonempty_safe_str,
+        sanitize_failure_reason,
+    )
+
+    ep = episode_id.strip() if is_nonempty_safe_str(episode_id) else "unknown"
+    vtag = version_tag.strip() if is_nonempty_safe_str(version_tag) else "unknown"
+    stage = stage_outcome if stage_outcome in TTS_STAGE_OUTCOMES else "not_attempted"
+    cat = failure_category if failure_category in AUDIO_FAILURE_CATEGORIES else "unknown"
+    return MainAudioRenderOutcome(
+        schema_version=AUDIO_CONTRACT_SCHEMA_VERSION,
+        episode_id=ep,
+        version_tag=vtag,
+        stage_outcome=stage,
+        audio_available=False,
+        failure_category=cat,
+        failure_reason=sanitize_failure_reason(failure_reason),
+        preserve_script_and_evidence=True,
+        existing_artifact_preserved=existing_preserved,
+        artifact=None,
+        cue_contract=None,
+        tts_pin_digest=tts_pin_digest,
+        segment_count_attempted=attempted,
+        segment_count_rendered=rendered,
+        segment_results=(),
+    )
+
+
+async def render_episode_main_audio(
+    script: object,
+    *,
+    tts_pin_receipt: object,
+    state_store: object,
+    version_tag: object = "v1",
+    segment_renderer: Callable[[str, str, str], Any] | None = None,
+    audio_concatenator: Callable[[list[str], str, float], Any] | None = None,
+    audio_decoder: Callable[[bytes], float] | None = None,
+    expected_pin_package: str | None = None,
+    expected_pin_version: str | None = None,
+    expected_pin_wheel_sha256: str | None = None,
+    budget_seconds: object = AUDIO_BUDGET_SECONDS,
+    chapter_onsets_override: dict[str, float] | tuple[tuple[str, float], ...] | None = None,
+    force_plain_audio_reason: str | None = None,
+    is_source_transcript_cue: bool = False,
+    timing_source: str = "measured_generated_audio",
+) -> "MainAudioRenderOutcome":
+    """Render and persist verified one-presenter main audio for a TP17 script.
+
+    Accepts ONLY a verified TP17 ValidatedEpisodeScript + verified
+    TTSPinEvaluationReceipt, renders segments in isolated staging, verifies
+    decoded bytes and durations, concatenates via safe _concat_mp3 (never raw
+    binary-copy fallback), attaches measured chapter onsets or falls back to
+    plain_audio_only without invented seeks, and persists an immutable
+    versioned main_audio artifact into StateStore without overwriting existing
+    artifacts. Never raises unhandled TypeError/AttributeError on invalid input.
+    """
+    from src.audio_contracts import (
+        AUDIO_CONTRACT_SCHEMA_VERSION,
+        AudioArtifactRecipe,
+        MainAudioRenderOutcome,
+        MeasuredSegmentAudio,
+        TTSPinEvaluationReceipt,
+        VersionedMainAudioArtifact,
+        compute_audio_artifact_recipe_digest,
+        compute_cue_alignment_digest,
+        compute_versioned_main_audio_digest,
+        format_duration_mm_ss,
+        is_finite_positive_number,
+        is_nonempty_safe_str,
+        is_sha256_hex,
+        is_valid_episode_id,
+        is_valid_single_presenter,
+        is_valid_single_voice,
+        is_valid_version_tag,
+        main_audio_artifact_id,
+        main_audio_metadata_to_dict,
+        sanitize_failure_reason,
+        validate_cue_alignment_contract,
+        validate_main_audio_store_metadata,
+        validate_tts_pin_receipt,
+    )
+    from src.generation.narration import (
+        attach_measured_audio_cues,
+        validate_narration_recipe_compatibility,
+    )
+    from src.generation.narration_contracts import (
+        NarrationGenerationFailure,
+        ValidatedEpisodeScript,
+    )
+    from src.state_store import StoreIntegrityError
+
+    raw_ep_id = getattr(script, "episode_id", None) if not isinstance(script, dict) else script.get("episode_id")
+    pin_digest_raw = (
+        tts_pin_receipt.receipt_digest
+        if isinstance(tts_pin_receipt, TTSPinEvaluationReceipt) and is_sha256_hex(tts_pin_receipt.receipt_digest)
+        else None
+    )
+
+    try:
+        if not is_valid_version_tag(version_tag):
+            return _make_render_failure(
+                episode_id=raw_ep_id,
+                version_tag=version_tag,
+                stage_outcome="not_attempted",
+                failure_category="recipe_version",
+                failure_reason="invalid_version_tag",
+                tts_pin_digest=pin_digest_raw,
+            )
+        assert isinstance(version_tag, str)
+
+        if not is_finite_positive_number(budget_seconds):
+            return _make_render_failure(
+                episode_id=raw_ep_id,
+                version_tag=version_tag,
+                stage_outcome="not_attempted",
+                failure_category="timeout_budget",
+                failure_reason="invalid_budget_seconds",
+                tts_pin_digest=pin_digest_raw,
+            )
+
+        if type(is_source_transcript_cue) is not bool or not is_nonempty_safe_str(timing_source):
+            return _make_render_failure(
+                episode_id=raw_ep_id,
+                version_tag=version_tag,
+                stage_outcome="not_attempted",
+                failure_category="recipe_version",
+                failure_reason="invalid_timing_source_parameters",
+                tts_pin_digest=pin_digest_raw,
+            )
+
+        legacy_ok, legacy_err = reject_legacy_audio_path(script)
+        if not legacy_ok and legacy_err in (
+            "domain_audio_retired",
+            "dual_host_retired",
+            "seed_replacement_retired",
+        ):
+            return _make_render_failure(
+                episode_id=raw_ep_id,
+                version_tag=version_tag,
+                stage_outcome="not_attempted",
+                failure_category=legacy_err,
+                failure_reason=legacy_err,
+                tts_pin_digest=pin_digest_raw,
+            )
+
+        if not isinstance(script, ValidatedEpisodeScript):
+            return _make_render_failure(
+                episode_id=raw_ep_id,
+                version_tag=version_tag,
+                stage_outcome="not_attempted",
+                failure_category="recipe_version",
+                failure_reason="expected_validated_episode_script",
+                tts_pin_digest=pin_digest_raw,
+            )
+
+        script_ok, script_err = validate_narration_recipe_compatibility(script)
+        if not script_ok:
+            cat = "dual_host_retired" if ("host" in script_err or "presenter" in script_err) else "recipe_version"
+            return _make_render_failure(
+                episode_id=script.episode_id,
+                version_tag=version_tag,
+                stage_outcome="not_attempted",
+                failure_category=cat,
+                failure_reason=script_err,
+                tts_pin_digest=pin_digest_raw,
+            )
+
+        if not is_valid_episode_id(script.episode_id):
+            return _make_render_failure(
+                episode_id=script.episode_id,
+                version_tag=version_tag,
+                stage_outcome="not_attempted",
+                failure_category="recipe_version",
+                failure_reason="invalid_episode_id_for_artifact",
+                tts_pin_digest=pin_digest_raw,
+            )
+
+        if not is_valid_single_presenter(script.presenter_name) or not is_valid_single_voice(script.voice_id):
+            return _make_render_failure(
+                episode_id=script.episode_id,
+                version_tag=version_tag,
+                stage_outcome="not_attempted",
+                failure_category="dual_host_retired",
+                failure_reason="single_presenter_and_voice_required",
+                tts_pin_digest=pin_digest_raw,
+            )
+
+        pin_ok, pin_err = validate_tts_pin_receipt(
+            tts_pin_receipt,
+            expected_package_name=expected_pin_package,
+            expected_package_version=expected_pin_version,
+            expected_wheel_sha256=expected_pin_wheel_sha256,
+        )
+        if not pin_ok:
+            return _make_render_failure(
+                episode_id=script.episode_id,
+                version_tag=version_tag,
+                stage_outcome="not_attempted",
+                failure_category="tts_pin_unready",
+                failure_reason=pin_err,
+                tts_pin_digest=pin_digest_raw,
+            )
+        assert isinstance(tts_pin_receipt, TTSPinEvaluationReceipt)
+
+        if not (
+            hasattr(state_store, "put_artifact")
+            and callable(getattr(state_store, "put_artifact"))
+            and hasattr(state_store, "read_artifact")
+            and callable(getattr(state_store, "read_artifact"))
+        ):
+            return _make_render_failure(
+                episode_id=script.episode_id,
+                version_tag=version_tag,
+                stage_outcome="not_attempted",
+                failure_category="persistence",
+                failure_reason="invalid_state_store",
+                tts_pin_digest=tts_pin_receipt.receipt_digest,
+            )
+
+        artifact_id = main_audio_artifact_id(script.episode_id, version_tag)
+        try:
+            existing = state_store.read_artifact(artifact_id)
+        except (StoreIntegrityError, sqlite3.Error, OSError, ValueError):
+            return _make_render_failure(
+                episode_id=script.episode_id,
+                version_tag=version_tag,
+                stage_outcome="not_attempted",
+                failure_category="persistence",
+                failure_reason="state_store_read_check_failed",
+                tts_pin_digest=tts_pin_receipt.receipt_digest,
+            )
+        if existing is not None:
+            return _make_render_failure(
+                episode_id=script.episode_id,
+                version_tag=version_tag,
+                stage_outcome="not_attempted",
+                failure_category="persistence",
+                failure_reason="existing_main_audio_artifact_cannot_be_overwritten",
+                tts_pin_digest=tts_pin_receipt.receipt_digest,
+                existing_preserved=True,
+            )
+
+        renderer = segment_renderer if segment_renderer is not None else generate_segment_audio
+        if not callable(renderer):
+            return _make_render_failure(
+                episode_id=script.episode_id,
+                version_tag=version_tag,
+                stage_outcome="not_attempted",
+                failure_category="segment_render",
+                failure_reason="invalid_segment_renderer",
+                tts_pin_digest=tts_pin_receipt.receipt_digest,
+            )
+
+        if audio_concatenator is not None and not callable(audio_concatenator):
+            return _make_render_failure(
+                episode_id=script.episode_id,
+                version_tag=version_tag,
+                stage_outcome="not_attempted",
+                failure_category="decode_concat",
+                failure_reason="invalid_audio_concatenator",
+                tts_pin_digest=tts_pin_receipt.receipt_digest,
+            )
+
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + float(budget_seconds)
+        work_deadline = deadline - min(AUDIO_CLEANUP_RESERVE_SECONDS, float(budget_seconds) * 0.25)
+
+        measured_segments: list[MeasuredSegmentAudio] = []
+        segment_paths: list[str] = []
+        cumulative_seconds = 0.0
+        attempted_count = 0
+
+        with tempfile.TemporaryDirectory(prefix="tp21-main-audio-") as staging_dir:
+            staging_root = Path(staging_dir)
+
+            for seg in script.segments:
+                remaining = work_deadline - loop.time()
+                if remaining <= 0.0:
+                    return _make_render_failure(
+                        episode_id=script.episode_id,
+                        version_tag=version_tag,
+                        stage_outcome="attempted",
+                        failure_category="timeout_budget",
+                        failure_reason="audio_render_budget_exhausted",
+                        tts_pin_digest=tts_pin_receipt.receipt_digest,
+                        attempted=attempted_count,
+                        rendered=len(measured_segments),
+                    )
+                attempted_count += 1
+                seg_path = staging_root / f"segment_{seg.segment_index:04d}.mp3"
+                try:
+                    call_res = renderer(seg.spoken_text, script.voice_id, str(seg_path))
+                    if inspect.isawaitable(call_res):
+                        await asyncio.wait_for(call_res, timeout=remaining)
+                except asyncio.CancelledError:
+                    raise
+                except Exception as exc:
+                    cat, reason = _classify_renderer_exception(exc)
+                    return _make_render_failure(
+                        episode_id=script.episode_id,
+                        version_tag=version_tag,
+                        stage_outcome="attempted",
+                        failure_category=cat,
+                        failure_reason=reason,
+                        tts_pin_digest=tts_pin_receipt.receipt_digest,
+                        attempted=attempted_count,
+                        rendered=len(measured_segments),
+                    )
+
+                if seg_path.is_symlink() or not seg_path.is_file():
+                    return _make_render_failure(
+                        episode_id=script.episode_id,
+                        version_tag=version_tag,
+                        stage_outcome="call_returned",
+                        failure_category="decode_concat",
+                        failure_reason="segment_output_missing_or_unsafe",
+                        tts_pin_digest=tts_pin_receipt.receipt_digest,
+                        attempted=attempted_count,
+                        rendered=len(measured_segments),
+                    )
+
+                seg_bytes = seg_path.read_bytes()
+                seg_ver = verify_decoded_audio_bytes(seg_bytes, audio_decoder=audio_decoder)
+                if not seg_ver.valid:
+                    return _make_render_failure(
+                        episode_id=script.episode_id,
+                        version_tag=version_tag,
+                        stage_outcome="call_returned",
+                        failure_category="decode_concat",
+                        failure_reason=seg_ver.failure_reason or "invalid_segment_audio",
+                        tts_pin_digest=tts_pin_receipt.receipt_digest,
+                        attempted=attempted_count,
+                        rendered=len(measured_segments),
+                    )
+
+                measured_segments.append(
+                    MeasuredSegmentAudio(
+                        segment_index=seg.segment_index,
+                        segment_id=seg.segment_id,
+                        story_id=seg.story_id,
+                        chapter_title=seg.chapter_title,
+                        presenter_name=script.presenter_name,
+                        voice_id=script.voice_id,
+                        byte_length=seg_ver.byte_length,
+                        content_sha256=seg_ver.content_sha256,
+                        measured_duration_seconds=seg_ver.duration_seconds,
+                        start_offset_seconds=round(cumulative_seconds, 6),
+                    )
+                )
+                segment_paths.append(str(seg_path))
+                cumulative_seconds += seg_ver.duration_seconds
+
+            final_staged_path = staging_root / "main_episode.mp3"
+            concat_fn = audio_concatenator if audio_concatenator is not None else _concat_mp3
+            try:
+                concat_res = concat_fn(segment_paths, str(final_staged_path), deadline)
+                if inspect.isawaitable(concat_res):
+                    await concat_res
+            except asyncio.CancelledError:
+                raise
+            except TimeoutError:
+                return _make_render_failure(
+                    episode_id=script.episode_id,
+                    version_tag=version_tag,
+                    stage_outcome="call_returned",
+                    failure_category="timeout_budget",
+                    failure_reason="audio_concat_budget_exhausted",
+                    tts_pin_digest=tts_pin_receipt.receipt_digest,
+                    attempted=attempted_count,
+                    rendered=len(measured_segments),
+                )
+            except Exception as exc:
+                return _make_render_failure(
+                    episode_id=script.episode_id,
+                    version_tag=version_tag,
+                    stage_outcome="call_returned",
+                    failure_category="decode_concat",
+                    failure_reason=sanitize_failure_reason(
+                        f"concat_failed_{type(exc).__name__}",
+                        fallback="concat_failed",
+                    ),
+                    tts_pin_digest=tts_pin_receipt.receipt_digest,
+                    attempted=attempted_count,
+                    rendered=len(measured_segments),
+                )
+
+            if final_staged_path.is_symlink() or not final_staged_path.is_file():
+                return _make_render_failure(
+                    episode_id=script.episode_id,
+                    version_tag=version_tag,
+                    stage_outcome="call_returned",
+                    failure_category="decode_concat",
+                    failure_reason="concatenated_audio_missing_or_unsafe",
+                    tts_pin_digest=tts_pin_receipt.receipt_digest,
+                    attempted=attempted_count,
+                    rendered=len(measured_segments),
+                )
+
+            final_bytes = final_staged_path.read_bytes()
+            final_ver = verify_decoded_audio_bytes(final_bytes, audio_decoder=audio_decoder)
+            if not final_ver.valid:
+                return _make_render_failure(
+                    episode_id=script.episode_id,
+                    version_tag=version_tag,
+                    stage_outcome="call_returned",
+                    failure_category="decode_concat",
+                    failure_reason=final_ver.failure_reason or "final_audio_decode_failed",
+                    tts_pin_digest=tts_pin_receipt.receipt_digest,
+                    attempted=attempted_count,
+                    rendered=len(measured_segments),
+                )
+
+        # Verify measured segment starts against final decoded duration (no invented cues).
+        final_duration = final_ver.duration_seconds
+        duration_drift = abs(final_duration - cumulative_seconds)
+        drift_tolerance = max(1.5, 0.05 * final_duration)
+        plain_reason = force_plain_audio_reason
+        if plain_reason is None and duration_drift > drift_tolerance:
+            plain_reason = "concat_duration_drift_exceeded_tolerance"
+
+        if plain_reason is not None:
+            candidate_onsets = None
+        elif chapter_onsets_override is not None:
+            candidate_onsets = chapter_onsets_override
+        else:
+            candidate_onsets = {
+                ch.story_id: measured_segments[ch.segment_range[0]].start_offset_seconds
+                for ch in script.chapters
+            }
+
+        cue_result = attach_measured_audio_cues(
+            script,
+            episode_id=script.episode_id,
+            script_digest=script.script_digest,
+            recipe_digest=script.recipe.recipe_digest,
+            voice_id=script.voice_id,
+            audio_validated=True,
+            measured_total_duration_seconds=final_duration,
+            chapter_onsets_seconds=candidate_onsets,
+            timing_source=timing_source,
+            is_source_transcript_cue=is_source_transcript_cue,
+        )
+        if isinstance(cue_result, NarrationGenerationFailure):
+            return _make_render_failure(
+                episode_id=script.episode_id,
+                version_tag=version_tag,
+                stage_outcome="call_returned",
+                failure_category="recipe_version",
+                failure_reason=cue_result.failure_reason,
+                tts_pin_digest=tts_pin_receipt.receipt_digest,
+                attempted=attempted_count,
+                rendered=len(measured_segments),
+            )
+        if plain_reason is not None and cue_result.status == "plain_audio_only":
+            cue_result = replace(cue_result, unestablished_reason=sanitize_failure_reason(plain_reason))
+        elif chapter_onsets_override is not None and cue_result.status == "measured_aligned":
+            measured_by_story = {
+                ch.story_id: measured_segments[ch.segment_range[0]].start_offset_seconds
+                for ch in script.chapters
+            }
+            cue_mismatch = any(
+                ch.measured_start_seconds is None
+                or abs(float(ch.measured_start_seconds) - measured_by_story[ch.story_id]) > drift_tolerance
+                for ch in cue_result.chapters
+            )
+            if cue_mismatch:
+                cue_result = attach_measured_audio_cues(
+                    script,
+                    episode_id=script.episode_id,
+                    script_digest=script.script_digest,
+                    recipe_digest=script.recipe.recipe_digest,
+                    voice_id=script.voice_id,
+                    audio_validated=True,
+                    measured_total_duration_seconds=final_duration,
+                    chapter_onsets_seconds=None,
+                    timing_source="unestablished",
+                    is_source_transcript_cue=False,
+                )
+                if isinstance(cue_result, NarrationGenerationFailure):
+                    return _make_render_failure(
+                        episode_id=script.episode_id,
+                        version_tag=version_tag,
+                        stage_outcome="call_returned",
+                        failure_category="recipe_version",
+                        failure_reason=cue_result.failure_reason,
+                        tts_pin_digest=tts_pin_receipt.receipt_digest,
+                        attempted=attempted_count,
+                        rendered=len(measured_segments),
+                    )
+                cue_result = replace(cue_result, unestablished_reason="cue_onset_mismatch_with_measured_segments")
+
+        cue_ok, cue_err = validate_cue_alignment_contract(
+            cue_result,
+            expected_episode_id=script.episode_id,
+            expected_script_digest=script.script_digest,
+            expected_narration_recipe_digest=script.recipe.recipe_digest,
+            expected_duration_seconds=final_duration,
+            require_completed_audio_state=True,
+        )
+        if not cue_ok:
+            return _make_render_failure(
+                episode_id=script.episode_id,
+                version_tag=version_tag,
+                stage_outcome="call_returned",
+                failure_category="recipe_version",
+                failure_reason=cue_err,
+                tts_pin_digest=tts_pin_receipt.receipt_digest,
+                attempted=attempted_count,
+                rendered=len(measured_segments),
+            )
+
+        segment_digests = tuple(
+            (seg.segment_id, seg.content_sha256, seg.measured_duration_seconds)
+            for seg in measured_segments
+        )
+        recipe_draft = AudioArtifactRecipe(
+            schema_version=AUDIO_CONTRACT_SCHEMA_VERSION,
+            episode_id=script.episode_id,
+            version_tag=version_tag,
+            script_digest=script.script_digest,
+            narration_recipe_digest=script.recipe.recipe_digest,
+            bound_unit_versions=script.recipe.bound_unit_versions,
+            presenter_name=script.presenter_name,
+            voice_id=script.voice_id,
+            tts_pin_digest=tts_pin_receipt.receipt_digest,
+            tts_package_name=tts_pin_receipt.package_name,
+            tts_package_version=tts_pin_receipt.package_version,
+            tts_wheel_sha256=tts_pin_receipt.wheel_sha256,
+            audio_format="mp3",
+            content_sha256=final_ver.content_sha256,
+            byte_length=final_ver.byte_length,
+            measured_duration_seconds=final_duration,
+            segment_digests=segment_digests,
+            recipe_digest="",
+        )
+        audio_recipe = replace(
+            recipe_draft,
+            recipe_digest=compute_audio_artifact_recipe_digest(recipe_draft),
+        )
+        cue_digest = compute_cue_alignment_digest(cue_result)
+        artifact_draft = VersionedMainAudioArtifact(
+            schema_version=AUDIO_CONTRACT_SCHEMA_VERSION,
+            artifact_id=artifact_id,
+            artifact_kind="main_audio",
+            episode_id=script.episode_id,
+            version_tag=version_tag,
+            content_sha256=final_ver.content_sha256,
+            byte_length=final_ver.byte_length,
+            measured_duration_seconds=final_duration,
+            duration_display=format_duration_mm_ss(final_duration),
+            recipe=audio_recipe,
+            cue_contract=cue_result,
+            cue_contract_digest=cue_digest,
+            artifact_digest="",
+        )
+        artifact = replace(
+            artifact_draft,
+            artifact_digest=compute_versioned_main_audio_digest(artifact_draft),
+        )
+        metadata = main_audio_metadata_to_dict(artifact)
+
+        try:
+            stored_sha = state_store.put_artifact(artifact.artifact_id, "main_audio", final_bytes, metadata)
+        except (sqlite3.IntegrityError, StoreIntegrityError, OSError, ValueError) as exc:
+            return _make_render_failure(
+                episode_id=script.episode_id,
+                version_tag=version_tag,
+                stage_outcome="call_returned",
+                failure_category="persistence",
+                failure_reason=f"state_store_put_failed_{type(exc).__name__}",
+                tts_pin_digest=tts_pin_receipt.receipt_digest,
+                attempted=attempted_count,
+                rendered=len(measured_segments),
+                existing_preserved=True,
+            )
+
+        if stored_sha != final_ver.content_sha256:
+            return _make_render_failure(
+                episode_id=script.episode_id,
+                version_tag=version_tag,
+                stage_outcome="call_returned",
+                failure_category="persistence",
+                failure_reason="state_store_digest_mismatch",
+                tts_pin_digest=tts_pin_receipt.receipt_digest,
+                attempted=attempted_count,
+                rendered=len(measured_segments),
+            )
+
+        try:
+            readback = state_store.read_artifact(artifact.artifact_id)
+        except (StoreIntegrityError, sqlite3.Error, OSError, ValueError):
+            readback = None
+        if readback is None:
+            return _make_render_failure(
+                episode_id=script.episode_id,
+                version_tag=version_tag,
+                stage_outcome="call_returned",
+                failure_category="persistence",
+                failure_reason="state_store_readback_missing",
+                tts_pin_digest=tts_pin_receipt.receipt_digest,
+                attempted=attempted_count,
+                rendered=len(measured_segments),
+            )
+        rb_bytes, rb_meta = readback
+        rb_ok, rb_err, _ = validate_main_audio_store_metadata(
+            rb_meta,
+            expected_episode_id=script.episode_id,
+            expected_artifact_id=artifact.artifact_id,
+            audio_bytes=rb_bytes,
+        )
+        if not rb_ok or rb_bytes != final_bytes:
+            return _make_render_failure(
+                episode_id=script.episode_id,
+                version_tag=version_tag,
+                stage_outcome="call_returned",
+                failure_category="persistence",
+                failure_reason=rb_err or "state_store_readback_mismatch",
+                tts_pin_digest=tts_pin_receipt.receipt_digest,
+                attempted=attempted_count,
+                rendered=len(measured_segments),
+            )
+
+        return MainAudioRenderOutcome(
+            schema_version=AUDIO_CONTRACT_SCHEMA_VERSION,
+            episode_id=script.episode_id,
+            version_tag=version_tag,
+            stage_outcome="artifact_validated",
+            audio_available=True,
+            failure_category=None,
+            failure_reason=None,
+            preserve_script_and_evidence=True,
+            existing_artifact_preserved=True,
+            artifact=artifact,
+            cue_contract=cue_result,
+            tts_pin_digest=tts_pin_receipt.receipt_digest,
+            segment_count_attempted=attempted_count,
+            segment_count_rendered=len(measured_segments),
+            segment_results=tuple(measured_segments),
+        )
+    except asyncio.CancelledError:
+        raise
+    except Exception as exc:
+        return _make_render_failure(
+            episode_id=raw_ep_id,
+            version_tag=version_tag,
+            stage_outcome="not_attempted",
+            failure_category="unknown",
+            failure_reason=f"unexpected_{type(exc).__name__}",
+            tts_pin_digest=pin_digest_raw,
+        )
