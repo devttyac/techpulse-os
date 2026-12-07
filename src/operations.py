@@ -39,9 +39,15 @@ _ENUM_FIELDS = {
     "outcome": frozenset({"committed", "failed", "verified_removed", "verified_present",
                           "observed_absent", "observed_present", "ambiguous", "unknown",
                           "call_returned", "checked", "rejected", "pending", "started",
-                          "completed", "skipped", "interrupted", "unavailable", "warning"}),
+                          "completed", "skipped", "interrupted", "unavailable", "warning",
+                          "rate_limited", "expired", "revoked", "disabled", "enabled",
+                          "authenticated", "mfa_required"}),
     "reason": frozenset({"audit_unavailable", "source_unavailable", "policy_rejected",
-                         "integrity_failed", "resource_deferred", "unknown"}),
+                         "integrity_failed", "resource_deferred", "unknown",
+                         "auth_failed", "rate_limited", "token_invalid", "mfa_invalid",
+                         "expired", "origin_rejected", "proxy_rejected",
+                         "transport_rejected", "corrupt_state", "missing_key",
+                         "csrf_rejected"}),
     "error_category": frozenset({"cancelled", "timeout", "transport", "auth", "quota",
                                  "unexpected_error", "integrity", "policy", "resource", "unknown"}),
     "source_kind": frozenset({"rss", "html", "api", "manual", "unknown"}),
@@ -53,7 +59,11 @@ _ENUM_FIELDS = {
     "control_key": frozenset({"schedule", "cron_schedule", "timezone",
                               "max_episodes_retained", "chapters_per_episode",
                               "gemini_model", "source_policy", "provider_source",
-                              "retention_policy", "settings_snapshot"}),
+                              "retention_policy", "settings_snapshot",
+                              "fresh_marker", "admin_bootstrap", "admin_login",
+                              "admin_session", "admin_logout", "mfa_enrollment",
+                              "mfa_verification", "mfa_disable", "mfa_recovery",
+                              "transport_policy"}),
 }
 _COMPONENTS = {
     "settings": frozenset({"settings"}),
@@ -61,6 +71,7 @@ _COMPONENTS = {
     "deletion": frozenset({"lifecycle"}),
     "restoration": frozenset({"restoration"}),
     "run": frozenset({"scheduler", "pipeline"}),
+    "auth": frozenset({"auth"}),
     "health_detail": frozenset({"health"}),
     "request_detail": frozenset({"api"}),
     "source_detail": frozenset({"source"}),
@@ -97,9 +108,11 @@ def _nominal_time(value):
 def _safe_identifier(value):
     if not isinstance(value, str) or not _IDENTIFIER.fullmatch(value):
         raise ValueError("operation value must be a bounded identifier")
-    if value.lower().startswith(("sk_", "sk-", "key_", "secret_", "bearer", "aiza")):
+    if value.lower().startswith(("sk_", "sk-", "key_", "secret_", "bearer", "aiza", "$argon2", "otpauth:")):
         raise ValueError("secret-like value is not an operation identifier")
-    for name in ("GEMINI_API_KEY", "OPENROUTER_API_KEY", "API_SECRET_KEY"):
+    for name in ("GEMINI_API_KEY", "OPENROUTER_API_KEY", "API_SECRET_KEY",
+                 "TECHPULSE_BOOTSTRAP_TOKEN", "TECHPULSE_MFA_ENCRYPTION_KEY",
+                 "TECHPULSE_PROVIDER_KEY_ENCRYPTION_KEY"):
         secret = os.environ.get(name, "").strip()
         if secret and secret in value:
             raise ValueError("operation value contains a secret")
@@ -118,7 +131,7 @@ def membership_digest(identifiers):
 class OperationPolicy:
     """A caller must classify its operation before allowing side effects."""
 
-    REQUIRED = frozenset({"settings", "publication", "deletion", "restoration", "run"})
+    REQUIRED = frozenset({"settings", "publication", "deletion", "restoration", "run", "auth"})
     DIAGNOSTIC = frozenset({"health_detail", "request_detail", "source_detail"})
 
     @classmethod
@@ -173,7 +186,8 @@ class OperationEvent:
             else:
                 safe[key] = _safe_identifier(value)
         required_identity = {"settings": "control_key", "publication": "episode_id",
-                             "deletion": "artifact_id", "restoration": "episode_id", "run": "run_id"}
+                             "deletion": "artifact_id", "restoration": "episode_id",
+                             "run": "run_id", "auth": "control_key"}
         if duty == "required" and not safe.get(required_identity[kind]):
             raise ValueError("required operation lacks subject correlation")
         if kind == "run" and safe["run_id"] != operation_id:
