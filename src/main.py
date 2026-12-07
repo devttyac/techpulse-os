@@ -17,6 +17,9 @@ from datetime import datetime, timezone
 from typing import Dict, List, Any, Optional
 from dotenv import load_dotenv
 from fastapi import FastAPI, HTTPException, BackgroundTasks, Request, Header, Depends
+from fastapi.encoders import jsonable_encoder
+from fastapi.exception_handlers import request_validation_exception_handler
+from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import HTMLResponse, JSONResponse, Response, FileResponse
 from fastapi.staticfiles import StaticFiles
@@ -41,6 +44,7 @@ from mutagen import MutagenError
 from src.legacy_reader import project_retained_episode
 from src.settings import (SettingsConflict, SettingsIntegrityError, SettingsService,
                           SettingsValidationError)
+from src.provider_keys import ProviderKeyCryptoError, ProviderKeyError
 from src.run_coordinator import RunCoordinator
 from src.state_store import StateStore, StoreIntegrityError
 from src.lifecycle import LifecycleService, measure_storage
@@ -185,6 +189,24 @@ async def _auth_security_headers_middleware(request: Request, call_next):
         for key, value in _auth_no_store_headers().items():
             response.headers[key] = value
     return response
+
+
+@app.exception_handler(RequestValidationError)
+async def _auth_safe_validation_exception_handler(request: Request, exc: RequestValidationError):
+    if request.url.path.startswith("/auth/"):
+        errors = []
+        for item in jsonable_encoder(exc.errors()):
+            if isinstance(item, dict):
+                errors.append({k: v for k, v in item.items() if k != "input"})
+            else:
+                errors.append(item)
+        return JSONResponse(
+            status_code=422,
+            content={"detail": errors},
+            headers=_auth_no_store_headers(),
+        )
+    return await request_validation_exception_handler(request, exc)
+
 
 SAFE_METHODS = {"GET", "HEAD", "OPTIONS"}
 
@@ -1385,6 +1407,22 @@ class MfaDisableRequest(BaseModel):
     recovery_code: Optional[str] = None
 
 
+class ProviderManagedKeyRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    api_key: str
+    expected_revision: Optional[int] = Field(default=None, strict=True, ge=0)
+
+
+class ProviderSourceSwitchRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    expected_revision: Optional[int] = Field(default=None, strict=True, ge=0)
+
+
+class ProviderKeyRotateRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    new_key_version: Optional[str] = None
+
+
 def _auth_no_store_headers() -> Dict[str, str]:
     return {
         "Cache-Control": "no-store",
@@ -1674,6 +1712,143 @@ async def auth_mfa_disable(
     )
     _set_auth_cookie(response, policy, outcome.session_token)
     return response
+
+
+@app.post("/auth/providers/rotate-key")
+async def auth_providers_rotate_key(
+    payload: Optional[ProviderKeyRotateRequest] = None,
+    preflight: tuple[TransportPolicy, str] = Depends(_dep_auth_write_preflight),
+    _session_token: str = Depends(_dep_auth_session_csrf),
+):
+    policy, _ = preflight
+    req = payload if payload is not None else ProviderKeyRotateRequest()
+    try:
+        result = SettingsService(STORAGE_DIR).rotate_provider_key_encryption_key(
+            new_key_version=req.new_key_version
+        )
+    except SettingsValidationError as exc:
+        raise HTTPException(status_code=422, detail={"fields": exc.fields}) from exc
+    except ProviderKeyError as exc:
+        logger.warning("Provider key rotation unavailable (%s)", exc.reason)
+        raise HTTPException(status_code=503, detail="Provider key rotation prerequisite unavailable") from exc
+    except ProviderKeyCryptoError as exc:
+        logger.warning("Provider key rotation failed closed (%s)", exc.reason)
+        raise HTTPException(
+            status_code=409,
+            detail="Provider key rotation failed closed; existing state preserved",
+        ) from exc
+    except (SettingsIntegrityError, StoreIntegrityError) as exc:
+        logger.warning("Provider key rotation state unavailable (%s)", type(exc).__name__)
+        raise HTTPException(status_code=503, detail="Settings state unavailable") from exc
+    except Exception as exc:
+        logger.error("Provider key rotation audit or commit failed (%s)", type(exc).__name__)
+        raise HTTPException(status_code=503, detail="Provider key rotation could not be committed") from exc
+    return JSONResponse(
+        content={**result, "transport_warning": policy.transport_warning},
+        headers=_auth_no_store_headers(),
+    )
+
+
+@app.post("/auth/providers/{provider}/managed")
+async def auth_provider_set_managed(
+    provider: str,
+    payload: ProviderManagedKeyRequest,
+    preflight: tuple[TransportPolicy, str] = Depends(_dep_auth_write_preflight),
+    _session_token: str = Depends(_dep_auth_session_csrf),
+):
+    policy, _ = preflight
+    try:
+        result = SettingsService(STORAGE_DIR).set_managed_provider_key(
+            provider,
+            payload.api_key,
+            expected_revision=payload.expected_revision,
+        )
+    except SettingsValidationError as exc:
+        raise HTTPException(status_code=422, detail={"fields": exc.fields}) from exc
+    except SettingsConflict as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except ProviderKeyError as exc:
+        logger.warning("Managed provider key protection unavailable (%s)", exc.reason)
+        raise HTTPException(status_code=503, detail="Provider key protection is unavailable") from exc
+    except (SettingsIntegrityError, StoreIntegrityError) as exc:
+        logger.warning("Managed provider key save failed closed (%s)", type(exc).__name__)
+        raise HTTPException(status_code=503, detail="Settings state unavailable") from exc
+    except Exception as exc:
+        logger.error("Managed provider key commit or audit failed (%s)", type(exc).__name__)
+        raise HTTPException(
+            status_code=503,
+            detail="Provider credential could not be committed and audited",
+        ) from exc
+    return JSONResponse(
+        content={**result, "transport_warning": policy.transport_warning},
+        headers=_auth_no_store_headers(),
+    )
+
+
+@app.post("/auth/providers/{provider}/environment")
+async def auth_provider_select_environment(
+    provider: str,
+    payload: Optional[ProviderSourceSwitchRequest] = None,
+    preflight: tuple[TransportPolicy, str] = Depends(_dep_auth_write_preflight),
+    _session_token: str = Depends(_dep_auth_session_csrf),
+):
+    policy, _ = preflight
+    req = payload if payload is not None else ProviderSourceSwitchRequest()
+    try:
+        result = SettingsService(STORAGE_DIR).select_environment_provider_source(
+            provider,
+            expected_revision=req.expected_revision,
+        )
+    except SettingsValidationError as exc:
+        raise HTTPException(status_code=422, detail={"fields": exc.fields}) from exc
+    except SettingsConflict as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except (SettingsIntegrityError, StoreIntegrityError) as exc:
+        logger.warning("Environment provider source switch failed closed (%s)", type(exc).__name__)
+        raise HTTPException(status_code=503, detail="Settings state unavailable") from exc
+    except Exception as exc:
+        logger.error("Environment provider source commit or audit failed (%s)", type(exc).__name__)
+        raise HTTPException(
+            status_code=503,
+            detail="Provider source switch could not be committed and audited",
+        ) from exc
+    return JSONResponse(
+        content={**result, "transport_warning": policy.transport_warning},
+        headers=_auth_no_store_headers(),
+    )
+
+
+@app.post("/auth/providers/{provider}/disable")
+async def auth_provider_disable(
+    provider: str,
+    payload: Optional[ProviderSourceSwitchRequest] = None,
+    preflight: tuple[TransportPolicy, str] = Depends(_dep_auth_write_preflight),
+    _session_token: str = Depends(_dep_auth_session_csrf),
+):
+    policy, _ = preflight
+    req = payload if payload is not None else ProviderSourceSwitchRequest()
+    try:
+        result = SettingsService(STORAGE_DIR).remove_provider_key(
+            provider,
+            expected_revision=req.expected_revision,
+        )
+    except SettingsValidationError as exc:
+        raise HTTPException(status_code=422, detail={"fields": exc.fields}) from exc
+    except SettingsConflict as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except (SettingsIntegrityError, StoreIntegrityError) as exc:
+        logger.warning("Provider credential disable failed closed (%s)", type(exc).__name__)
+        raise HTTPException(status_code=503, detail="Settings state unavailable") from exc
+    except Exception as exc:
+        logger.error("Provider credential disable commit or audit failed (%s)", type(exc).__name__)
+        raise HTTPException(
+            status_code=503,
+            detail="Provider credential removal could not be committed and audited",
+        ) from exc
+    return JSONResponse(
+        content={**result, "transport_warning": policy.transport_warning},
+        headers=_auth_no_store_headers(),
+    )
 
 
 @app.get("/favicon.ico", include_in_schema=False)

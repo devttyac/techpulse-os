@@ -742,12 +742,16 @@ class AsgiAuthRoutesTests(unittest.TestCase):
 
         self._run(go())
 
-        # TP24-F08: meta-test asserting every /auth/* route declares expected preflight & session/CSRF dependencies.
+        # TP24-F08 / TP38-F02: meta-test asserting every /auth/* route is unique and declares expected preflight & session/CSRF dependencies.
         auth_routes = {}
+        seen_route_methods = set()
         for route in app_main.app.routes:
             path = getattr(route, "path", "")
             if not path.startswith("/auth/"):
                 continue
+            route_key = (path, tuple(sorted(getattr(route, "methods", ()) or ())))
+            self.assertNotIn(route_key, seen_route_methods, f"Duplicate /auth/* route registration: {route_key}")
+            seen_route_methods.add(route_key)
             calls = {d.call for d in route.dependant.dependencies}
             auth_routes[path] = calls
         expected_paths = {
@@ -758,12 +762,25 @@ class AsgiAuthRoutesTests(unittest.TestCase):
             "/auth/mfa/enroll",
             "/auth/mfa/verify",
             "/auth/mfa/disable",
+            "/auth/providers/rotate-key",
+            "/auth/providers/{provider}/managed",
+            "/auth/providers/{provider}/environment",
+            "/auth/providers/{provider}/disable",
         }
         self.assertEqual(set(auth_routes), expected_paths)
         self.assertIn(app_main._dep_auth_read_preflight, auth_routes["/auth/status"])
         for mutating_path in expected_paths - {"/auth/status"}:
             self.assertIn(app_main._dep_auth_write_preflight, auth_routes[mutating_path])
-        for session_path in ("/auth/logout", "/auth/mfa/enroll", "/auth/mfa/verify", "/auth/mfa/disable"):
+        for session_path in (
+            "/auth/logout",
+            "/auth/mfa/enroll",
+            "/auth/mfa/verify",
+            "/auth/mfa/disable",
+            "/auth/providers/rotate-key",
+            "/auth/providers/{provider}/managed",
+            "/auth/providers/{provider}/environment",
+            "/auth/providers/{provider}/disable",
+        ):
             self.assertIn(app_main._dep_auth_session_csrf, auth_routes[session_path])
 
 
