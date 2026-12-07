@@ -453,3 +453,74 @@ def require_complete_story_sources(story: dict, evidence_store) -> CompleteStory
             passages.append(passage)
         sources.append(CompleteStorySource(unit.version_id, unit, tuple(passages)))
     return CompleteStoryEvidence(story['story_id'], tuple(sources))
+
+
+def require_new_episode_narration_inputs(
+    stories: list[dict] | tuple[dict, ...],
+    evidence_store,
+) -> tuple[CompleteStoryEvidence, ...]:
+    """Resolve TP17 v2 multi-article story joins from exact saved SourceUnit versions.
+
+    Allows 1..N admitted SourceUnit versions per story and multiple distinct
+    stories in the same domain, while rejecting legacy v1 StoryManifest or
+    RSS-excerpt payloads.
+    """
+    if not isinstance(stories, (list, tuple)) or not stories:
+        raise ValueError('New episode narration requires one or more v2 stories')
+    if any(type(s) is not dict or 'story_manifest' in s for s in stories):
+        raise ValueError('Legacy v1 manifest cannot satisfy new episode narration inputs')
+    resolved: list[CompleteStoryEvidence] = []
+    seen_story_ids: set[str] = set()
+    for story in stories:
+        evidence = require_complete_story_sources(story, evidence_store)
+        if evidence.story_id in seen_story_ids:
+            raise ValueError(f'Duplicate story_id in narration inputs: {evidence.story_id}')
+        seen_story_ids.add(evidence.story_id)
+        resolved.append(evidence)
+    return tuple(resolved)
+
+
+def validate_new_narration_episode(payload: object) -> tuple[bool, str]:
+    """Validate a TP17 one-presenter episode script while rejecting v1 RSS/dual-host payloads."""
+    from src.generation.narration import reject_legacy_narration_payload
+
+    return reject_legacy_narration_payload(payload)
+
+
+def new_narration_recipe_fingerprint(script_or_recipe: object) -> str:
+    """Return the verified TP17 NarrationRecipe digest; reject legacy v1 or tampered objects."""
+    from src.generation.narration import (
+        _compute_narration_recipe_digest,
+        _nonempty_safe_str,
+        validate_narration_recipe_compatibility,
+    )
+    from src.generation.narration_contracts import (
+        NARRATION_SCHEMA_VERSION,
+        NarrationRecipe,
+        ValidatedEpisodeScript,
+    )
+
+    if isinstance(script_or_recipe, ValidatedEpisodeScript):
+        ok, err = validate_narration_recipe_compatibility(script_or_recipe)
+        if not ok:
+            raise ValueError(f'Invalid v2 narration script: {err}')
+        return script_or_recipe.recipe.recipe_digest
+
+    if isinstance(script_or_recipe, NarrationRecipe):
+        if (
+            type(script_or_recipe.schema_version) is not int
+            or script_or_recipe.schema_version != NARRATION_SCHEMA_VERSION
+            or not _nonempty_safe_str(script_or_recipe.episode_id)
+            or not _nonempty_safe_str(script_or_recipe.presenter_name)
+            or not _nonempty_safe_str(script_or_recipe.voice_id)
+            or not _nonempty_safe_str(script_or_recipe.generator_id)
+            or not _nonempty_safe_str(script_or_recipe.validator_id)
+            or not _nonempty_safe_str(script_or_recipe.t57_receipt_digest)
+            or not _nonempty_safe_str(script_or_recipe.script_digest)
+            or not _nonempty_safe_str(script_or_recipe.recipe_digest)
+            or script_or_recipe.recipe_digest != _compute_narration_recipe_digest(script_or_recipe)
+        ):
+            raise ValueError('Invalid or tampered v2 NarrationRecipe')
+        return script_or_recipe.recipe_digest
+
+    raise ValueError('Expected v2 ValidatedEpisodeScript or NarrationRecipe')
