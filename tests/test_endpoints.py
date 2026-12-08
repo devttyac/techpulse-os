@@ -5,7 +5,6 @@ import os
 import shutil
 import tempfile
 import json
-import xml.etree.ElementTree as ET
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -66,20 +65,22 @@ async def run_asgi_tests():
             legacy_chat.assert_not_awaited()
         print("✓ /api/chat blocks unapproved legacy model/provider calls")
 
-        # 5. Test /api/export-vault and /api/export-markdown/{episode_id}
+        # 5. Summary exports are retired; saved full articles export only as a prevalidated ZIP.
         r_export_json = await client.post("/api/export-vault", json={"episode_id": "ep-142"})
-        assert r_export_json.status_code == 200, f"Export JSON API failed: {r_export_json.status_code}"
-        export_data = r_export_json.json()
-        assert export_data["status"] == "success"
-        assert export_data["filename"] == "techpulse-ep-142.md"
-        assert "Domain Takeaways" in export_data["markdown"]
-        print(f"✓ /api/export-vault returned structured markdown payload ({len(export_data['markdown'])} bytes)")
-
+        assert r_export_json.status_code == 410, f"Retired export-vault must be Gone: {r_export_json.status_code}"
+        assert "markdown" not in r_export_json.json().get("detail", {})
         r_export_file = await client.get("/api/export-markdown/ep-142")
-        assert r_export_file.status_code == 200, f"Export file API failed: {r_export_file.status_code}"
-        assert 'attachment; filename="techpulse-ep-142.md"' in r_export_file.headers.get("content-disposition", "")
-        assert "Domain Takeaways" in r_export_file.text
-        print(f"✓ /api/export-markdown/ep-142 returned markdown file download ({len(r_export_file.text)} bytes)")
+        assert r_export_file.status_code == 410, f"Retired export-markdown must be Gone: {r_export_file.status_code}"
+        assert "Domain Takeaways" not in r_export_file.text
+        # A seed/legacy episode has no saved full articles: whole-archive failure, no summary substitute.
+        r_zip_seed = await client.get("/api/episodes/ep-142/export-zip")
+        assert r_zip_seed.status_code in (404, 409), r_zip_seed.status_code
+        assert "zip" not in r_zip_seed.headers.get("content-type", "")
+        assert "Domain Takeaways" not in r_zip_seed.text
+        r_zip_unknown = await client.get("/api/episodes/ep-424242/export-zip")
+        assert r_zip_unknown.status_code in (404, 409), "unknown episode must not fall back to ep-142"
+        assert (await client.get("/api/episodes/not-an-episode/export-zip")).status_code == 404
+        print("✓ summary Markdown export retired; ZIP export fails whole-archive without saved full articles")
 
         # 6. Test /api/settings and /api/refresh/status
         r_settings = await client.get("/api/settings")
@@ -145,14 +146,13 @@ async def run_asgi_tests():
         assert "stage" in r_status.json()
         print(f"✓ /api/refresh/status returned live stage: {r_status.json()['stage']}")
 
-        # 7. Test /feed.xml (Podcast RSS 2.0)
+        # 7. Podcast RSS is retired (not the SPA index); a bad explicit HOST_URL still fails closed.
         r_feed = await client.get("/feed.xml")
-        assert r_feed.status_code == 200, f"Feed API failed: {r_feed.status_code}"
-        assert '<rss version="2.0"' in r_feed.text
-        assert '<psc:chapters' in r_feed.text
-        assert '<pubDate>' in r_feed.text
-        assert 'enclosure' in r_feed.text
-        assert 'https://feed.example.test/' in r_feed.text
+        assert r_feed.status_code == 410, f"Feed must be Gone: {r_feed.status_code}"
+        assert "<rss" not in r_feed.text and "enclosure" not in r_feed.text and "<html" not in r_feed.text.lower()
+        with patch.dict(os.environ):
+            os.environ.pop("HOST_URL", None)
+            assert (await client.get("/feed.xml")).status_code == 410
         for bad_host_env in (
             {"HOST_URL": ""},
             {"HOST_URL": "http://public.example.com"},
@@ -164,7 +164,7 @@ async def run_asgi_tests():
                     f"/feed.xml must fail closed without request.base_url fallback for {bad_host_env}"
                 )
                 assert "http://test" not in r_bad_feed.text
-        print(f"✓ /feed.xml returned valid RSS 2.0 Podcast XML with RFC 822 pubDate ({len(r_feed.text)} bytes)")
+        print("✓ /feed.xml is retired with no RSS or enclosure output")
 
         # New sparse episodes expose gaps and never serve stale empty-domain clips.
         availability=build_content_availability({"ai":[{"title":"Fixture"}]})
@@ -175,9 +175,9 @@ async def run_asgi_tests():
         Path(app_main.EPISODES_DIR,"ep-999.json").write_text(json.dumps(sparse))
         Path(app_main.AUDIO_DIR,"ep-999-cloud.mp3").write_bytes(b"stale"*300)
         Path(app_main.AUDIO_DIR,"ep-999.mp3").write_bytes(b"stale"*300)
-        r_sparse=await client.get("/api/export-markdown/ep-999")
-        assert "No articles available from checked sources." in r_sparse.text
-        assert "RSS summaries" in r_sparse.text
+        assert (await client.get("/api/export-markdown/ep-999")).status_code == 410
+        sparse_detail = (await client.get("/api/episodes/ep-999")).json()
+        assert "No articles available from checked sources." in json.dumps(sparse_detail)
         with patch.object(app_main,"generate_episode_podcast_audio",AsyncMock(side_effect=AssertionError("Unavailable audio must not trigger TTS"))):
             assert (await client.get("/audio/ep-999-cloud.mp3")).status_code==404
             assert (await client.get("/audio/ep-999.mp3")).status_code==404
@@ -211,9 +211,22 @@ async def run_asgi_tests():
             assert item["audio_url"] == "", "A valid domain clip cannot invent main audio"
         assert (await client.get("/audio/ep-999-ai.mp3")).status_code == 200
         assert sparse_path.read_bytes() == saved_bytes and domain_path.read_bytes() == valid_bytes
-        r_sparse_feed=await client.get("/feed.xml")
-        sparse_item=next(item for item in ET.fromstring(r_sparse_feed.content).findall("channel/item") if item.findtext("guid")=="ep-999")
-        assert sparse_item.find("enclosure") is None, "Unavailable podcast must have no fictitious enclosure"
+        # TP22: auth, bounded Range and ownership of the retained domain clip.
+        full = await client.get("/audio/ep-999-ai.mp3")
+        assert full.status_code == 200 and full.headers["accept-ranges"] == "bytes"
+        assert full.headers["content-type"] == "audio/mpeg" and len(full.content) == len(valid_bytes)
+        part = await client.get("/audio/ep-999-ai.mp3", headers={"Range": "bytes=0-99"})
+        assert part.status_code == 206 and part.content == valid_bytes[:100]
+        assert part.headers["content-range"] == f"bytes 0-99/{len(valid_bytes)}"
+        tail = await client.get("/audio/ep-999-ai.mp3", headers={"Range": "bytes=-50"})
+        assert tail.status_code == 206 and tail.content == valid_bytes[-50:]
+        for bad_range in ("bytes=0-1,5-9", "items=0-5", f"bytes={len(valid_bytes)}-", "bytes=9-3", "bytes=-", "bytes=a-b"):
+            denied = await client.get("/audio/ep-999-ai.mp3", headers={"Range": bad_range})
+            assert denied.status_code == 416, (bad_range, denied.status_code)
+            assert denied.headers["content-range"] == f"bytes */{len(valid_bytes)}"
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as anonymous:
+            assert (await anonymous.get("/audio/ep-999-ai.mp3")).status_code == 401
+            assert (await anonymous.get("/audio/ep-999-ai.mp3", headers={"X-API-Key": "wrong"})).status_code == 401
 
         # Destination escaping: untrusted prose remains literal, both citations survive.
         from src.synthesizer import generate_deterministic_fallback
@@ -231,33 +244,8 @@ async def run_asgi_tests():
         new['domain_audio'] = {}
         new['audio_availability'] = {'podcast':{'status':'unavailable'},'domains':{}}
         Path(app_main.EPISODES_DIR,'ep-998.json').write_text(json.dumps(new))
-        md = (await client.get('/api/export-markdown/ep-998')).text
-        frontmatter = md.split('---', 2)[1]
-        scalars = dict(line.split(': ',1) for line in frontmatter.splitlines() if line.startswith(('title: ','date: ','duration: ','hosts: ')))
-        assert json.loads(scalars['title']) == new['title'], 'YAML scalar must contain escaped line breaks'
-        assert '\nstatus: injected' not in frontmatter
-        assert '<img' not in md and '<script' not in md, 'Markdown must escape source HTML'
-        assert '\\[headline\\]' in md and '\\*bold\\*' in md, 'Markdown labels/metacharacters must stay literal'
-        assert 'https://example.test/a_%28b%29?x=%5Bone%5D&y=%22quoted%22' in md
-        assert 'https://example.test/second' in md and benign in md
-        assert '[None]' not in md and '[00:00]' not in md, 'Text-only export has no fabricated seek cues'
-        feed = ET.fromstring((await client.get('/feed.xml')).content)
-        new_item = next(i for i in feed.findall('channel/item') if i.findtext('guid') == 'ep-998')
-        assert new_item.find('enclosure') is None
-        assert new_item.find('{http://podlove.org/simple-chapters}chapters') is None
-        encoded = new_item.findtext('{http://purl.org/rss/1.0/modules/content/}encoded')
-        class NotesParser(HTMLParser):
-            def __init__(self): super().__init__(); self.tags=[]; self.links=[]; self.text=[]
-            def handle_starttag(self, tag, attrs):
-                self.tags.append(tag)
-                if tag == 'a': self.links.append(dict(attrs).get('href'))
-                assert all(not k.startswith('on') for k,v in attrs)
-            def handle_data(self, data): self.text.append(data)
-        parser = NotesParser(); parser.feed(encoded)
-        assert 'img' not in parser.tags and 'script' not in parser.tags
-        assert hostile in ''.join(parser.text), 'Hostile markup must remain visible literal text'
-        assert 'https://example.test/second' in parser.links and len(parser.links)==2
-        assert '00:00' not in ''.join(parser.text)
+        assert (await client.get('/api/export-markdown/ep-998')).status_code == 410
+        assert (await client.get('/feed.xml')).status_code == 410
         # New tracks cannot escape the validated bundle through legacy regeneration.
         new['audio_url'] = '/audio/ep-998.mp3'
         new['audio_availability']['podcast']['status'] = 'available'
@@ -265,7 +253,7 @@ async def run_asgi_tests():
         with patch.object(app_main,'generate_episode_podcast_audio',AsyncMock(side_effect=AssertionError('New manifest cannot regenerate legacy audio'))) as legacy_audio:
             assert (await client.get('/audio/ep-998.mp3')).status_code == 404
             assert legacy_audio.await_count == 0, 'Missing new audio must never call the legacy renderer'
-        print('✓ Story exports preserve literal source text, citations, YAML scalars and no-audio boundaries')
+        print('✓ Legacy audio regeneration stays blocked for new story manifests')
 
         # TP04: duplicate metadata must not delete retained records on a list read.
         retained = {"id": "ep-995", "guid": "saved-guid-995", "title": "Same title",
@@ -376,6 +364,45 @@ async def run_asgi_tests():
             assert Path(audio, "ep-142.mp3").is_file()
         print("✓ TP04 read paths preserve retained identity, bytes, and truthful availability")
 
+        # TP27: a managed episode exports its saved full articles as one validated ZIP.
+        import io
+        import zipfile
+        from types import SimpleNamespace
+        sys.path.insert(0, os.path.join(APP_DIR, "tests"))
+        import test_article_export as article_fixtures
+        from src.evidence_store import EvidenceStore
+        from src.state_store import StateStore
+        state_root = os.path.join(_TMP_STORAGE, "state")
+        article_ids = []
+        with StateStore.open(state_root) as store:
+            for number in range(2):
+                unit, raw = article_fixtures.make_unit(f"zip-article-{number}", raw=f"zip raw {number}".encode())
+                verdict = SimpleNamespace(admitted=True, version_id=unit.version_id, reason="")
+                with patch("src.evidence_store.admit_source_unit", return_value=verdict):
+                    EvidenceStore(store).save(unit, raw)
+                article_ids.append("source-unit:" + unit.version_id)
+            store.publish_episode("ep-700", article_ids, ["cov-ep-700"], {"id": "ep-700"})
+            blob = store.artifact_file(article_ids[0])
+        r_zip = await client.get("/api/episodes/ep-700/export-zip")
+        assert r_zip.status_code == 200, r_zip.text
+        assert r_zip.headers["content-type"] == "application/zip"
+        assert 'filename="techpulse-ep-700-articles.zip"' in r_zip.headers["content-disposition"]
+        with zipfile.ZipFile(io.BytesIO(r_zip.content)) as archive:
+            assert archive.testzip() is None and len(archive.namelist()) == 2
+            assert all(name.endswith(".md") for name in archive.namelist())
+        staging = Path(state_root, "staging")
+        assert not [p for p in staging.iterdir() if p.name.startswith("export-")], "staging must be cleaned"
+        with StateStore.open(state_root) as store:
+            assert store._db.execute("SELECT COUNT(*) FROM lifecycle_leases").fetchone()[0] == 0
+        original_blob = blob.read_bytes()
+        try:
+            blob.write_bytes(b"corrupt saved article")
+            r_bad = await client.get("/api/episodes/ep-700/export-zip")
+            assert r_bad.status_code == 409 and "zip" not in r_bad.headers.get("content-type", "")
+        finally:
+            blob.write_bytes(original_blob)
+        print("✓ ZIP export streams only prevalidated saved full articles; corruption fails the whole archive")
+
         # 8. Test Static SPA Root
         r_root = await client.get("/")
         assert r_root.status_code == 200, f"Static SPA failed: {r_root.status_code}"
@@ -385,7 +412,7 @@ async def run_asgi_tests():
         print(f"✓ GET / returned SPA HTML with podcast modal and audio binds ({len(r_root.text)} bytes)")
 
     print("\n=======================================================")
-    print("ALL ASGI FASTAPI & PODCAST RSS ENDPOINTS VERIFIED 100%")
+    print("ALL ASGI FASTAPI ENDPOINTS VERIFIED 100%")
     print("=======================================================")
 
 if __name__ == "__main__":

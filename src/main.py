@@ -9,8 +9,8 @@ import hashlib
 import hmac
 import math
 import copy
-import xml.etree.ElementTree as ET
-import email.utils
+import sqlite3
+import uuid
 from urllib.parse import urlparse, quote
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
@@ -21,14 +21,16 @@ from fastapi.encoders import jsonable_encoder
 from fastapi.exception_handlers import request_validation_exception_handler
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import HTMLResponse, JSONResponse, Response, FileResponse
+from fastapi.concurrency import run_in_threadpool
+from fastapi.responses import HTMLResponse, JSONResponse, Response, FileResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ConfigDict, Field
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 
 from src.ingestion import ingest_all_domains, DOMAIN_FEEDS
-from src.content_availability import (DOMAIN_ORDER, SOURCE_FAILURES, build_content_availability,
-    empty_source_health, build_source_health, load_source_health, save_source_health, sanitize_source_health)
+from src.content_availability import (DOMAIN_ORDER, SOURCE_FAILURES, STAGE_REASONS, build_content_availability,
+    empty_source_health, build_source_health, load_source_health, save_source_health, sanitize_source_health,
+    record_stage_outcome, finish_stage_attempt)
 from src.synthesizer import synthesize_briefing, local_now
 from src.tts_engine import (generate_episode_podcast_audio, generate_all_domain_audios,
                             generate_story_audio_bundle, VOICE_MAP, format_seconds_to_time)
@@ -53,7 +55,11 @@ from src.settings import (
     run_listener_serve,
 )
 from src.provider_keys import ProviderKeyCryptoError, ProviderKeyError
-from src.run_coordinator import RunCoordinator
+from src.run_coordinator import RunCoordinator, execute_coordinated_run
+from src.publication_pipeline import default_stages
+from src.article_export import ArticleExportError, prepare_episode_export
+from src.audio_contracts import validate_main_audio_store_metadata
+from src.tts_engine import verify_decoded_audio_bytes
 from src.state_store import StateStore, StoreIntegrityError
 from src.lifecycle import LifecycleService, measure_storage
 from src.auth import (
@@ -121,6 +127,9 @@ def save_config(cfg: Dict[str, Any]) -> None:
 
 scheduler = AsyncIOScheduler()
 run_coordinator = RunCoordinator(STORAGE_DIR)
+# Phase 2-4 adapters. Tests and later approved adapters replace this value; the
+# default is fail-closed because no source profile or model adapter is approved.
+publication_stages = default_stages()
 scheduler_status = {"status": "not_started", "bound_revision": None}
 
 
@@ -147,6 +156,14 @@ async def lifespan(app: FastAPI):
     global source_health, run_coordinator
     source_health = load_source_health(STORAGE_DIR)
     run_coordinator = RunCoordinator(STORAGE_DIR)
+    # Close only a claim whose worker is provably stopped; a live or uncertain
+    # worker, committed publication and retained state are never altered here.
+    try:
+        reconciled = run_coordinator.reconcile_unfinished_runs()
+        if reconciled["status"] == "blocked":
+            logger.warning("Run reconciliation blocked (%s)", reconciled.get("reason", "unknown"))
+    except Exception as exc:
+        logger.error("Run reconciliation unavailable (%s)", type(exc).__name__)
     # The first scan classifies provable downtime misses. Subsequent wakeups
     # admit an on-time slot only after the bound durable ledger records it.
     initial = run_coordinator.tick(live_tick=False)
@@ -221,6 +238,16 @@ async def _auth_safe_validation_exception_handler(request: Request, exc: Request
 
 SAFE_METHODS = {"GET", "HEAD", "OPTIONS"}
 
+def _has_valid_admin_session(request: Request) -> bool:
+    token = request.cookies.get(SESSION_COOKIE_NAME)
+    if not token or not is_security_acceptance_active():
+        return False
+    try:
+        return AdminAuthService(STORAGE_DIR).validate_session(token) is not None
+    except Exception:
+        return False
+
+
 async def require_auth(request: Request, x_api_key: Optional[str] = Header(default=None, alias="X-API-Key")):
     """Gate for every /api/* route.
 
@@ -242,6 +269,21 @@ async def require_auth(request: Request, x_api_key: Optional[str] = Header(defau
         status_code=401,
         detail="Unauthorized: server is in read-only mode because API_SECRET_KEY is unset; mutating requests are disabled",
     )
+
+async def require_media_auth(request: Request, x_api_key: Optional[str] = Header(default=None, alias="X-API-Key")):
+    """Gate for /audio/*: the /api/* credential, or a sole-admin session cookie.
+
+    Browser media elements cannot send X-API-Key, so a valid admin session cookie
+    is accepted here, for safe reads only. The cookie never authorizes /api/*.
+    """
+    try:
+        return await require_auth(request, x_api_key)
+    except HTTPException as exc:
+        if (exc.status_code == 401 and request.method.upper() in SAFE_METHODS
+                and _has_valid_admin_session(request)):
+            return True
+        raise
+
 
 # Seed episodes for instant out-of-the-box readiness
 SEED_EPISODES = {
@@ -330,9 +372,20 @@ SEED_EPISODES = {
 }
 
 def init_seed_data():
-    """Install bundled examples only in a storage root without retained episodes."""
+    """Install bundled examples only in a storage root without retained records.
+
+    Never invoked by a run, a read, or a repair path: lifespan startup only.
+    """
     if any(re.fullmatch(r"ep-[0-9]+\.json", name) for name in os.listdir(EPISODES_DIR)):
         return
+    state_root = os.path.join(STORAGE_DIR, "state")
+    if os.path.exists(state_root):
+        try:
+            with StateStore.open(state_root) as store:
+                if store.has_retained_records():
+                    return
+        except (StoreIntegrityError, OSError):
+            return  # unknown retained state is never seeded over
     seed_dir = os.path.join(os.path.dirname(__file__), "..", "seed_data")
     if os.path.exists(seed_dir):
         for root, dirs, files in os.walk(seed_dir):
@@ -348,59 +401,6 @@ def init_seed_data():
                         logger.info("Installed fresh seed asset: %s", dst_f)
                     except Exception as e:
                         logger.error(f"Failed to copy seed file {src_f}: {e}")
-
-def sanitize_existing_episodes():
-    """Scans EPISODES_DIR and in-place sanitizes any stale MAS/TRM references in saved JSON files (gated by one-time marker)."""
-    if not os.path.exists(EPISODES_DIR):
-        return
-    marker_file = os.path.join(STORAGE_DIR, ".migration_sanitized")
-    if os.path.exists(marker_file):
-        return
-
-    for fn in os.listdir(EPISODES_DIR):
-        if not fn.endswith(".json"):
-            continue
-        fp = os.path.join(EPISODES_DIR, fn)
-        try:
-            with open(fp, "r") as f:
-                content = f.read()
-            
-            if any(k in content for k in ["MAS FEAT", "MAS TRM", "Singapore MAS", "Singapore PDPC", "mas.gov.sg", "SR 11-7", "in banking perimeters"]):
-                updated = (
-                    content.replace("4. MAS FEAT Model Risk Compliance & Socratic QA", "4. NIST AI Risk Management & Enterprise Model Safety")
-                    .replace("MAS FEAT Model Risk Compliance & Socratic QA", "NIST AI Risk Management & Enterprise Model Safety")
-                    .replace("Zero-Trust SPIFFE Workload Tokens in Banking", "Zero-Trust SPIFFE Workload Tokens & Cryptographic Attestation")
-                    .replace("Zero-Trust SPIFFE Workload Tokens & MAS TRM 9 (Full Paper)", "Zero-Trust SPIFFE Workload Tokens & Cryptographic Attestation (Full Paper)")
-                    .replace("Zero-Trust SPIFFE Workload Identity in Banking & MAS TRM Sec 9", "Zero-Trust SPIFFE Workload Identity in Microservices & NIST SP 800-207")
-                    .replace("Singapore MAS FEAT Principles & US Fed SR 11-7 Model Governance", "NIST AI Risk Management Framework (AI RMF 1.0) & ISO/IEC 42001 Governance")
-                    .replace("Singapore PDPC Guidelines on Synthetic Data & Privacy-Preserving AI", "Enterprise Privacy-Preserving AI & Synthetic Data Governance")
-                    .replace("https://www.mas.gov.sg/regulation/guidelines/technology-risk-management-guidelines", "https://csrc.nist.gov/publications/detail/sp/800-207/final")
-                    .replace("https://www.mas.gov.sg/publications/monographs-or-information-paper/2018/FEAT", "https://www.nist.gov/itl/ai-risk-management-framework")
-                    .replace("https://www.pdpc.gov.sg/help-and-resources/2020/01/model-ai-governance-framework", "https://www.nist.gov/privacy-framework")
-                    .replace("MAS Technology Risk Management Guidelines (TRM Sec 9)", "NIST SP 800-207: Zero Trust Architecture")
-                    .replace("Monetary Authority of Singapore FEAT Principles", "NIST AI Risk Management Framework")
-                    .replace("Singapore PDPC AI Governance Framework", "NIST Privacy Framework & Synthetic Data")
-                    .replace("Singapore MAS Technology Risk Management", "NIST SP 800-207")
-                    .replace("MAS TRM Section 9.2 Compliance: Meets strict regulatory mandates for end-to-end mTLS encryption and automated 60-minute secret rotation.", "Zero-Trust Compliance: Meets strict mandates for end-to-end mTLS encryption and automated 60-minute secret rotation.")
-                    .replace("MAS TRM Section 9", "NIST SP 800-207")
-                    .replace("MAS TRM 9", "Zero Trust")
-                    .replace("MAS FEAT", "NIST AI RMF")
-                    .replace("Singapore MAS", "Enterprise Governance")
-                    .replace("Singapore PDPC", "Data Privacy Standards")
-                    .replace("in Banking", "in Microservices")
-                    .replace("in banking perimeters", "in zero-trust perimeters")
-                )
-                with open(fp, "w") as f:
-                    f.write(updated)
-                logger.info(f"Sanitized historical episode {fn} of stale regional references.")
-        except Exception as e:
-            logger.error(f"Error sanitizing episode {fn}: {e}")
-
-    try:
-        with open(marker_file, "w") as mf:
-            mf.write(datetime.now(timezone.utc).isoformat())
-    except Exception as e:
-        logger.warning(f"Could not write migration marker: {e}")
 
 def enforce_retention_policy(custom_limit: Optional[int] = None) -> Dict[str, Any]:
     """Retire only committed managed media; leave unknown legacy files intact."""
@@ -473,28 +473,6 @@ def _safe_url(value: Any) -> str:
         return ''
     return ""
 
-_HTML_TAG_RE = re.compile(r"<[^>]*>")
-
-def _plain_text(value: Any) -> str:
-    """Reduce possibly-HTML text to inert plain text for RSS <description>.
-
-    Podcast clients commonly render <description> as HTML, so escaping is not
-    enough (they decode entities back into live markup). Instead: unescape
-    entities, then strip tags, repeating until stable so entity-encoded or
-    nested markup (e.g. &lt;script&gt;, <scr<b>ipt>) cannot survive; finally drop any
-    stray angle brackets and collapse whitespace. Stdlib only.
-    """
-    if not isinstance(value, str):
-        return ""
-    text = value
-    for _ in range(10):
-        previous = text
-        text = _HTML_TAG_RE.sub("", html.unescape(text))
-        if text == previous:
-            break
-    text = text.replace("<", "").replace(">", "")
-    return " ".join(text.split())
-
 def get_sorted_episode_files() -> List[str]:
     def sort_key(filename: str) -> int:
         try:
@@ -531,13 +509,33 @@ def _cache_source_health(snapshot):
 
 
 def _publish_source_check(run):
-    snapshot = build_source_health(run.data["ingestion"], run.data["run_id"], datetime.now(timezone.utc).isoformat())
+    snapshot = build_source_health(run.data["ingestion"], run.data["run_id"], datetime.now(timezone.utc).isoformat(),
+                                   previous=source_health)
     snapshot["latest_run"] = source_health.get("latest_run")
     _cache_source_health(snapshot)
 
 
+def _stage_health_updates(states):
+    """Map join outcomes onto the closed health vocabulary; ownership never crosses stages."""
+    updates = []
+    for stage, (state, reason) in states.items():
+        if stage == "publication":
+            stage, state, reason = "generation", "unavailable", "publication_failed"
+        elif reason == "source_not_admitted":
+            stage, state, reason = "admission", "unready", "unready_profile"
+        if reason not in STAGE_REASONS:
+            reason = None
+        updates.append((stage, state, reason))
+    return updates
+
+
 def _finish_source_run(run):
     snapshot = dict(source_health)
+    at, rid = run.data["finished_at"], run.data["run_id"]
+    for stage, state, reason in getattr(run, "stage_updates", ()):
+        snapshot = record_stage_outcome(snapshot, rid, at, stage, state, reason,
+                                        completed=state not in ("unknown", "unfinished", "cancelled"))
+    snapshot = finish_stage_attempt(snapshot, rid, at, run.data["status"])
     if run.data["stages"]["ingestion"]["status"] != "completed":
         discovery = run.data["ingestion"].get("discovery")
         if isinstance(discovery, dict) and isinstance(discovery.get("editions"), list):
@@ -562,7 +560,8 @@ def _usable_audio(path):
 def _retained_audio_path(episode: dict, filename: str) -> str | None:
     """Resolve only an explicitly bound, decodable saved audio file.
 
-    TP22 adds the committed artifact lease and complete version binding.
+    Retained pre-TP22 files only: managed episodes resolve through the committed
+    StateStore artifact lease in _read_managed_main_audio and never reach here.
     No seed path, cache promotion, or synthesis is permitted on this read.
     """
     match = re.fullmatch(r"(ep-[0-9]+)(?:-([a-z]+))?\.mp3", filename)
@@ -582,6 +581,8 @@ def _retained_audio_path(episode: dict, filename: str) -> str | None:
             if not domain and episode.get("audio_recipe_fingerprint") != audio_recipe_fingerprint(manifest, VOICE_MAP):
                 return None
         if domain:
+            if "story_manifest" in episode:
+                return None  # domain_audio is retired for manifested episodes
             declared = episode.get("domain_audio", {}).get(domain)
             state = episode.get("audio_availability", {}).get("domains", {}).get(domain, {})
             coverage = episode.get("content_availability", {}).get("domains", {}).get(domain, {})
@@ -691,6 +692,7 @@ async def run_daily_pipeline(*, run_record=None):
     run = run_record if run_record is not None else RunRecord()
     terminal_status, terminal_error = "failed", None
     episode_path, saved_episode = None, None
+    run.stage_updates = [("discovery", "unfinished", None)]
     pipeline_state["run_id"] = run.data["run_id"]
     pipeline_state["provenance_status"] = "pending"
     pipeline_state["provenance_error"] = None
@@ -710,215 +712,66 @@ async def run_daily_pipeline(*, run_record=None):
         run.data["ingestion"]["per_domain"] = {d: len(items) for d, items in corpus.items()}
         discovery = run.data["ingestion"].get("discovery")
         discovery_status = discovery.get("status") if isinstance(discovery, dict) and isinstance(discovery.get("status"), str) else None
-        # TP07 has discovery candidates only. There is no accepted complete-body
-        # admission path yet, including for callers that omit diagnostics.
+        # Publication needs a durable run claim (frozen context). Disabled or
+        # failed discovery, or a direct call without a claim, admits nothing.
         if discovery_status == "disabled":
             _publish_source_check(run)
-        terminal_status = "failed"
-        terminal_error = ("source_not_ready" if discovery_status == "disabled" else
-                          "source_discovery_failed" if discovery_status == "failed" else
-                          "source_not_admitted")
-        message = ("TLDR discovery is disabled pending interface and use-rights verification." if discovery_status == "disabled" else
-                   "TLDR discovery failed; no publisher articles were admitted." if discovery_status == "failed" else
-                   "Discovery candidates require complete publisher article admission before episode creation.")
-        pipeline_state.update(stage="error", progress=100,
-            message=message + " Previous episodes remain available in history.",
-            error=terminal_error, last_run=datetime.now(timezone.utc).isoformat())
-        return
-        availability = build_content_availability(corpus, run.data["ingestion"])
-        run.data["content_availability"] = availability
-        if not any(state["candidate_count"] for state in availability["domains"].values()):
-            feeds = run.data["ingestion"].get("feeds", [])
-            expected_ids = {f"{domain}:{i}" for domain, values in DOMAIN_FEEDS.items() for i in range(len(values))}
-            checked_ids = {feed.get("feed_id") for feed in feeds if isinstance(feed, dict)}
-            all_failed = bool(expected_ids) and checked_ids == expected_ids and all(feed.get("outcome") in SOURCE_FAILURES for feed in feeds)
-            terminal_status = "failed" if all_failed else "no_content"
-            terminal_error = "sources_unavailable" if all_failed else None
-            pipeline_state.update(stage="error" if all_failed else "no_content", progress=100,
-                message="Checked sources were unavailable. Previous episodes remain available in history." if all_failed else
-                        "No articles available from checked sources. Previous episodes remain available in history.",
+        frozen_context = run.data.get("frozen_run_context")
+        if discovery_status in ("disabled", "failed") or not isinstance(frozen_context, dict):
+            terminal_status = "failed"
+            terminal_error = ("source_not_ready" if discovery_status == "disabled" else
+                              "source_discovery_failed" if discovery_status == "failed" else
+                              "source_not_admitted")
+            run.stage_updates = [("discovery", "unready", "source_not_ready")] if discovery_status == "disabled" else \
+                [("discovery", "unavailable", None)] if discovery_status == "failed" else \
+                [("admission", "unready", "unready_profile")]
+            message = ("TLDR discovery is disabled pending interface and use-rights verification." if discovery_status == "disabled" else
+                       "TLDR discovery failed; no publisher articles were admitted." if discovery_status == "failed" else
+                       "Discovery candidates require complete publisher article admission before episode creation.")
+            pipeline_state.update(stage="error", progress=100,
+                message=message + " Previous episodes remain available in history.",
                 error=terminal_error, last_run=datetime.now(timezone.utc).isoformat())
             return
-        manifest = freeze_story_manifest(corpus, availability)
-        current_fingerprint = episode_fingerprint(manifest)
-        dedup_started = time.monotonic()
-        run.data['stages']['dedup']['status'] = 'running'
-        all_corpus_urls = sorted(item['url'] for items in corpus.values() for item in items if item.get('url'))
-        current_corpus_hash = hashlib.sha256(''.join(all_corpus_urls).encode('utf-8')).hexdigest()
-        previous_titles: Optional[List[str]] = None
-        sorted_files = get_sorted_episode_files()
-        if sorted_files:
-            with open(os.path.join(EPISODES_DIR, sorted_files[0])) as f:
-                latest_ep = json.load(f)
-            prior_chapter_titles = [c.get('title') for c in latest_ep.get('chapters', []) if isinstance(c, dict)]
-            if prior_chapter_titles and all(isinstance(t, str) and t.strip() for t in prior_chapter_titles):
-                previous_titles = prior_chapter_titles
-            is_same_corpus = False
-            if 'story_manifest' in latest_ep:
-                try:
-                    previous_manifest = manifest_from_dict(latest_ep['story_manifest'])
-                    previous_fingerprint = episode_fingerprint(previous_manifest)
-                    is_same_corpus = (latest_ep.get('episode_fingerprint') == previous_fingerprint
-                                      and previous_fingerprint == current_fingerprint)
-                except (ValueError, TypeError, KeyError):
-                    pass
-            if is_same_corpus:
-                latest_num = latest_ep.get("episode_number", latest_ep.get("id", "142").replace("ep-", ""))
-                logger.info(f"Selected evidence fingerprint matches latest Episode #{latest_num}. Skipping duplicate synthesis.")
-                pipeline_state["stage"] = "up_to_date"
-                pipeline_state["progress"] = 100
-                pipeline_state["message"] = "Checked RSS candidates match the previous briefing. History remains available."
-                pipeline_state["last_episode_id"] = latest_ep["id"]
-                pipeline_state["last_run"] = datetime.now(timezone.utc).isoformat()
-                pipeline_state["running"] = False
-                run.data["episode_id"] = latest_ep["id"]
-                run.data["stages"]["dedup"].update(status="completed", duration_ms=round((time.monotonic()-dedup_started)*1000, 3))
-                terminal_status = "skipped"
-                return
 
-        run.data["stages"]["dedup"].update(status="completed", duration_ms=round((time.monotonic()-dedup_started)*1000, 3))
+        pipeline_state.update(stage="synthesizing", progress=50,
+                              message="Joining admitted sources, curation, generation and publication...")
 
-        # Calculate next episode number
-        existing = [f for f in os.listdir(EPISODES_DIR) if f.startswith("ep-") and f.endswith(".json")]
-        next_num = 143 if not existing else max([int(f.split("-")[1].split(".")[0]) for f in existing if f.split("-")[1].split(".")[0].isdigit()] + [142]) + 1
-        
-        pipeline_state["stage"] = "synthesizing"
-        pipeline_state["progress"] = 50
-        pipeline_state["message"] = f"Available articles found. Synthesizing briefing for Episode #{next_num}..."
+        def _post_publication_cleanup():
+            # Cleanup is a separate boundary: it can never undo a committed episode.
+            with run.stage("retention", "call_returned"):
+                cfg = load_config()
+                cleanup = enforce_retention_policy(cfg.get("max_episodes_retained", 14))
+                run.data["stages"]["retention"]["reported_deleted"] = cleanup.get("purged_episodes", 0)
 
-        # One outer synthesis budget includes story selection and provider cleanup.
-        briefing_data = await _observed_stage(run, "synthesis", asyncio.wait_for(
-            synthesize_briefing(corpus, next_num, previous_titles=previous_titles,
-                               diagnostics=run.data["synthesis"], manifest=manifest), timeout=120.0))
-        if briefing_data is None:
+        with run.stage("synthesis"):
+            outcome = await execute_coordinated_run(
+                STORAGE_DIR, run.data["run_id"], stages=publication_stages,
+                diagnostics=run.data["ingestion"], post_publication=_post_publication_cleanup)
+        updates = _stage_health_updates(outcome.stage_states)
+        if any(stage == "admission" and state != "unready" for stage, state, _ in updates) and not any(
+                stage == "discovery" for stage, _, _ in updates):
+            updates.insert(0, ("discovery", "healthy", None))
+        run.stage_updates = updates
+        if outcome.status == "completed":
+            run.data["episode_id"] = outcome.episode_id
+            run.data["stages"]["episode_write"]["status"] = "completed"
+            terminal_status = "completed"
+            pipeline_state.update(stage="complete", progress=100,
+                message=f"New episode {outcome.episode_id} published.",
+                last_episode_id=outcome.episode_id,
+                last_run=datetime.now(timezone.utc).isoformat())
+            logger.info("Published managed episode %s (audio=%s)", outcome.episode_id, outcome.audio_status)
+        elif outcome.status == "no_content":
             terminal_status = "no_content"
             pipeline_state.update(stage="no_content", progress=100,
-                message="No articles available from checked sources. Previous episodes remain available in history.",
+                message="No qualified articles available. Previous episodes remain available in history.",
                 last_run=datetime.now(timezone.utc).isoformat())
-            return
-        valid, reason = validate_story_episode(briefing_data)
-        if not valid:
-            raise ValueError(reason)
-        accepted = copy.deepcopy(briefing_data['story_manifest'])
-        for story in accepted['stories']:
-            story['selected_unit_ids'] = []
-        if (accepted != manifest_to_dict(manifest)
-                or briefing_data.get('episode_fingerprint') != current_fingerprint):
-            raise ValueError('Synthesis changed frozen story identity')
-        # Synthesis timing is not measured media evidence. Only identities enter
-        # the bundle; its validated numeric cues may supply timing afterward.
-        identity_keys = ('story_id', 'domain', 'title', 'source_name', 'source_url')
-        briefing_data['chapters'] = [{key: chapter[key] for key in identity_keys}
-                                    for chapter in briefing_data['chapters']]
-        # Received counts and source-health decisions belong to ingestion.
-        briefing_data['content_availability'] = availability
-        run.data["episode_id"] = briefing_data["id"]
-        run.data["selection"] = selection_record(corpus, briefing_data, run.data["synthesis"]["path"],
-                                                provider_attempted=bool(run.data["synthesis"]["attempts"]))
-        briefing_data["corpus_hash"] = current_corpus_hash
-        briefing_data["ingested_urls"] = all_corpus_urls
-        
-        pipeline_state["stage"] = "audio_tts"
-        pipeline_state["progress"] = 75
-        pipeline_state["message"] = "Synthesizing Neural Edge-TTS podcast dialogue (GuyNeural & AriaNeural)..."
-
-        # Both provenance stages describe one bounded bundle; its internal
-        # 60-second deadline includes cleanup and every domain output.
-        bundle = None
-        try:
-            with run.stage('podcast_audio', 'call_returned'), run.stage('domain_audio', 'call_returned'):
-                bundle = await generate_story_audio_bundle(briefing_data, AUDIO_DIR)
-        except Exception as exc:
-            logger.warning('Story audio unavailable (category=%s)', error_category(exc))
-        for name in ('podcast_audio', 'domain_audio'):
-            run.data['stages'][name]['operation'] = 'story_audio_bundle'
-        recipe = audio_recipe_fingerprint(manifest_from_dict(briefing_data['story_manifest']), VOICE_MAP)
-        briefing_data['audio_recipe_fingerprint'] = recipe
-        expected_podcast = os.path.abspath(os.path.join(AUDIO_DIR, briefing_data['id'] + '.mp3'))
-        podcast_present = False
-        measured_chapters = []
-        domain_outputs = {}
-        audio_availability = {'podcast': {'status': 'unavailable', 'reason': 'Audio generation failed.'},
-            'domains': {d: {'status': 'unavailable', 'reason': availability['domains'][d]['reason']
-                if availability['domains'][d]['status'] != 'available' else 'Audio generation failed.'}
-                for d in DOMAIN_ORDER}}
-        if bundle is not None and bundle.recipe_fingerprint == recipe:
-            audio_availability = copy.deepcopy(bundle.availability)
-            domain_outputs = bundle.domain_paths if isinstance(bundle.domain_paths, dict) else {}
-            total = bundle.total_seconds
-            cues = bundle.chapters
-            ids = [c['story_id'] for c in briefing_data['chapters']]
-            usable_cues = (isinstance(cues, list) and len(cues) == len(ids)
-                and all(isinstance(c, dict) for c in cues)
-                and [c.get('story_id') for c in cues] == ids
-                and all(type(c.get('seconds')) in (int, float) and math.isfinite(c['seconds'])
-                        and 0 <= c['seconds'] < total and isinstance(c.get('time'), str)
-                        # Canonical minutes/seconds must agree with the measured
-                        # numeric cue, including fractional-second truncation.
-                        and c['time'] == format_seconds_to_time(int(c['seconds'])) for c in cues)
-                and cues[0]['seconds'] == 0
-                and all(a['seconds'] < b['seconds'] for a, b in zip(cues, cues[1:]))) if type(total) in (int, float) and math.isfinite(total) and total > 0 else False
-            podcast_present = (audio_availability.get('podcast', {}).get('status') == 'available'
-                and _usable_audio(bundle.podcast_path)
-                and os.path.abspath(bundle.podcast_path) == expected_podcast and usable_cues)
-            if podcast_present:
-                # Keep source identity from the validated text, joining only measured timing.
-                measured_chapters = [{**chapter, 'seconds': cue['seconds'], 'time': cue['time']}
-                                     for chapter, cue in zip(briefing_data['chapters'], cues)]
-        briefing_data['audio_url'] = '/audio/' + briefing_data['id'] + '.mp3' if podcast_present else ''
-        briefing_data['duration'] = bundle.duration if podcast_present else '00:00'
-        briefing_data['total_seconds'] = bundle.total_seconds if podcast_present else 0
-        if measured_chapters:
-            briefing_data['chapters'] = measured_chapters
-        # Text-only chapters retain their identity without fabricated timing.
-        briefing_data['domain_audio'] = {domain: '/audio/' + briefing_data['id'] + '-' + domain + '.mp3'
-            for domain, path in domain_outputs.items() if domain in DOMAIN_ORDER
-            and availability['domains'][domain]['status'] == 'available'
-            and audio_availability.get('domains', {}).get(domain, {}).get('status') == 'available'
-            and _usable_audio(path) and os.path.abspath(path) == os.path.abspath(
-                os.path.join(AUDIO_DIR, briefing_data['id'] + '-' + domain + '.mp3'))}
-        audio_availability.setdefault('podcast', {})['status'] = 'available' if podcast_present else 'unavailable'
-        if not podcast_present:
-            audio_availability['podcast']['reason'] = 'Audio generation failed or returned no playable track.'
-        audio_availability.setdefault('domains', {})
-        for domain in DOMAIN_ORDER:
-            state = audio_availability['domains'].setdefault(domain, {'reason': 'Audio generation failed.'})
-            present = domain in briefing_data['domain_audio']
-            state['status'] = 'available' if present else 'unavailable'
-            if not present:
-                state['reason'] = availability['domains'][domain]['reason'] if availability['domains'][domain]['status'] != 'available' else 'Audio generation failed or returned no playable track.'
-        briefing_data['audio_availability'] = audio_availability
-        duration_str = briefing_data['duration']
-        run.data['stages']['podcast_audio'].update(output_file_present=bool(bundle and _usable_audio(bundle.podcast_path)),
-            returned_chapters=len(bundle.chapters) if bundle and isinstance(bundle.chapters, list) else 0,
-            published_chapters=len(measured_chapters), audio_validated=podcast_present)
-        run.data['stages']['domain_audio'].update(
-            returned_outputs=len(bundle.domain_paths) if bundle and isinstance(bundle.domain_paths, dict) else 0,
-            published_outputs=len(briefing_data['domain_audio']),
-            expected_domains=len({s.domain for s in manifest.stories}), audio_validated=bool(briefing_data['domain_audio']))
-
-        # Save episode JSON
-        ep_path = os.path.join(EPISODES_DIR, f"{briefing_data['id']}.json")
-        with run.stage("episode_write"):
-            with open(ep_path, "w") as f:
-                json.dump(briefing_data, f, indent=2)
-        episode_path, saved_episode = ep_path, briefing_data
-            
-        pipeline_state["stage"] = "complete"
-        pipeline_state["progress"] = 100
-        pipeline_state["message"] = f"New Episode #{next_num} generated successfully!"
-        pipeline_state["last_episode_id"] = briefing_data["id"]
-        pipeline_state["last_run"] = datetime.now(timezone.utc).isoformat()
-        pipeline_state["running"] = False
-
-        # Enforce retention policy automatically
-        with run.stage("retention", "call_returned"):
-            cfg = load_config()
-            cleanup = enforce_retention_policy(cfg.get("max_episodes_retained", 14))
-            run.data["stages"]["retention"]["reported_deleted"] = cleanup.get("purged_episodes", 0)
-        terminal_status = "completed"
-
-        logger.info(f"Successfully generated Episode #{next_num}: {briefing_data['title']} ({duration_str})")
+        else:
+            terminal_status = "failed"
+            terminal_error = outcome.reason or "publication_failed"
+            pipeline_state.update(stage="error", progress=100,
+                message="Publication did not complete; nothing was published and previous episodes remain available.",
+                error=terminal_error, last_run=datetime.now(timezone.utc).isoformat())
     except asyncio.CancelledError:
         terminal_status, terminal_error = "cancelled", "cancelled"
         logger.info("Pipeline task cancelled by user.")
@@ -1053,6 +906,15 @@ async def cancel_refresh(auth: bool = Depends(require_auth)):
     _audit_action("refresh_cancel", "request_accepted", run_id=result.get("run_id"))
     if result["status"] != "stopped_pending_reconciliation":
         raise HTTPException(status_code=409, detail=result)
+    # The owned worker group is confirmed stopped and the run lock is free, so
+    # recovery may now close the claim from retained evidence (never a retry).
+    reconciled = run_coordinator.reconcile_unfinished_runs()
+    if reconciled.get("status") == "reconciled":
+        pipeline_state.update(running=False, stage="idle", progress=0,
+                              message=f"Worker stopped; run recorded as {reconciled['outcome']}.",
+                              error=None)
+        return {"status": "stopped_reconciled", "outcome": reconciled["outcome"],
+                "episode_id": reconciled.get("episode_id"), "state": pipeline_state}
     pipeline_state.update(running=False, stage="blocked", progress=0,
                           message="Worker stopped; retained publication requires reconciliation.",
                           error="pending_reconciliation")
@@ -1165,227 +1027,241 @@ async def trigger_storage_cleanup(auth: bool = Depends(require_auth)):
         "storage_status": storage_status,
     }
 
-def _export_url(value):
-    return quote(_safe_url(value), safe=':/?&=;%+@!$,*~-.#')
+# --- TP27: prevalidated saved full-article Markdown ZIP export ---------------
+
+class _ClosingStreamingResponse(StreamingResponse):
+    """Release export leases and staging on every outcome of the ASGI call.
+
+    A client that disconnects before the first body chunk never starts the body
+    generator and Starlette then skips background tasks, so cleanup cannot rely
+    on either; ``cleanup`` is idempotent.
+    """
+
+    def __init__(self, *args, cleanup, **kwargs):
+        super().__init__(*args, **kwargs)
+        self._cleanup = cleanup
+
+    async def __call__(self, scope, receive, send):
+        try:
+            await super().__call__(scope, receive, send)
+        finally:
+            self._cleanup()
 
 
-def _markdown_text(value):
-    literal = html.escape(str(value if value is not None else ''), quote=True)
-    literal = ' '.join(literal.splitlines())
-    return re.sub(r'([\\`*_{}\[\]()#+|>~$])', r'\\\1', literal)
+@app.get("/api/episodes/{episode_id}/export-zip")
+async def export_episode_zip(episode_id: str, auth: bool = Depends(require_auth)):
+    """Whole-archive export of saved full articles; never summaries or partial output."""
+    state_root = os.path.join(STORAGE_DIR, "state")
+    try:
+        prepared = await run_in_threadpool(
+            prepare_episode_export, state_root, episode_id, os.path.join(state_root, "staging"))
+    except ArticleExportError as exc:
+        raise HTTPException(status_code=exc.status_code,
+                            detail={"code": exc.code, "detail": exc.detail}) from exc
+    try:
+        return _ClosingStreamingResponse(
+            prepared.iter_chunks(), media_type="application/zip",
+            headers={"Content-Disposition": f'attachment; filename="{prepared.filename}"',
+                     "Content-Length": str(prepared.size), "X-Content-Type-Options": "nosniff",
+                     "Cache-Control": "no-store"},
+            cleanup=prepared.close)
+    except BaseException:
+        prepared.close()
+        raise
 
 
-def _podcast_is_available(ep):
-    coverage = ep.get('content_availability')
-    has_coverage = isinstance(coverage, dict) and type(coverage.get('schema_version')) is int and coverage['schema_version'] == 1
-    if 'story_manifest' not in ep and not has_coverage:
-        return True  # Preserve the historical reader.
-    episode_id = ep.get('id')
-    if not isinstance(episode_id, str) or not re.fullmatch(r'ep-[0-9]+', episode_id):
-        return False
-    return (ep.get('audio_availability', {}).get('podcast', {}).get('status') == 'available'
-            and ep.get('audio_url') == f'/audio/{episode_id}.mp3'
-            and _usable_audio(os.path.join(AUDIO_DIR, f'{episode_id}.mp3')))
+def _retired_export_detail():
+    return {"code": "summary_export_retired",
+            "detail": "Summary Markdown export is retired; use /api/episodes/{episode_id}/export-zip."}
 
-
-def generate_markdown_content(ep: Dict[str, Any], ep_id: str) -> str:
-    text = _markdown_text
-    scalar = lambda value: json.dumps(str(value if value is not None else ''), ensure_ascii=False)
-    md_content = '\n'.join(['---',
-        'title: ' + scalar(ep.get('title')), 'date: ' + scalar(ep.get('date')),
-        'duration: ' + scalar(ep.get('duration')), 'hosts: ' + scalar(ep.get('hosts')),
-        'tags:', '  - techpulse/daily-briefing', '  - ' + scalar('episode/' + str(ep_id)),
-        '  - architecture/enterprise', '  - cloud/resiliency', '  - ai/agent-governance',
-        'status: permanent', 'type: literature-note', '---', '', '# ' + text(ep.get('title')), '',
-        f"**Date**: {text(ep.get('date'))} | **Duration**: {text(ep.get('duration'))} | **Hosts**: {text(ep.get('hosts'))} | **Series**: [[TechPulse Daily Briefings MOC]]",
-        '', '---', '', '## Executive Summary', text(ep.get('summary')), '', '---', '',
-        '## Timecoded Chapters & Primary Whitepapers', ''])
-    if ep.get('content_basis') == 'rss_summaries':
-        md_content += '\nContent basis: received RSS summaries; full article bodies were not checked.\n\n'
-    timed = _podcast_is_available(ep)
-    for chapter in ep.get('chapters', []):
-        cue = f"**[{text(chapter['time'])}]** " if timed and chapter.get('time') is not None else ''
-        md_content += f"- {cue}{text(chapter.get('title'))} — [{text(chapter.get('source_name'))}]({_export_url(chapter.get('source_url'))})\n"
-    md_content += '\n---\n\n## Domain Takeaways\n'
-    for domain, data in ep.get('takeaways', {}).items():
-        md_content += f"\n### {text(data.get('badge', domain.upper()))}: {text(data.get('title'))}\n"
-        availability = ep.get('content_availability', {}).get('domains', {}).get(domain, {})
-        if availability.get('status') in ('no_received_candidates', 'source_unavailable'):
-            md_content += '\n' + text(availability.get('reason', 'No articles available from checked sources.')) + '\n'
-            continue
-        for bullet in data.get('bullets', []):
-            md_content += '- ' + text(bullet) + '\n'
-        if data.get('interview_framing'):
-            md_content += '\n> [!TIP]\n> **Staff Architect Interview & Regulatory Framing:**\n> ' + text(data['interview_framing']) + '\n'
-    md_content += """
----
-
-## Related Notes & Vault Navigation
-- **Series Index**: [[TechPulse Daily Briefings MOC]]
-- **Study Notes Index**: [[Research Notes MOC]]
-- **Tags**: #techpulse/daily-briefing #architecture/enterprise #ai/agent-governance
-"""
-    return md_content
 
 @app.get("/api/export-markdown/{episode_id}")
 async def export_markdown_file(episode_id: str, auth: bool = Depends(require_auth)):
-    ep_file = os.path.join(EPISODES_DIR, f"{episode_id}.json")
-    if not os.path.exists(ep_file):
-        seed_f = os.path.join(os.path.dirname(__file__), "..", "seed_data", "episodes", f"{episode_id}.json")
-        if os.path.exists(seed_f):
-            ep_file = seed_f
-        else:
-            ep_file = os.path.join(EPISODES_DIR, "ep-142.json")
-    
-    if not os.path.exists(ep_file):
-        raise HTTPException(status_code=404, detail="Episode not found")
+    raise HTTPException(status_code=410, detail=_retired_export_detail())
 
-    with open(ep_file, "r") as fp:
-        ep = json.load(fp)
-
-    md_content = generate_markdown_content(ep, episode_id)
-    return Response(
-        content=md_content,
-        media_type="text/markdown",
-        headers={
-            "Content-Disposition": f'attachment; filename="techpulse-{episode_id}.md"',
-            "Access-Control-Allow-Origin": "*"
-        }
-    )
 
 @app.post("/api/export-vault")
-async def export_vault(req: Dict[str, Any], auth: bool = Depends(require_auth)):
-    ep_id = req.get("episode_id", "ep-142")
-    ep_file = os.path.join(EPISODES_DIR, f"{ep_id}.json")
-    if not os.path.exists(ep_file):
-        seed_f = os.path.join(os.path.dirname(__file__), "..", "seed_data", "episodes", f"{ep_id}.json")
-        if os.path.exists(seed_f):
-            ep_file = seed_f
+async def export_vault(req: Optional[Dict[str, Any]] = None, auth: bool = Depends(require_auth)):
+    raise HTTPException(status_code=410, detail=_retired_export_detail())
+
+
+# --- TP29: recorded source health (no acquisition, model call or repair) -----
+
+@app.get("/api/source-health")
+async def get_source_health(auth: bool = Depends(require_auth)):
+    return {"source_health": load_source_health(STORAGE_DIR)}
+
+
+# --- TP22: in-app audio -------------------------------------------------------
+
+MAX_AUDIO_RANGE_BYTES = 8 * 1024 * 1024
+_RANGE_RE = re.compile(r"bytes=([0-9]{0,19})-([0-9]{0,19})\Z")
+
+
+class _RangeNotSatisfiable(Exception):
+    pass
+
+
+class _AudioStoreBusy(Exception):
+    """The retained store is locked or failing; the read is temporarily unavailable."""
+
+
+def _parse_audio_range(header: Optional[str], size: int):
+    """Return None (no Range) or one bounded inclusive (start, end) byte span."""
+    if header is None:
+        return None
+    match = _RANGE_RE.fullmatch(header.strip())
+    if match is None or size <= 0:
+        raise _RangeNotSatisfiable()  # malformed, non-byte or multi-range
+    first, last = match.groups()
+    if first == "" and last == "":
+        raise _RangeNotSatisfiable()
+    try:
+        if first == "":
+            suffix = int(last)
+            if suffix <= 0:
+                raise _RangeNotSatisfiable()
+            start, end = max(0, size - suffix), size - 1
         else:
-            ep_file = os.path.join(EPISODES_DIR, "ep-142.json")
-    
-    if not os.path.exists(ep_file):
-        raise HTTPException(status_code=404, detail="Episode not found")
+            start = int(first)
+            end = size - 1 if last == "" else min(int(last), size - 1)
+            if start >= size or end < start:
+                raise _RangeNotSatisfiable()
+    except ValueError as exc:  # defensive: never let a hostile header become a 500
+        raise _RangeNotSatisfiable() from exc
+    return start, min(end, start + MAX_AUDIO_RANGE_BYTES - 1)
 
-    with open(ep_file, "r") as fp:
-        ep = json.load(fp)
 
-    md_content = generate_markdown_content(ep, ep_id)
-    filename = f"techpulse-{ep_id}.md"
+def _read_managed_main_audio(episode_id: str):
+    """Read committed main_audio under a lifecycle lease; zero synthesis or repair.
 
-    return {
-        "status": "success",
-        "episode_id": ep_id,
-        "filename": filename,
-        "markdown": md_content,
-        "message": f"Successfully exported Episode #{ep.get('episode_number', ep_id)} as Markdown note ({filename})."
-    }
+    Returns (is_managed, bytes_or_None). A managed episode without a verified,
+    decodable committed artifact is unavailable; it never falls back to a file.
+    """
+    state_root = os.path.join(STORAGE_DIR, "state")
+    if not os.path.isdir(state_root):
+        return False, None
+    try:
+        store = StateStore.open(state_root)
+    except sqlite3.Error as exc:
+        raise _AudioStoreBusy() from exc
+    except (StoreIntegrityError, OSError):
+        return False, None
+    lease_id = "audio-" + uuid.uuid4().hex
+    leased = False
+    try:
+        try:
+            record = store.episode(episode_id)
+        except sqlite3.Error as exc:
+            raise _AudioStoreBusy() from exc
+        except (StoreIntegrityError, ValueError):
+            return True, None
+        if record is None:
+            return False, None
+        audio = record["metadata"].get("audio")
+        artifact_id = audio.get("artifact_id") if isinstance(audio, dict) else None
+        if (not isinstance(audio, dict) or audio.get("status") != "available"
+                or not isinstance(artifact_id, str)
+                or not artifact_id.startswith(f"main-audio:{episode_id}:")
+                or artifact_id not in record["artifacts"]):
+            return True, None
+        try:
+            store.acquire_lifecycle_lease(lease_id, artifact_id)
+            leased = True
+            stored = store.read_artifact(artifact_id)
+            if stored is None:
+                return True, None
+            body, metadata = stored
+            valid, _reason, artifact = validate_main_audio_store_metadata(
+                metadata, expected_episode_id=episode_id, expected_artifact_id=artifact_id,
+                audio_bytes=body)
+            if not valid or artifact is None:
+                return True, None
+            if not verify_decoded_audio_bytes(
+                    body, expected_sha256=artifact.content_sha256,
+                    expected_byte_length=artifact.byte_length).valid:
+                return True, None
+            row = store._db.execute("SELECT kind FROM artifacts WHERE artifact_id = ?",
+                                    (artifact_id,)).fetchone()
+            if row is None or row[0] != "main_audio":
+                return True, None
+            return True, body
+        except sqlite3.Error as exc:
+            raise _AudioStoreBusy() from exc
+        except (StoreIntegrityError, ValueError, OSError):
+            return True, None
+    finally:
+        try:
+            if leased:
+                store.release_lifecycle_lease(lease_id)
+        except sqlite3.Error:
+            logger.error("Audio read lease release failed")
+        finally:
+            store.close()
+
+
+def _read_legacy_audio(filename: str) -> Optional[bytes]:
+    episode_id = re.fullmatch(r"(ep-[0-9]+)(?:-([a-z]+))?\.mp3", filename).group(1)
+    try:
+        with open(os.path.join(EPISODES_DIR, f"{episode_id}.json"), "r") as fp:
+            episode = json.load(fp)
+        path = _retained_audio_path(episode, filename)
+        if path is None:
+            return None
+        with open(path, "rb") as audio:
+            return audio.read()
+    except (OSError, ValueError):
+        return None
+
+
+def _load_audio_for_serving(filename: str) -> Optional[bytes]:
+    match = re.fullmatch(r"(ep-[0-9]+)(?:-([a-z]+))?\.mp3", filename)
+    if not match:
+        return None
+    episode_id, domain = match.groups()
+    managed, body = _read_managed_main_audio(episode_id)
+    if managed:
+        # domain_audio is retired for managed episodes; only the one main file exists.
+        return body if domain is None else None
+    return _read_legacy_audio(filename)
+
 
 @app.get("/audio/{filename}")
-async def serve_audio(filename: str):
-    audio_match = re.fullmatch(r"(ep-[0-9]+)(?:-([a-z]+))?\.mp3", filename)
-    if not audio_match:
-        raise HTTPException(status_code=404, detail="Audio unavailable")
-    episode_id = audio_match.group(1)
-    episode_file = os.path.join(EPISODES_DIR, f"{episode_id}.json")
+async def serve_audio(filename: str, request: Request, auth: bool = Depends(require_media_auth)):
     try:
-        with open(episode_file, "r") as fp:
-            episode = json.load(fp)
-    except (OSError, ValueError):
+        body = await run_in_threadpool(_load_audio_for_serving, filename)
+    except _AudioStoreBusy:
+        raise HTTPException(status_code=503, detail="Audio temporarily unavailable",
+                            headers={"Retry-After": "5"})
+    if body is None:
         raise HTTPException(status_code=404, detail="Audio unavailable")
-    file_path = _retained_audio_path(episode, filename)
-    if file_path is None:
-        raise HTTPException(status_code=404, detail="Audio unavailable")
-    return FileResponse(file_path, media_type="audio/mpeg",
-                        headers={"Accept-Ranges": "bytes", "Cache-Control": "no-cache",
-                                 "Access-Control-Allow-Origin": "*"})
+    size = len(body)
+    headers = {"Accept-Ranges": "bytes", "Cache-Control": "private, no-cache",
+               "X-Content-Type-Options": "nosniff"}
+    try:
+        span = _parse_audio_range(request.headers.get("range"), size)
+    except _RangeNotSatisfiable:
+        return Response(status_code=416, headers={**headers, "Content-Range": f"bytes */{size}"})
+    if span is None:
+        return Response(content=body, media_type="audio/mpeg",
+                        headers={**headers, "Content-Length": str(size)})
+    start, end = span
+    return Response(content=body[start:end + 1], status_code=206, media_type="audio/mpeg",
+                    headers={**headers, "Content-Range": f"bytes {start}-{end}/{size}"})
+
+
+# --- TP22: Podcast RSS retired ----------------------------------------------
 
 @app.get("/feed.xml")
 async def podcast_rss(request: Request):
-    try:
-        host_url = resolve_configured_app_base(os.environ)
-    except DeploymentConfigError as exc:
-        raise HTTPException(status_code=503, detail=exc.reason) from exc
-    
-    rss = ET.Element("rss", {
-        "version": "2.0",
-        "xmlns:itunes": "http://www.itunes.com/dtds/podcast-1.0.dtd",
-        "xmlns:content": "http://purl.org/rss/1.0/modules/content/",
-        "xmlns:psc": "http://podlove.org/simple-chapters"
-    })
-    
-    channel = ET.SubElement(rss, "channel")
-    ET.SubElement(channel, "title").text = "TechPulse OS — Daily Engineering & Architecture Briefings"
-    ET.SubElement(channel, "link").text = host_url
-    ET.SubElement(channel, "description").text = "Synthesized multi-domain technical briefings across AI agents, cloud platforms, modern lakehouses, zero trust, and enterprise AI risk governance."
-    ET.SubElement(channel, "language").text = "en-us"
-    ET.SubElement(channel, "itunes:author").text = "TechPulse Intelligence Engine"
-    ET.SubElement(channel, "itunes:category", {"text": "Technology"})
-    ET.SubElement(channel, "itunes:explicit").text = "false"
-
-    for f in get_sorted_episode_files():
-        with open(os.path.join(EPISODES_DIR, f), "r") as fp:
-            ep = json.load(fp)
-
-        item = ET.SubElement(channel, "item")
-        ET.SubElement(item, "title").text = f"Episode #{ep.get('episode_number', 142)}: {ep.get('title')}"
-        ET.SubElement(item, "link").text = f"{host_url}/#/{ep.get('id')}"
-        ET.SubElement(item, "guid").text = ep.get("id")
-        
-        # Format RFC 822 pubDate
-        date_str = ep.get("date", "")
+    """Retired route: no RSS, enclosure or chapter output remains."""
+    if "HOST_URL" in os.environ:
         try:
-            dt = datetime.strptime(date_str, "%b %d, %Y").replace(tzinfo=timezone.utc)
-            pub_date_rfc = email.utils.format_datetime(dt)
-        except Exception:
-            pub_date_rfc = email.utils.formatdate(usegmt=True)
+            resolve_configured_app_base(os.environ)
+        except DeploymentConfigError as exc:
+            raise HTTPException(status_code=503, detail=exc.reason) from exc
+    raise HTTPException(status_code=410, detail="Podcast RSS retired; use in-app playback")
 
-        ET.SubElement(item, "pubDate").text = pub_date_rfc
-        ET.SubElement(item, "description").text = _plain_text(ep.get("summary"))
-        
-        publish_podcast = _podcast_is_available(ep)
-        # HTML Show notes with direct article links
-        show_notes_html = f"<p>{html.escape(str(ep.get('summary', '')), quote=True)}</p><h3>Podcast Chapters & Source Links:</h3><ul>"
-        for c in ep.get("chapters", []):
-            c_time = html.escape(str(c.get("time", "")), quote=True) if publish_podcast else ""
-            c_title = html.escape(str(c.get("title", "")), quote=True)
-            c_source = html.escape(str(c.get("source_name", "")), quote=True)
-            c_href = html.escape(_export_url(c.get("source_url")), quote=True)
-            cue = f"<strong>{c_time}</strong>: " if c_time else ""
-            show_notes_html += f"<li>{cue}<a href=\"{c_href}\">{c_title} ({c_source})</a></li>"
-        show_notes_html += "</ul>"
-        if ep.get("content_basis") == "rss_summaries":
-            show_notes_html += "<p>Content basis: received RSS summaries; full article bodies were not checked.</p>"
-        for domain, state in ep.get("content_availability", {}).get("domains", {}).items():
-            if state.get("status") in ("no_received_candidates", "source_unavailable"):
-                show_notes_html += f"<p>{html.escape(domain.upper())}: {html.escape(str(state.get('reason', 'No articles available from checked sources.')))}</p>"
-        
-        content_encoded = ET.SubElement(item, "content:encoded")
-        content_encoded.text = show_notes_html
-        
-        ET.SubElement(item, "itunes:duration").text = ep.get("duration", "05:20")
-        
-        audio_url = f"{host_url}/audio/{ep.get('id')}.mp3"
-        audio_length = "5242880"
-        audio_file_path = os.path.join(AUDIO_DIR, f"{ep.get('id')}.mp3")
-        if os.path.exists(audio_file_path):
-            audio_length = str(os.path.getsize(audio_file_path))
-        else:
-            seed_audio_path = os.path.join(os.path.dirname(__file__), "..", "seed_data", "audio", f"{ep.get('id')}.mp3")
-            if os.path.exists(seed_audio_path):
-                audio_length = str(os.path.getsize(seed_audio_path))
-
-        if publish_podcast:
-            ET.SubElement(item, 'enclosure', {'url': _export_url(audio_url),
-                'length': audio_length, 'type': 'audio/mpeg'})
-            psc = ET.SubElement(item, 'psc:chapters', {'version': '1.2'})
-            for c in ep.get('chapters', []):
-                if c.get('time') is not None:
-                    ET.SubElement(psc, 'psc:chapter', {'start': str(c['time']),
-                        'title': str(c.get('title', '')), 'href': _export_url(c.get('source_url'))})
-
-    xml_str = ET.tostring(rss, encoding="utf-8", method="xml")
-    return Response(content=xml_str, media_type="application/rss+xml")
 
 class AuthSetupRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")

@@ -32,7 +32,7 @@ nano .env
 
 Set the following variables:
 ```env
-# Required for links, /feed.xml, and auth origin checks (root URL only, no subpath):
+# Required for links and auth origin checks (root URL only, no subpath):
 # Public deployments must use HTTPS; private/loopback HTTP requires explicit opt-in below.
 HOST_URL=https://techpulse.example.com
 # Example opt-in private/loopback HTTP mode:
@@ -67,7 +67,7 @@ TECHPULSE_PROVIDER_KEY_ENCRYPTION_KEY=
 - **`PORT` vs `TECHPULSE_LISTEN_PORT`:** `PORT` controls only the host-published port (`"${PORT:-8000}:${TECHPULSE_LISTEN_PORT:-8000}"`). `TECHPULSE_LISTEN_PORT` (default `8000`) controls the in-container `uvicorn` listener and loopback healthcheck (`python -m src.settings serve` and `python -m src.settings healthcheck`). Invalid, non-integer, out-of-range, or injection-shaped port values fail closed without falling back to `8000`.
 - **Public HTTPS vs Private HTTP Opt-In:** Public `HOST_URL` deployments require `https://` and issue `Secure` session cookies. Private or loopback `http://` deployments (`localhost`, `.localhost`, or RFC 1918/loopback IPs) are blocked unless `TECHPULSE_PRIVATE_HTTP_OPT_IN=1` is explicitly set; this limited-trust mode cannot set the `Secure` cookie flag and displays a mandatory transport exposure warning before credential, MFA, or provider-key entry.
 - **`TRUSTED_PROXIES`:** Forwarded headers (`Forwarded`, `X-Forwarded-Proto`, `X-Forwarded-Host`, `X-Forwarded-For`) are accepted only from allowlisted `TRUSTED_PROXIES` CIDRs and must match the configured `HOST_URL` scheme and host.
-- **Storage & Secret Separation:** `STORAGE_DIR` (container default `/app/data`) persists episodes, audio, settings, and state under `TECHPULSE_DATA_DIR` (a named Docker volume or an absolute host directory path). Keep `API_SECRET_KEY`, `TECHPULSE_BOOTSTRAP_TOKEN`, `TECHPULSE_MFA_ENCRYPTION_KEY`, `TECHPULSE_PROVIDER_KEY_ENCRYPTION_KEY`, and legacy environment provider keys in the host/container OS environment, separate from the retained volume and distinct from one another. `/feed.xml` requires a valid configured `HOST_URL` and returns `503` without falling back to request headers.
+- **Storage & Secret Separation:** `STORAGE_DIR` (container default `/app/data`) persists episodes, audio, settings, and state under `TECHPULSE_DATA_DIR` (a named Docker volume or an absolute host directory path). Keep `API_SECRET_KEY`, `TECHPULSE_BOOTSTRAP_TOKEN`, `TECHPULSE_MFA_ENCRYPTION_KEY`, `TECHPULSE_PROVIDER_KEY_ENCRYPTION_KEY`, and legacy environment provider keys in the host/container OS environment, separate from the retained volume and distinct from one another. `/feed.xml` is retired: it returns `410 Gone` (or `503` when `HOST_URL` is explicitly set to an invalid value) and never falls back to request headers.
 
 ### API Authentication
 `API_SECRET_KEY` is a shared secret that protects every `/api/*` route. Without it, anyone who can reach the server could change settings, delete episodes, or trigger the pipeline.
@@ -75,7 +75,7 @@ TECHPULSE_PROVIDER_KEY_ENCRYPTION_KEY=
 - **Generate and set a key:** run `openssl rand -hex 32`, then put the output in `.env` as `API_SECRET_KEY=<value>` and restart with `docker compose up -d --build`.
 - **Leave it blank for read-only mode:** the app still starts and serves `GET` requests, but every other `/api/*` request (settings changes, refresh, chat, export) is rejected with `401`. The startup log prints a `READ-ONLY mode` warning naming the variable.
 - **First use in the web interface:** the app prompts for the key once and stores it in the browser. If the server rejects it, the app clears the stored key and prompts again.
-- **Not covered here:** `/healthz` stays open for the Docker health check. `/feed.xml` and `/audio/*` are not gated by this key, because podcast clients cannot send custom headers.
+- **Not covered here:** `/healthz` stays open for the Docker health check. `/audio/{filename}` follows the same gate as `/api/*`: when `API_SECRET_KEY` is set it needs the `X-API-Key` header or, for safe reads on this route only, a valid sole-admin session cookie (browser audio elements cannot send custom headers; the cookie never authorizes `/api/*`). When `API_SECRET_KEY` is unset (read-only local mode) safe `GET`s pass without credentials, exactly like `GET /api/*`; set the key for any shared deployment. `/feed.xml` is retired and serves nothing.
 - **Never commit the key.** Keep it in `.env`, which is excluded from version control.
 
 ### Step 3: Validate Preflight & Launch Container
@@ -102,17 +102,9 @@ curl -s "http://127.0.0.1:${PORT:-8000}/healthz" | jq
 
 ---
 
-## 3. Mobile Podcast App Setup (Apple Podcasts / Pocket Casts)
+## 3. In-App Listening (Podcast RSS Retired)
 
-1. Ensure `HOST_URL` is configured to a valid reachable origin (`https://...` or opted-in private `http://...` over your LAN or WireGuard/Tailscale VPN).
-2. Select **Add by RSS URL** (or *Follow a Show by URL*).
-3. Enter your configured podcast feed URL:
-   ```
-   <HOST_URL>/feed.xml
-   ```
-4. **Result**: Your podcast player will automatically download episodes with:
-   - Full timecoded chapter markers (`<psc:chapters>`).
-   - Clickable source links in the show notes.
+The Podcast RSS feed is retired. `GET /feed.xml` returns `410 Gone`; podcast apps cannot subscribe. Listen through the web interface, which streams `GET /audio/{filename}` with the admin session cookie (or `X-API-Key` for scripted clients).
 
 ---
 
@@ -248,8 +240,8 @@ Sparse briefings contain active chapters, narration and cards only; inactive
 panels explain their gaps. New fallback text and cards derive from received RSS
 summaries. They do not claim full-article grounding. Historical fixed fallback
 content keeps its legacy disclosure. Audio failures retain the text briefing with
-explicit unavailable audio metadata. New unavailable podcasts have no RSS
-enclosure, and empty-domain clips are not served from stale audio files.
+explicit unavailable audio metadata. Unavailable audio is never advertised, and
+empty-domain clips are not served from stale audio files. (The RSS feed is retired.)
 
 `GET /api/refresh/status` returns a cached `source_health` snapshot under the
 existing API authentication rules. `/healthz` remains public and excludes this
@@ -341,8 +333,8 @@ failed new renders. Text survives with explicit unavailable audio metadata.
 and voices. Chapters receive numeric fractional-second cues from measured audio.
 Display labels must match those validated numeric cues; they are presentation,
 not the timing authority. Without validated media timing the chapter remains
-untimed text. RSS enclosures require available complete audio. New-contract missing
-or unavailable audio returns 404 instead of on-demand legacy regeneration.
+untimed text. Missing or unavailable new-contract audio returns 404 instead of on-demand
+legacy regeneration; the RSS feed and its enclosures are retired.
 
 ### Compatibility and chat boundary
 
@@ -422,11 +414,11 @@ PYCODE
    story, including two different stories within one domain.
 2. Listen to the complete podcast and each available domain clip. Confirm headline,
    excerpt, speaker order and chapter seek cues match the persisted script. Confirm
-   failed/absent audio is unavailable and excluded from RSS; do not count an old
+   failed/absent audio is unavailable and returns 404; do not count an old
    missing audio file as a new-contract acceptance result.
 3. Check story IDs and numeric fractional-second cues in persisted episode JSON
-   and the interface. Export Markdown and inspect RSS for matching source links,
-   formatted chapter labels, untimed text fallback and audio availability.
+   and the interface. Download the full-article ZIP export and inspect it for matching
+   source links, publication dates and audio availability.
 4. Ask about a selected story, an off-topic subject and an unavailable domain.
    Inspect which evidence the selected episode provides. The offline path should
    return excerpts or insufficiency; assess live chat separately because its free
@@ -481,3 +473,43 @@ delete a pending or unknown file to clear the status.
 TP06 and TP22 must bind publication and readers to committed managed identities
 before current pipeline media can become eligible. TP34 separately owns deployment
 and runtime verification; local task tests do not establish installed acceptance.
+
+
+## 10. In-App Audio, Full-Article ZIP Export and Recorded Source Health (PR #43)
+
+**Audio (TP22).** `GET /audio/{filename}` serves one main audio per episode. A
+StateStore-managed episode resolves only its committed `main_audio` artifact: the
+route takes a lifecycle lease, verifies stored metadata and decodes the MP3, then
+releases the lease. It never synthesizes, repairs or promotes a file. `domain_audio`
+is `404` for managed and manifested episodes; only retained pre-manifest fixtures
+keep read-only domain clips. A single `Range: bytes=start-end` header is honoured
+with `206` and `Content-Range` (bounded to 8 MiB per response); malformed,
+multi-range or out-of-bounds ranges return `416`. Access needs the `/api/*` key
+header or, for safe reads on this route only, a valid admin session cookie.
+`/feed.xml` returns `410 Gone`.
+
+**Export (TP27).** `GET /api/episodes/{episode_id}/export-zip` builds the ZIP from
+local saved full-article source versions only. All selected articles and their
+retained representations are validated, and leased, before any archive byte is
+streamed; the staged archive lives under `STORAGE_DIR/state/staging` and is removed
+afterwards. Any missing, corrupt or incomplete article fails the whole export with
+`404`/`409`. The legacy `/api/export-markdown/{id}` and `/api/export-vault` routes
+are retired and return `410 Gone`.
+
+**Coordination (TP06).** The worker runs acquisition, curation and generation as one
+join under the context frozen in the run claim, then commits the episode, its
+article and audio joins, coverage and the required audit result in one transaction.
+Nothing is published when any phase fails. With no approved source profile
+(`src/acquisition/profiles.json` is empty) a run stops as `source_not_ready`; no
+episode, audio or coverage is created. At startup, a retained claim is closed only
+after its worker is proved stopped (boot identity, process start, free run lock);
+a live or uncertain worker is never touched and nothing is retried. A publication
+that committed before the stop keeps its episode and coverage.
+
+**Source health (TP29).** `GET /api/source-health` (and `source_health` inside
+`/api/refresh/status`) returns the recorded, sanitized snapshot with per-stage
+state for discovery, transport, admission, curation and generation, separating the
+latest attempt from the last completed check. `never_checked`, `unfinished`,
+`unready`, `valid_empty`, `partial`, `unavailable`, `cancelled` and `healthy`
+remain distinct. Reading it performs no fetch, model call or repair, and `/healthz`
+never includes it.

@@ -31,6 +31,8 @@ class SourceHealthTests(unittest.IsolatedAsyncioTestCase):
         self.patches = [patch.object(main,k,v) for k,v in {"STORAGE_DIR":str(self.root),"EPISODES_DIR":str(self.root/"episodes"),"AUDIO_DIR":str(self.root/"audio"),"CONFIG_FILE":str(self.root/"config.json"),"pipeline_state":{"running":False,"stage":"idle"},"current_pipeline_task":None}.items()]
         self.patches += [patch.dict(os.environ,{"GEMINI_API_KEY":"","API_SECRET_KEY":""}),patch.object(main,"generate_episode_podcast_audio",AsyncMock(return_value=(None,[],"00:00",0))),patch.object(main,"generate_all_domain_audios",AsyncMock(return_value={}))]
         for p in self.patches: p.start()
+        # Other modules' lifespan tests rebind main.run_coordinator; isolate from that.
+        self.patches.append(patch.object(main, "run_coordinator", main.RunCoordinator(str(self.root)))); self.patches[-1].start()
         if hasattr(main,"source_health"): self.patches.append(patch.object(main,"source_health",availability.empty_source_health())); self.patches[-1].start()
     def tearDown(self):
         for p in reversed(self.patches): p.stop()
@@ -259,6 +261,91 @@ class SourceHealthTests(unittest.IsolatedAsyncioTestCase):
         (self.root/"latest_source_health.json").write_text(json.dumps(health))
         self.assertEqual(availability.load_source_health(str(self.root))["status"],"unknown")
 
+    def seed_completed_check(self):
+        snap = availability.empty_source_health()
+        for stage in ("discovery", "transport", "admission", "curation"):
+            snap = availability.record_stage_outcome(snap, "run-prior", T0, stage, "healthy", None, completed=True)
+        snap = availability.finish_stage_attempt(snap, "run-prior", T0, "completed")
+        availability.save_source_health(str(self.root), snap)
+        main.source_health = snap
+        return snap
+
+    async def get(self, path, key=None):
+        headers = {"X-API-Key": key} if key else {}
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=main.app), base_url="http://test") as client:
+            return await client.get(path, headers=headers)
+
+    async def test_source_health_route_requires_auth_and_returns_only_recorded_snapshot(self):
+        seeded = self.seed_completed_check()
+        with patch.dict(os.environ, {"API_SECRET_KEY": "route-test-key"}):
+            self.assertEqual((await self.get("/api/source-health")).status_code, 401)
+            self.assertEqual((await self.get("/api/source-health", "wrong-key")).status_code, 401)
+            response = await self.get("/api/source-health", "route-test-key")
+            self.assertEqual(response.status_code, 200)
+            self.assertEqual(response.json(), {"source_health": availability.load_source_health(str(self.root))})
+            self.assertEqual(response.json()["source_health"], seeded)
+            self.assertEqual(response.json()["source_health"]["historical"]["stages"]["discovery"], "healthy")
+            public = await self.get("/healthz")
+            self.assertNotIn("source_health", json.dumps(public.json()))
+            self.assertNotIn("stages", json.dumps(public.json()))
+            self.assertNotIn("source_health", json.dumps(await main.health_check()))
+
+    async def test_source_health_polling_does_no_work_and_does_not_repair_the_file(self):
+        import socket
+        path = self.root / "latest_source_health.json"
+        path.write_text("{corrupt")
+        before = (path.read_bytes(), sorted(p.name for p in self.root.iterdir()))
+        with patch.dict(os.environ, {"API_SECRET_KEY": ""}), \
+                patch.object(socket, "socket", side_effect=AssertionError("poll opened a socket")), \
+                patch.object(socket, "create_connection", side_effect=AssertionError("poll used the network")), \
+                patch.object(main, "ingest_all_domains", AsyncMock(side_effect=AssertionError("poll must not ingest"))), \
+                patch.object(main, "synthesize_briefing", AsyncMock(side_effect=AssertionError("poll must not call a model"))):
+            for _ in range(3):
+                response = await self.get("/api/source-health")
+                self.assertEqual(response.status_code, 200)
+                health = response.json()["source_health"]
+                self.assertEqual(health["status"], "unknown")
+                self.assertEqual({e["state"] for e in health["stages"].values()}, {"unknown"})
+        self.assertEqual((path.read_bytes(), sorted(p.name for p in self.root.iterdir())), before)
+
+    async def test_disabled_discovery_run_is_unready_not_healthy_and_keeps_historical(self):
+        from src import ingestion
+        prior = self.seed_completed_check()
+        with patch.object(main, "ingest_all_domains", ingestion.ingest_all_domains):
+            await main.run_daily_pipeline()
+        health = (await main.get_refresh_status())["source_health"]
+        discovery = health["stages"]["discovery"]
+        self.assertEqual((discovery["state"], discovery["reason"]), ("unready", "source_not_ready"))
+        self.assertEqual(health["latest"]["status"], "failed")
+        self.assertEqual(health["latest"]["stages"]["discovery"], "unready")
+        self.assertEqual(health["latest"]["stages"]["transport"], "never_checked")
+        self.assertEqual(health["historical"], prior["historical"])
+        self.assertNotIn(health["status"], ("healthy",))
+        self.assertEqual(availability.load_source_health(str(self.root)), health)
+
+    async def test_unclaimed_direct_run_records_admission_unready_profile(self):
+        prior = self.seed_completed_check()
+        health = await self.run_empty()
+        admission = health["stages"]["admission"]
+        self.assertEqual((admission["state"], admission["reason"]), ("unready", "unready_profile"))
+        self.assertEqual(health["latest"]["status"], "failed")
+        self.assertEqual(health["historical"], prior["historical"])
+
+    async def test_cancelled_run_marks_discovery_cancelled_and_keeps_historical(self):
+        prior = self.seed_completed_check()
+        async def cancelled(*, diagnostics):
+            raise asyncio.CancelledError()
+        with patch.object(main, "ingest_all_domains", cancelled):
+            with self.assertRaises(asyncio.CancelledError):
+                await main.run_daily_pipeline()
+        health = (await main.get_refresh_status())["source_health"]
+        self.assertEqual(health["latest"]["status"], "cancelled")
+        self.assertEqual(health["latest"]["stages"]["discovery"], "cancelled")
+        self.assertEqual(health["stages"]["discovery"]["state"], "cancelled")
+        self.assertNotEqual(health["latest"]["run_id"], "run-prior")
+        self.assertEqual(health["historical"], prior["historical"])
+        self.assertEqual(availability.load_source_health(str(self.root)), health)
+
     async def test_authorization_and_public_isolation(self):
         await self.run_empty()
         with patch.dict(os.environ,{"API_SECRET_KEY":"health-test-key"}):
@@ -269,6 +356,295 @@ class SourceHealthTests(unittest.IsolatedAsyncioTestCase):
                 public=(await client.get("/healthz")).json()
                 self.assertNotIn("source_health",public)
                 self.assertNotIn("source_health",public["pipeline_status"])
+
+T0, T1, T2, T3 = ("2026-12-08T01:00:00+00:00", "2026-12-08T02:00:00+00:00",
+                  "2026-12-08T03:00:00+00:00", "2026-12-08T04:00:00+00:00")
+STAGES = ("discovery", "transport", "admission", "curation", "generation")
+
+
+class StageHealthTests(unittest.TestCase):
+    """TP29: recorded, sanitized stage health. Reads never fetch or call a model."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory(prefix="techpulse-stage-health-")
+        self.root = Path(self.tmp.name)
+        self.addCleanup(self.tmp.cleanup)
+
+    def states(self, snapshot):
+        return {k: v["state"] for k, v in snapshot["stages"].items()}
+
+    def test_vocabulary_is_closed_and_exact(self):
+        self.assertEqual(availability.STAGE_NAMES, STAGES)
+        self.assertEqual(availability.STAGE_STATES, {
+            "never_checked", "unfinished", "unready", "valid_empty", "partial",
+            "unavailable", "healthy", "cancelled", "unknown"})
+        for snap in (availability.empty_source_health(), availability._empty_legacy_source_health()):
+            self.assertEqual(tuple(snap["stages"]), STAGES)
+            for entry in snap["stages"].values():
+                self.assertEqual(entry, {"state": "never_checked", "reason": None,
+                                         "checked_at": None, "run_id": None})
+
+    def test_unknown_state_reason_stage_and_extra_fields_fail_closed(self):
+        base = availability.empty_source_health()
+        for state, reason in (("great", None), ("healthy", "https://x.test/?k=v"), (["healthy"], None),
+                              ("healthy", "budget_limited"), ("valid_empty", "unready_profile"),
+                              ("healthy", ["none"]), (None, None)):
+            snap = availability.record_stage_outcome(base, "run-1", T0, "transport", state, reason, completed=True)
+            entry = snap["stages"]["transport"]
+            self.assertEqual((entry["state"], entry["reason"]), ("unknown", None), (state, reason))
+            self.assertEqual(snap["historical"]["stages"]["transport"], "never_checked")
+        # Unknown stage names and bad run ids leave the snapshot unchanged.
+        self.assertEqual(availability.record_stage_outcome(base, "run-1", T0, "bogus", "healthy", None, completed=True), base)
+        self.assertEqual(availability.record_stage_outcome(base, "bad id!", T0, "transport", "healthy", None, completed=True), base)
+        # 'none' is the safe empty reason and is stored as None.
+        ok = availability.record_stage_outcome(base, "run-1", T0, "transport", "healthy", "none", completed=True)
+        self.assertEqual(ok["stages"]["transport"]["reason"], None)
+        self.assertEqual(ok["stages"]["transport"]["state"], "healthy")
+
+    def test_unready_profile_and_permission_never_become_valid_empty_or_healthy(self):
+        base = availability.empty_source_health()
+        for reason in ("unready_profile", "missing_permission", "source_not_ready", "interrupted", "timeout", "cancelled"):
+            for state in ("valid_empty", "healthy"):
+                snap = availability.record_stage_outcome(base, "run-1", T0, "discovery", state, reason, completed=True)
+                self.assertEqual(snap["stages"]["discovery"]["state"], "unknown", (state, reason))
+                self.assertNotIn(snap["historical"]["stages"]["discovery"], ("valid_empty", "healthy"))
+        snap = availability.record_stage_outcome(base, "run-1", T0, "discovery", "unready", "unready_profile", completed=True)
+        self.assertEqual(snap["stages"]["discovery"]["state"], "unready")
+        self.assertEqual(snap["stages"]["discovery"]["reason"], "unready_profile")
+        self.assertEqual(snap["historical"]["stages"]["discovery"], "never_checked")  # unready checked nothing
+        prior = availability.record_stage_outcome(base, "run-0", T0, "discovery", "healthy", None, completed=True)
+        later = availability.record_stage_outcome(prior, "run-1", T1, "discovery", "unready", "missing_permission", completed=True)
+        self.assertEqual(later["historical"], prior["historical"])
+        self.assertEqual(later["stages"]["discovery"]["state"], "unready")
+        self.assertEqual(later["latest"]["stages"]["discovery"], "unready")
+        # Hand-edited stored files are re-validated, not trusted.
+        stored = dict(snap)
+        stored["stages"] = {**snap["stages"], "discovery": {
+            "state": "valid_empty", "reason": "missing_permission", "checked_at": T0, "run_id": "run-1"}}
+        self.assertEqual(availability.sanitize_source_health(stored)["stages"]["discovery"]["state"], "unknown")
+
+    def test_never_checked_unfinished_and_cancelled_are_distinct(self):
+        base = availability.empty_source_health()
+        started = availability.record_stage_outcome(base, "run-1", T0, "discovery", "unfinished", None, completed=False)
+        self.assertEqual(self.states(started), {**dict.fromkeys(STAGES, "never_checked"), "discovery": "unfinished"})
+        cancelled = availability.finish_stage_attempt(started, "run-1", T1, "cancelled")
+        self.assertEqual(cancelled["stages"]["discovery"]["state"], "cancelled")
+        self.assertEqual(cancelled["stages"]["discovery"]["reason"], "cancelled")
+        self.assertEqual(cancelled["stages"]["transport"]["state"], "never_checked")
+        self.assertEqual(cancelled["latest"]["status"], "cancelled")
+        self.assertEqual(cancelled["latest"]["finished_at"], T1)
+        interrupted = availability.finish_stage_attempt(started, "run-1", T1, "interrupted")
+        self.assertEqual((interrupted["stages"]["discovery"]["state"], interrupted["stages"]["discovery"]["reason"]),
+                         ("unfinished", "interrupted"))
+        timeout = availability.finish_stage_attempt(started, "run-1", T1, "timeout")
+        self.assertEqual(timeout["stages"]["discovery"]["reason"], "timeout")
+        self.assertEqual(len({cancelled["stages"]["discovery"]["state"], interrupted["stages"]["transport"]["state"]}), 2)
+        # A completed attempt cannot hide a stage that never finished.
+        self.assertEqual(availability.finish_stage_attempt(started, "run-1", T1, "completed")["stages"]["discovery"]["state"], "unknown")
+        # Nothing unfinished/cancelled is ever a completed check.
+        self.assertEqual(started["historical"]["stages"]["discovery"], "never_checked")
+        self.assertEqual(cancelled["historical"]["stages"]["discovery"], "never_checked")
+
+    def test_historical_is_not_overwritten_by_newer_cancelled_or_failed_attempt(self):
+        snap = availability.empty_source_health()
+        for stage in STAGES[:4]:
+            snap = availability.record_stage_outcome(snap, "run-1", T0, stage, "healthy", None, completed=True)
+        snap = availability.record_stage_outcome(snap, "run-1", T0, "generation", "healthy", None, completed=True)
+        snap = availability.finish_stage_attempt(snap, "run-1", T0, "completed")
+        before = snap["historical"]
+        self.assertEqual(before["checked_at"], T0)
+        self.assertEqual(before["run_id"], "run-1")
+        self.assertEqual(set(before["stages"].values()), {"healthy"})
+        self.assertEqual(snap["latest"]["status"], "completed")
+        # Newer attempt starts discovery then is cancelled.
+        newer = availability.record_stage_outcome(snap, "run-2", T2, "discovery", "unfinished", None, completed=False)
+        newer = availability.finish_stage_attempt(newer, "run-2", T3, "cancelled")
+        self.assertEqual(newer["historical"], before)
+        self.assertEqual(newer["latest"]["run_id"], "run-2")
+        self.assertEqual(newer["latest"]["status"], "cancelled")
+        self.assertEqual(newer["latest"]["stages"]["discovery"], "cancelled")
+        self.assertEqual(newer["latest"]["stages"]["transport"], "never_checked")
+        self.assertEqual(newer["stages"]["discovery"]["run_id"], "run-2")
+        # A newer failed attempt likewise leaves the last completed check alone.
+        failed = availability.record_stage_outcome(snap, "run-3", T2, "transport", "unfinished", None, completed=False)
+        failed = availability.finish_stage_attempt(failed, "run-3", T3, "failed")
+        self.assertEqual(failed["historical"], before)
+        self.assertEqual(failed["latest"]["status"], "failed")
+        self.assertEqual(failed["stages"]["transport"]["state"], "unfinished")
+        # A late finish for a superseded run is ignored.
+        self.assertEqual(availability.finish_stage_attempt(failed, "run-2", T3, "cancelled"), failed)
+        # Corrupted history cannot claim an unfinished/cancelled completed check.
+        tampered = json.loads(json.dumps(failed))
+        tampered["historical"]["stages"]["discovery"] = "cancelled"
+        tampered["historical"]["stages"]["transport"] = "unfinished"
+        restored = availability.sanitize_source_health(tampered)["historical"]["stages"]
+        self.assertEqual((restored["discovery"], restored["transport"]), ("unknown", "unknown"))
+
+    def test_generation_failure_keeps_source_stage_states_intact(self):
+        snap = availability.empty_source_health()
+        for stage in STAGES[:4]:
+            snap = availability.record_stage_outcome(snap, "run-1", T0, stage, "healthy", None, completed=True)
+        before = json.loads(json.dumps(snap))
+        failed = availability.record_stage_outcome(snap, "run-1", T1, "generation", "unavailable", "generation_failed", completed=True)
+        audio = availability.record_stage_outcome(failed, "run-1", T1, "generation", "partial", "audio_unavailable", completed=True)
+        self.assertEqual(snap, before)  # never mutates its input
+        for stage in STAGES[:4]:
+            self.assertEqual(failed["stages"][stage], before["stages"][stage])
+        self.assertEqual((failed["stages"]["generation"]["state"], failed["stages"]["generation"]["reason"]),
+                         ("unavailable", "generation_failed"))
+        self.assertEqual(audio["stages"]["generation"]["reason"], "audio_unavailable")
+        # Generation-owned reasons cannot be attached to a source stage.
+        for reason in ("generation_failed", "audio_unavailable", "publication_failed"):
+            bad = availability.record_stage_outcome(snap, "run-1", T1, "transport", "unavailable", reason, completed=True)
+            self.assertEqual(bad["stages"]["transport"]["state"], "unknown")
+        self.assertEqual(availability.sanitize_source_health(failed), failed)  # idempotent
+
+    def test_sanitization_of_secrets_urls_and_bodies(self):
+        base = availability.empty_source_health()
+        stored = json.loads(json.dumps(base))
+        stored["stages"]["transport"] = {
+            "state": "unavailable", "reason": "https://user:pw@feed.test/a?token=SECRET_SENTINEL#frag",
+            "checked_at": T0, "run_id": "run-1", "body": "<html>SECRET_SENTINEL</html>"}
+        stored["stages"]["admission"] = {"state": "healthy", "reason": None, "checked_at": "https://x.test/?k=SECRET_SENTINEL",
+                                         "run_id": "https://x.test/?k=SECRET_SENTINEL"}
+        stored["stages"]["curation"] = "SECRET_SENTINEL"
+        stored["stages"]["bogus_stage"] = {"state": "healthy"}
+        stored["latest"] = {"run_id": "SECRET_SENTINEL/../x", "status": "https://x.test/?k=SECRET_SENTINEL",
+                            "finished_at": "SECRET_SENTINEL", "stages": {"discovery": "SECRET_SENTINEL", "extra": "healthy"}}
+        stored["historical"] = {"run_id": "run-1", "checked_at": "SECRET_SENTINEL",
+                                "stages": {"discovery": "healthy", "transport": ["x"]},
+                                "stage_checked_at": {"discovery": "not a time"}, "body": "SECRET_SENTINEL"}
+        restored = availability.sanitize_source_health(stored)
+        self.assertNotIn("SECRET_SENTINEL", json.dumps(restored))
+        self.assertNotIn("bogus_stage", restored["stages"])
+        self.assertEqual(restored["stages"]["transport"], {"state": "unknown", "reason": None, "checked_at": T0, "run_id": "run-1"})
+        self.assertEqual(restored["stages"]["admission"]["checked_at"], None)
+        self.assertEqual(restored["stages"]["admission"]["run_id"], None)
+        self.assertEqual(restored["stages"]["curation"]["state"], "unknown")
+        self.assertEqual(restored["latest"]["status"], "unknown")
+        self.assertEqual(restored["latest"]["stages"]["discovery"], "unknown")
+        self.assertEqual(restored["historical"]["stages"]["transport"], "unknown")
+        self.assertIsNone(restored["historical"]["stage_checked_at"]["discovery"])
+        with patch.dict(os.environ, {"API_SECRET_KEY": "stage-secret-sentinel"}):
+            snap = availability.record_stage_outcome(base, "stage-secret-sentinel", T0, "discovery", "healthy", None, completed=True)
+            self.assertEqual(snap, availability.sanitize_source_health(base))
+            stored["stages"]["discovery"] = {"state": "healthy", "reason": None, "checked_at": T0, "run_id": "stage-secret-sentinel"}
+            self.assertNotIn("stage-secret-sentinel", json.dumps(availability.sanitize_source_health(stored)))
+
+    def test_old_snapshots_without_stages_load_with_never_checked_stages(self):
+        legacy = availability.build_source_health(diagnostics(), "legacy-run", "2026-10-28T00:00:00+00:00")
+        current = availability.empty_source_health()
+        for snapshot in (legacy, current):
+            stored = {k: v for k, v in snapshot.items() if k not in ("stages", "latest", "historical")}
+            (self.root / "latest_source_health.json").write_text(json.dumps(stored))
+            restored = availability.load_source_health(str(self.root))
+            self.assertEqual(restored, snapshot)
+            self.assertEqual(set(self.states(restored).values()), {"never_checked"})
+            self.assertEqual(restored["latest"], {"run_id": None, "status": None, "finished_at": None,
+                                                  "stages": dict.fromkeys(STAGES, "never_checked")})
+            self.assertIsNone(restored["historical"]["checked_at"])
+        self.assertEqual(restored["status"], "not_checked")
+        self.assertEqual(legacy["status"], "healthy")
+        # Pre-existing fields are untouched by the stage block.
+        self.assertEqual({k: v for k, v in legacy.items() if k not in ("stages", "latest", "historical")},
+                         {k: v for k, v in availability.sanitize_source_health(legacy).items()
+                          if k not in ("stages", "latest", "historical")})
+
+    def test_oversized_or_malformed_snapshot_is_unknown_with_unknown_stages(self):
+        path = self.root / "latest_source_health.json"
+        path.write_text(" " * (availability.MAX_HEALTH_BYTES + 1))
+        loaded = availability.load_source_health(str(self.root))
+        self.assertEqual(loaded["status"], "unknown")
+        self.assertEqual(set(self.states(loaded).values()), {"unknown"})
+        path.write_text("[1,2,3]")
+        self.assertEqual(set(self.states(availability.load_source_health(str(self.root))).values()), {"unknown"})
+        path.write_text(json.dumps({**availability.empty_source_health(), "stages": "oops"}))
+        self.assertEqual(set(self.states(availability.load_source_health(str(self.root))).values()), {"unknown"})
+
+    def test_stage_block_is_bounded_and_save_load_round_trip_is_private(self):
+        snap = availability.empty_source_health()
+        for i, stage in enumerate(STAGES):
+            snap = availability.record_stage_outcome(snap, f"run-{i}", T0, stage, "healthy", None, completed=True)
+        snap = availability.record_stage_outcome(snap, "r" * 500, T1, "curation", "healthy", None, completed=True)
+        self.assertEqual(snap["latest"]["run_id"], "run-4")
+        snap = availability.record_stage_outcome(snap, "run-5", T1, "curation", "partial", "budget_limited", completed=True)
+        availability.save_source_health(str(self.root), snap)
+        path = self.root / "latest_source_health.json"
+        self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+        self.assertLess(path.stat().st_size, availability.MAX_HEALTH_BYTES)
+        self.assertEqual(availability.load_source_health(str(self.root)), snap)
+        self.assertEqual(snap["historical"]["stages"]["curation"], "partial")
+        self.assertEqual(snap["historical"]["stages"]["discovery"], "healthy")
+        self.assertEqual(snap["historical"]["run_id"], "run-5")
+
+    def test_carry_stage_block_survives_a_rebuilt_snapshot(self):
+        recorded = availability.record_stage_outcome(availability.empty_source_health(), "run-1", T0,
+                                                     "discovery", "unready", "unready_profile", completed=True)
+        rebuilt = availability.build_source_health(diagnostics(), "run-2", T1, previous=recorded)
+        self.assertEqual(rebuilt["stages"], recorded["stages"])
+        self.assertEqual(rebuilt["historical"], recorded["historical"])
+        self.assertEqual(availability.build_source_health(diagnostics(), "run-2", T1)["stages"],
+                         availability.empty_source_health()["stages"])
+
+    def test_reconcile_of_dead_run_records_interrupted_and_keeps_historical(self):
+        from src import run_coordinator as coordinator_module
+        from src.operations import OperationEvent
+        from src.state_store import StateStore
+        state_root = self.root / "state"
+        with StateStore.create(state_root):
+            pass
+        (self.root / "episodes").mkdir()
+        prior = availability.empty_source_health()
+        for stage in STAGES[:4]:
+            prior = availability.record_stage_outcome(prior, "run-prior", T0, stage, "healthy", None, completed=True)
+        prior = availability.finish_stage_attempt(prior, "run-prior", T0, "completed")
+        availability.save_source_health(str(self.root), prior)
+        intent = OperationEvent.build("run", "run-dead", "intent", {"run_id": "run-dead", "trigger": "manual"},
+                                      component="scheduler")
+        with StateStore.open(state_root) as store:
+            self.assertTrue(store.claim_run("run-dead", "nonce-dead", "old-boot", 123, "old-start",
+                                            {"trigger": "manual"}, intent_event=intent))
+        with patch.object(coordinator_module, "_boot_id", return_value="boot-now"):
+            result = coordinator_module.reconcile_unfinished_runs(self.root)
+        self.assertEqual((result["status"], result["outcome"]), ("reconciled", "interrupted"))
+        health = availability.load_source_health(str(self.root))
+        self.assertEqual(health["latest"]["run_id"], "run-dead")
+        self.assertEqual(health["latest"]["status"], "interrupted")
+        self.assertEqual(health["latest"]["stages"]["discovery"], "unfinished")
+        self.assertEqual(health["latest"]["stages"]["transport"], "never_checked")
+        self.assertEqual((health["stages"]["discovery"]["state"], health["stages"]["discovery"]["reason"]),
+                         ("unfinished", "interrupted"))
+        self.assertEqual(health["historical"], prior["historical"])
+        self.assertEqual(set(health["historical"]["stages"].values()) - {"never_checked"}, {"healthy"})
+
+    def test_polling_stage_health_performs_no_network_or_work(self):
+        snap = availability.record_stage_outcome(availability.empty_source_health(), "run-1", T0,
+                                                 "discovery", "unready", "unready_profile", completed=True)
+        availability.save_source_health(str(self.root), snap)
+        import socket
+        with patch.object(socket, "socket", side_effect=AssertionError("polling must not open sockets")), \
+                patch.object(socket, "create_connection", side_effect=AssertionError("no network")), \
+                patch.object(socket, "getaddrinfo", side_effect=AssertionError("no DNS")), \
+                patch.object(main, "ingest_all_domains", AsyncMock(side_effect=AssertionError("no ingest"))):
+            for _ in range(3):
+                self.assertEqual(availability.load_source_health(str(self.root)), snap)
+
+    def test_operation_event_records_closed_stage_vocabulary_only(self):
+        from src import operations
+        event = operations.source_stage_event("op-1", "generation", "unavailable", "generation_failed", run_id="run-1")
+        event.validate()
+        self.assertEqual((event.kind, event.duty, event.phase), ("source_detail", "diagnostic", "result"))
+        self.assertEqual(event.fields, {"source_stage": "generation", "stage_state": "unavailable",
+                                        "stage_reason": "generation_failed", "run_id": "run-1"})
+        self.assertNotIn("stage_reason", operations.source_stage_event("op-1", "transport", "healthy", "none").fields)
+        for args in (("op-1", "bogus", "healthy"), ("op-1", "transport", "great"),
+                     ("op-1", "transport", "unavailable", "https://x.test/?k=v"),
+                     ("op-1", "transport", "unavailable", "generation_failed")):
+            with self.assertRaises(ValueError):
+                operations.source_stage_event(*args)
+        with self.assertRaises(ValueError):
+            operations.source_stage_event("op-1", "transport", "healthy", run_id="sk-secret")
+
 
 if __name__=="__main__":
     try: unittest.main()

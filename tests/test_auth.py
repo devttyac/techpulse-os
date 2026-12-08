@@ -90,6 +90,7 @@ def test_no_key_other_mutating_routes_are_rejected():
     async def go():
         with _env(None):
             async with _client() as c:
+                # /api/export-vault is retired (410) but stays behind the gate: auth comes first.
                 for path in ("/api/refresh", "/api/refresh/cancel", "/api/refresh/reset",
                              "/api/settings/cleanup", "/api/chat", "/api/export-vault"):
                     r = await c.post(path, json={})
@@ -232,6 +233,52 @@ def test_healthz_open_in_both_modes():
     _run(go())
 
 
+# --- TP22 / TP27 / TP29 routes ---------------------------------------------
+
+def test_audio_export_and_health_routes_require_the_key_or_an_admin_session():
+    async def go():
+        with _env(TEST_KEY):
+            async with _client() as c:
+                for path in ("/audio/ep-142.mp3", "/api/episodes/ep-142/export-zip",
+                             "/api/source-health", "/api/export-markdown/ep-142"):
+                    for headers in ({}, {"X-API-Key": "wrong"}):
+                        r = await c.get(path, headers=headers)
+                        assert r.status_code == 401, f"GET {path} {headers}: expected 401, got {r.status_code}"
+                r = await c.get("/api/source-health", headers={"X-API-Key": TEST_KEY})
+                assert r.status_code == 200 and "source_health" in r.json()
+                for path in ("/api/export-markdown/ep-142", "/api/episodes/ep-142/export-zip"):
+                    r = await c.get(path, headers={"X-API-Key": TEST_KEY})
+                    assert r.status_code in (404, 409, 410), f"{path}: {r.status_code}"
+                r = await c.post("/api/export-vault", json={}, headers={"X-API-Key": TEST_KEY})
+                assert r.status_code == 410, f"retired export-vault must be Gone, got {r.status_code}"
+                r = await c.get("/feed.xml")
+                assert r.status_code == 410, "Podcast RSS stays retired and unauthenticated routes expose nothing"
+    _run(go())
+
+
+def test_cookie_session_authorizes_only_safe_audio_reads_never_api_routes():
+    class _Service:
+        def __init__(self, _root):
+            pass
+
+        def validate_session(self, token):
+            return (object(), "csrf") if token == "good" else None
+
+    async def go():
+        with _env(TEST_KEY), patch.object(app_main, "AdminAuthService", _Service), patch.object(
+                app_main, "is_security_acceptance_active", return_value=True):
+            async with _client() as c:
+                good = {app_main.SESSION_COOKIE_NAME: "good"}
+                forged = {app_main.SESSION_COOKIE_NAME: "forged"}
+                # Only the media route accepts the session cookie, and only for safe reads.
+                assert (await c.get("/audio/ep-424242.mp3", cookies=good)).status_code == 404
+                assert (await c.get("/audio/ep-424242.mp3", cookies=forged)).status_code == 401
+                assert (await c.get("/api/source-health", cookies=good)).status_code == 401
+                assert (await c.get("/api/episodes", cookies=good)).status_code == 401
+                assert (await c.post("/api/refresh", cookies=good, json={})).status_code == 401
+    _run(go())
+
+
 # --- Meta-test -------------------------------------------------------------
 
 def test_every_api_route_requires_auth():
@@ -267,6 +314,8 @@ def main():
         test_saved_settings_survive_storage_stat_read_failure,
         test_key_set_non_ascii_header_is_rejected_not_crashed,
         test_healthz_open_in_both_modes,
+        test_audio_export_and_health_routes_require_the_key_or_an_admin_session,
+        test_cookie_session_authorizes_only_safe_audio_reads_never_api_routes,
         test_every_api_route_requires_auth,
     ]
     failures = 0
