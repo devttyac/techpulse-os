@@ -4,15 +4,28 @@ TP05 binds the saved schedule to retained timezone rules. Chat adapter, key
 custody and cleanup consumers have separate owners.
 """
 
+import argparse
+import http.client
+import ipaddress
 import json
 import hashlib
 import os
+import posixpath
 import re
+import sys
+import urllib.error
+import urllib.request
+from dataclasses import dataclass
 from pathlib import Path
+from typing import Mapping, Optional, Tuple
+from urllib.parse import urlparse
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from apscheduler.triggers.cron import CronTrigger
 
+from src.auth.contracts import TransportPolicy
+from src.auth.crypto import MfaKeyError, constant_time_equals, load_mfa_encryption_key
+from src.auth.service import resolve_transport_policy
 from src.operations import OperationEvent
 from src.provider_keys import (
     ALLOWED_PROVIDERS,
@@ -35,7 +48,6 @@ from src.provider_keys import (
     validate_key_version,
     validate_provider_api_key,
 )
-from src.auth.crypto import constant_time_equals
 from src.run_coordinator import capture_zone_rules
 from src.state_store import StateStore, StoreIntegrityError
 
@@ -901,3 +913,485 @@ class SettingsService:
         return resolve_effective_provider_credential(
             self.root, provider, environ=environ
         )
+
+
+DEFAULT_LISTEN_PORT = 8000
+DEFAULT_STORAGE_DIR = "/app/data"
+DEFAULT_DATA_DIR = "techpulse_data"
+_PORT_RE = re.compile(r"[1-9][0-9]{0,4}\Z")
+_VOLUME_NAME_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}\Z")
+_HOST_LABEL_RE = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?\Z")
+_FORBIDDEN_PATH_CHARS = frozenset("\x00\r\n\"'$`;&|:")
+_FORBIDDEN_HOST_URL_CHARS = frozenset("\"'`$\\{}")
+_ALLOWED_OPT_IN_VALUES = frozenset({"", "0", "1", "true", "false", "yes", "no"})
+
+COMPOSE_SECRET_ENV_NAMES = (
+    "API_SECRET_KEY",
+    "GEMINI_API_KEY",
+    "OPENROUTER_API_KEY",
+    "TECHPULSE_BOOTSTRAP_TOKEN",
+    "TECHPULSE_MFA_ENCRYPTION_KEY",
+    "TECHPULSE_PROVIDER_KEY_ENCRYPTION_KEY",
+)
+_DISTINCT_SECRET_NAMES = (
+    "API_SECRET_KEY",
+    "TECHPULSE_BOOTSTRAP_TOKEN",
+    "TECHPULSE_MFA_ENCRYPTION_KEY",
+    "TECHPULSE_PROVIDER_KEY_ENCRYPTION_KEY",
+)
+COMPOSE_ENV_ALLOWLIST = (
+    "TZ",
+    "HOST_URL",
+    "PORT",
+    "TECHPULSE_LISTEN_PORT",
+    "TRUSTED_PROXIES",
+    "TECHPULSE_PRIVATE_HTTP_OPT_IN",
+    "CRON_SCHEDULE",
+    "STORAGE_DIR",
+    *COMPOSE_SECRET_ENV_NAMES,
+)
+
+
+class DeploymentConfigError(ValueError):
+    """Non-secret deployment, port, origin, storage, or key-separation validation failed."""
+
+    def __init__(self, message: str, *, reason: str = "invalid_deployment_config"):
+        self.reason = reason
+        super().__init__(message)
+
+
+@dataclass(frozen=True)
+class DeploymentConfig:
+    """Validated non-secret deployment snapshot for preflight and Compose rendering."""
+
+    host_port: int
+    listen_port: int
+    host_url: str
+    storage_dir: str
+    data_dir: str
+    transport_policy: TransportPolicy
+    env_allowlist: Tuple[str, ...]
+    secret_env_names: Tuple[str, ...]
+    configured_secret_names: Tuple[str, ...]
+
+    def __repr__(self) -> str:
+        return (
+            f"DeploymentConfig(host_port={self.host_port}, listen_port={self.listen_port}, "
+            f"host_url={self.host_url!r}, storage_dir={self.storage_dir!r}, "
+            f"data_dir={self.data_dir!r}, mode={self.transport_policy.mode!r}, "
+            f"configured_secret_names={self.configured_secret_names!r})"
+        )
+
+
+def validate_listener_port(
+    raw_value: object,
+    *,
+    env_name: str = "TECHPULSE_LISTEN_PORT",
+    default: Optional[int] = DEFAULT_LISTEN_PORT,
+) -> int:
+    """Strictly parse a TCP port in 1..65535 without shell parsing or invalid fallback."""
+    if raw_value is None or raw_value == "":
+        if default is None:
+            raise DeploymentConfigError(f"{env_name} is required", reason="missing_port")
+        return default
+    if isinstance(raw_value, bool) or not isinstance(raw_value, (int, str)):
+        raise DeploymentConfigError(
+            f"{env_name} must be a decimal integer in 1..65535",
+            reason="invalid_port",
+        )
+    if isinstance(raw_value, int):
+        port = raw_value
+    else:
+        if not _PORT_RE.fullmatch(raw_value):
+            raise DeploymentConfigError(
+                f"{env_name} must be a decimal integer in 1..65535",
+                reason="invalid_port",
+            )
+        port = int(raw_value)
+    if not (1 <= port <= 65535):
+        raise DeploymentConfigError(
+            f"{env_name} must be in 1..65535",
+            reason="invalid_port",
+        )
+    return port
+
+
+def _validate_safe_abs_path(raw_value: object, *, env_name: str, reason: str) -> str:
+    if type(raw_value) is not str:
+        raise DeploymentConfigError(f"{env_name} must be a string", reason=reason)
+    if (
+        not raw_value
+        or raw_value != raw_value.strip()
+        or any(ch in _FORBIDDEN_PATH_CHARS or ch.isspace() for ch in raw_value)
+        or not raw_value.startswith("/")
+        or raw_value.startswith("//")
+    ):
+        raise DeploymentConfigError(
+            f"{env_name} must be a clean absolute path",
+            reason=reason,
+        )
+    if ".." in raw_value.split("/"):
+        raise DeploymentConfigError(
+            f"{env_name} must not contain '..' path segments",
+            reason=reason,
+        )
+    normalized = posixpath.normpath(raw_value)
+    if not normalized.startswith("/") or normalized == "/":
+        raise DeploymentConfigError(
+            f"{env_name} must be a non-root absolute directory path",
+            reason=reason,
+        )
+    return normalized
+
+
+def validate_storage_dir(
+    raw_value: object,
+    *,
+    environ: Optional[Mapping[str, str]] = None,
+) -> str:
+    """Validate STORAGE_DIR (default /app/data) without allowing traversal or secret overlap."""
+    if raw_value is None or raw_value == "":
+        return DEFAULT_STORAGE_DIR
+    normalized = _validate_safe_abs_path(
+        raw_value, env_name="STORAGE_DIR", reason="invalid_storage_dir"
+    )
+    env = os.environ if environ is None else environ
+    for secret_name in COMPOSE_SECRET_ENV_NAMES:
+        secret_val = env.get(secret_name, "")
+        if isinstance(secret_val, str) and secret_val.strip() and constant_time_equals(normalized, secret_val.strip()):
+            raise DeploymentConfigError(
+                "STORAGE_DIR must be distinct from secret values",
+                reason="invalid_storage_dir",
+            )
+    return normalized
+
+
+def resolve_runtime_storage_dir(
+    environ: Optional[Mapping[str, str]] = None,
+    *,
+    default: str = DEFAULT_STORAGE_DIR,
+) -> str:
+    """Resolve runtime STORAGE_DIR, falling back cleanly when unset or empty."""
+    env = os.environ if environ is None else environ
+    raw = env.get("STORAGE_DIR")
+    if raw is None or raw == "":
+        return validate_storage_dir(default, environ=env)
+    return validate_storage_dir(raw, environ=env)
+
+
+def validate_data_dir(raw_value: object) -> str:
+    """Validate TECHPULSE_DATA_DIR as either a safe named volume or absolute host path."""
+    if raw_value is None or raw_value == "":
+        return DEFAULT_DATA_DIR
+    if type(raw_value) is not str or not raw_value or raw_value != raw_value.strip():
+        raise DeploymentConfigError(
+            "TECHPULSE_DATA_DIR must be a named volume or absolute path",
+            reason="invalid_data_dir",
+        )
+    if any(ch in _FORBIDDEN_PATH_CHARS or ch.isspace() for ch in raw_value):
+        raise DeploymentConfigError(
+            "TECHPULSE_DATA_DIR contains forbidden characters",
+            reason="invalid_data_dir",
+        )
+    if raw_value.startswith("/"):
+        return _validate_safe_abs_path(
+            raw_value, env_name="TECHPULSE_DATA_DIR", reason="invalid_data_dir"
+        )
+    if not _VOLUME_NAME_RE.fullmatch(raw_value) or ".." in raw_value:
+        raise DeploymentConfigError(
+            "TECHPULSE_DATA_DIR must be a valid Docker volume name or absolute host path",
+            reason="invalid_data_dir",
+        )
+    return raw_value
+
+
+def _validate_installation_secrets(env: Mapping[str, str]) -> Tuple[str, ...]:
+    """Validate configured encryption keys and pairwise separation without exposing values."""
+    configured: list[str] = []
+    for name in COMPOSE_SECRET_ENV_NAMES:
+        val = env.get(name, "")
+        if isinstance(val, str) and val.strip():
+            configured.append(name)
+
+    raw_mfa = env.get("TECHPULSE_MFA_ENCRYPTION_KEY", "")
+    if isinstance(raw_mfa, str) and raw_mfa.strip():
+        try:
+            load_mfa_encryption_key(env)
+        except MfaKeyError as exc:
+            raise DeploymentConfigError(
+                "TECHPULSE_MFA_ENCRYPTION_KEY is invalid",
+                reason="invalid_encryption_key",
+            ) from exc
+
+    raw_provider_key = env.get("TECHPULSE_PROVIDER_KEY_ENCRYPTION_KEY", "")
+    if isinstance(raw_provider_key, str) and raw_provider_key.strip():
+        try:
+            load_provider_encryption_key(env)
+        except ProviderKeyError as exc:
+            raise DeploymentConfigError(
+                f"TECHPULSE_PROVIDER_KEY_ENCRYPTION_KEY check failed ({exc.reason})",
+                reason=exc.reason,
+            ) from exc
+
+    present_distinct = []
+    for name in _DISTINCT_SECRET_NAMES:
+        val = env.get(name, "")
+        if isinstance(val, str) and val.strip():
+            present_distinct.append((name, val.strip()))
+    for idx, (left_name, left_val) in enumerate(present_distinct):
+        for right_name, right_val in present_distinct[idx + 1:]:
+            if constant_time_equals(left_val, right_val):
+                raise DeploymentConfigError(
+                    f"{left_name} and {right_name} must be strictly distinct",
+                    reason="key_separation_violation",
+                )
+    return tuple(configured)
+
+
+def _check_host_url_chars(value: str) -> None:
+    if any(
+        ord(ch) < 0x20
+        or ord(ch) == 0x7F
+        or ch.isspace()
+        or ch in _FORBIDDEN_HOST_URL_CHARS
+        for ch in value
+    ):
+        raise DeploymentConfigError(
+            "HOST_URL contains forbidden control, whitespace, quote, or interpolation characters",
+            reason="host_url_invalid",
+        )
+
+
+def _validate_rfc_hostname(hostname: str) -> None:
+    if not hostname or len(hostname) > 253:
+        raise DeploymentConfigError("HOST_URL hostname is invalid", reason="host_url_invalid")
+    try:
+        ipaddress.ip_address(hostname)
+        return
+    except ValueError:
+        pass
+    if hostname.endswith("."):
+        raise DeploymentConfigError("HOST_URL hostname must not end with '.'", reason="host_url_invalid")
+    if any(not _HOST_LABEL_RE.fullmatch(label) for label in hostname.split(".")):
+        raise DeploymentConfigError(
+            "HOST_URL hostname contains non-RFC characters",
+            reason="host_url_invalid",
+        )
+
+
+def _resolve_validated_transport_policy(env: Mapping[str, str]) -> TransportPolicy:
+    raw_host = env.get("HOST_URL")
+    if raw_host is not None:
+        if type(raw_host) is not str:
+            raise DeploymentConfigError("HOST_URL must be a string", reason="host_url_invalid")
+        if raw_host != "":
+            _check_host_url_chars(raw_host)
+    policy = resolve_transport_policy(env)
+    if not policy.allowed or not policy.configured_base_url:
+        reason = policy.block_reason or "host_url_invalid"
+        raise DeploymentConfigError(
+            f"Configured HOST_URL is unavailable ({reason})",
+            reason=reason,
+        )
+    _check_host_url_chars(policy.configured_base_url)
+    parsed = urlparse(policy.configured_base_url)
+    _validate_rfc_hostname(parsed.hostname or "")
+    return policy
+
+
+def resolve_configured_app_base(environ: Optional[Mapping[str, str]] = None) -> str:
+    """Resolve the validated configured root HOST_URL without request-host fallback."""
+    env = os.environ if environ is None else environ
+    policy = _resolve_validated_transport_policy(env)
+    return policy.configured_base_url
+
+
+def validate_deployment_config(
+    environ: Optional[Mapping[str, str]] = None,
+) -> DeploymentConfig:
+    """Validate all non-secret deployment inputs and key separation before Compose emission."""
+    env = os.environ if environ is None else environ
+    listen_port = validate_listener_port(
+        env.get("TECHPULSE_LISTEN_PORT"),
+        env_name="TECHPULSE_LISTEN_PORT",
+        default=DEFAULT_LISTEN_PORT,
+    )
+    host_port = validate_listener_port(
+        env.get("PORT"),
+        env_name="PORT",
+        default=DEFAULT_LISTEN_PORT,
+    )
+    raw_opt_in = env.get("TECHPULSE_PRIVATE_HTTP_OPT_IN", "")
+    if (
+        not isinstance(raw_opt_in, str)
+        or any(ch in _FORBIDDEN_PATH_CHARS for ch in raw_opt_in)
+        or raw_opt_in.strip().lower() not in _ALLOWED_OPT_IN_VALUES
+    ):
+        raise DeploymentConfigError(
+            "TECHPULSE_PRIVATE_HTTP_OPT_IN must be a valid boolean flag (0/1/true/false)",
+            reason="invalid_private_http_opt_in",
+        )
+    policy = _resolve_validated_transport_policy(env)
+    storage_dir = validate_storage_dir(env.get("STORAGE_DIR"), environ=env)
+    data_dir = validate_data_dir(env.get("TECHPULSE_DATA_DIR"))
+    configured_secrets = _validate_installation_secrets(env)
+    return DeploymentConfig(
+        host_port=host_port,
+        listen_port=listen_port,
+        host_url=policy.configured_base_url,
+        storage_dir=storage_dir,
+        data_dir=data_dir,
+        transport_policy=policy,
+        env_allowlist=COMPOSE_ENV_ALLOWLIST,
+        secret_env_names=COMPOSE_SECRET_ENV_NAMES,
+        configured_secret_names=configured_secrets,
+    )
+
+
+def render_compose_model(config: DeploymentConfig) -> str:
+    """Emit a deterministic, non-secret Docker Compose model from a validated DeploymentConfig."""
+    if not isinstance(config, DeploymentConfig):
+        raise TypeError("DeploymentConfig instance required")
+    _check_host_url_chars(config.host_url)
+    _validate_rfc_hostname(urlparse(config.host_url).hostname or "")
+    trusted_proxies = ",".join(config.transport_policy.trusted_proxies)
+    opt_in_flag = "1" if config.transport_policy.private_http_opt_in else "0"
+    lines = [
+        "services:",
+        "  techpulse-os:",
+        "    build: .",
+        "    pull_policy: build",
+        "    container_name: techpulse-os",
+        "    restart: always",
+        "    ports:",
+        f'      - "{config.host_port}:{config.listen_port}"',
+        "    environment:",
+        "      - TZ=Asia/Singapore",
+        f"      - HOST_URL={config.host_url}",
+        f"      - PORT={config.host_port}",
+        f"      - TECHPULSE_LISTEN_PORT={config.listen_port}",
+        f"      - TRUSTED_PROXIES={trusted_proxies}",
+        f"      - TECHPULSE_PRIVATE_HTTP_OPT_IN={opt_in_flag}",
+        "      - CRON_SCHEDULE",
+        f"      - STORAGE_DIR={config.storage_dir}",
+    ]
+    for secret_name in config.secret_env_names:
+        lines.append(f"      - {secret_name}")
+    lines.extend([
+        "    volumes:",
+        f"      - {config.data_dir}:{config.storage_dir}",
+        "    logging:",
+        '      driver: "json-file"',
+        "      options:",
+        '        max-size: "10m"',
+        '        max-file: "3"',
+    ])
+    if not config.data_dir.startswith("/"):
+        lines.extend([
+            "",
+            "volumes:",
+            f"  {config.data_dir}:",
+            "    driver: local",
+        ])
+    return "\n".join(lines) + "\n"
+
+
+def run_listener_serve(
+    environ: Optional[Mapping[str, str]] = None,
+    *,
+    runner=None,
+) -> int:
+    """Validate only TECHPULSE_LISTEN_PORT and launch uvicorn programmatically."""
+    env = os.environ if environ is None else environ
+    listen_port = validate_listener_port(
+        env.get("TECHPULSE_LISTEN_PORT"),
+        env_name="TECHPULSE_LISTEN_PORT",
+        default=DEFAULT_LISTEN_PORT,
+    )
+    if runner is None:
+        import uvicorn
+        runner = uvicorn.run
+    runner("src.main:app", host="0.0.0.0", port=listen_port, workers=1)
+    return listen_port
+
+
+def run_loopback_healthcheck(
+    environ: Optional[Mapping[str, str]] = None,
+    *,
+    opener=None,
+    timeout: float = 4.0,
+) -> dict:
+    """Validate only TECHPULSE_LISTEN_PORT and probe http://127.0.0.1:<listen_port>/healthz."""
+    env = os.environ if environ is None else environ
+    listen_port = validate_listener_port(
+        env.get("TECHPULSE_LISTEN_PORT"),
+        env_name="TECHPULSE_LISTEN_PORT",
+        default=DEFAULT_LISTEN_PORT,
+    )
+    url = f"http://127.0.0.1:{listen_port}/healthz"
+    req = urllib.request.Request(url, method="GET")
+    open_fn = (
+        urllib.request.build_opener(urllib.request.ProxyHandler({})).open
+        if opener is None
+        else opener
+    )
+    try:
+        with open_fn(req, timeout=timeout) as resp:
+            status = getattr(resp, "status", None)
+            if status is None:
+                status = resp.getcode()
+            raw_body = resp.read()
+    except (http.client.HTTPException, urllib.error.URLError, OSError, ValueError) as exc:
+        raise DeploymentConfigError(
+            f"Loopback healthcheck failed on 127.0.0.1:{listen_port} ({type(exc).__name__})",
+            reason="healthcheck_failed",
+        ) from exc
+    if status != 200:
+        raise DeploymentConfigError(
+            f"Loopback healthcheck returned HTTP {status}",
+            reason="healthcheck_failed",
+        )
+    try:
+        payload = json.loads(raw_body.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise DeploymentConfigError(
+            "Loopback healthcheck returned invalid JSON",
+            reason="healthcheck_failed",
+        ) from exc
+    if (
+        not isinstance(payload, dict)
+        or payload.get("status") != "healthy"
+        or payload.get("service") != "techpulse-os"
+    ):
+        raise DeploymentConfigError(
+            "Loopback healthcheck reported unhealthy state",
+            reason="healthcheck_failed",
+        )
+    return payload
+
+
+def _cli_main(argv=None) -> int:
+    parser = argparse.ArgumentParser(prog="python -m src.settings")
+    parser.add_argument("command", choices=("preflight", "serve", "healthcheck"))
+    args = parser.parse_args(argv)
+    try:
+        if args.command == "preflight":
+            config = validate_deployment_config(os.environ)
+            sys.stdout.write(render_compose_model(config))
+            if config.transport_policy.transport_warning:
+                sys.stderr.write(config.transport_policy.transport_warning + "\n")
+            return 0
+        if args.command == "serve":
+            run_listener_serve(os.environ)
+            return 0
+        if args.command == "healthcheck":
+            run_loopback_healthcheck(os.environ)
+            return 0
+    except DeploymentConfigError as exc:
+        sys.stderr.write(f"Deployment {args.command} failed ({exc.reason}): {exc}\n")
+        return 1
+    return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(_cli_main())
