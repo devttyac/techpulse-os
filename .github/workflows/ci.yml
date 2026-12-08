@@ -29,7 +29,7 @@ jobs:
 
       - name: Syntax & PyCompile Check
         run: |
-          python -m py_compile src/main.py src/ingestion.py src/synthesizer.py src/tts_engine.py src/audio_contracts.py src/grounded_chat.py src/provenance.py src/content_availability.py src/story_manifest.py src/state_store.py src/operations.py src/settings.py src/provider_keys.py src/run_coordinator.py src/evidence_contracts.py src/evidence_store.py src/legacy_reader.py src/lifecycle.py src/auth/__init__.py src/auth/contracts.py src/auth/crypto.py src/auth/service.py src/acquisition/readiness.py src/acquisition/catalogue.py src/acquisition/tldr.py src/acquisition/http.py src/acquisition/html.py src/acquisition/html_validation.py src/acquisition/pdf.py src/acquisition/pdf_validation.py src/acquisition/repository.py src/acquisition/discussion.py src/acquisition/transcript.py src/acquisition/publication.py src/acquisition/types.py src/curation/__init__.py src/curation/domains.py src/curation/candidate.py src/curation/eligibility.py src/curation/semantic.py src/curation/history.py src/curation/assessment.py src/curation/ranking.py src/curation/pilot.py src/generation/__init__.py src/generation/support_contracts.py src/generation/support_validator.py src/generation/briefing_contracts.py src/generation/briefing.py src/generation/narration_contracts.py src/generation/narration.py src/chat/__init__.py src/chat/contracts.py src/chat/retrieval.py src/chat/requests.py src/chat/provider_contracts.py src/chat/providers.py src/chat/admission.py
+          python -m py_compile src/main.py src/ingestion.py src/synthesizer.py src/tts_engine.py src/audio_contracts.py src/grounded_chat.py src/provenance.py src/content_availability.py src/story_manifest.py src/state_store.py src/operations.py src/settings.py src/provider_keys.py src/run_coordinator.py src/evidence_contracts.py src/evidence_store.py src/legacy_reader.py src/lifecycle.py src/auth/__init__.py src/auth/contracts.py src/auth/crypto.py src/auth/service.py src/acquisition/readiness.py src/acquisition/catalogue.py src/acquisition/tldr.py src/acquisition/http.py src/acquisition/html.py src/acquisition/html_validation.py src/acquisition/pdf.py src/acquisition/pdf_validation.py src/acquisition/repository.py src/acquisition/discussion.py src/acquisition/transcript.py src/acquisition/publication.py src/acquisition/types.py src/curation/__init__.py src/curation/domains.py src/curation/candidate.py src/curation/eligibility.py src/curation/semantic.py src/curation/history.py src/curation/assessment.py src/curation/ranking.py src/curation/pilot.py src/generation/__init__.py src/generation/support_contracts.py src/generation/support_validator.py src/generation/briefing_contracts.py src/generation/briefing.py src/generation/narration_contracts.py src/generation/narration.py src/chat/__init__.py src/chat/contracts.py src/chat/retrieval.py src/chat/requests.py src/chat/provider_contracts.py src/chat/providers.py src/chat/admission.py src/chat/event_contracts.py src/chat/events.py
 
       - name: Run Complete Source Contract Tests
         run: python tests/test_evidence_contracts.py
@@ -87,6 +87,9 @@ jobs:
 
       - name: TP19 provider adapter, admission and budget checks
         run: python tests/test_chat_provider_adapters.py
+
+      - name: TP20 stream events, Stop, timeout, retry and durable state checks
+        run: python tests/test_chat_events.py
 
       - name: Run TLDR Discovery Contract Tests
         run: python tests/test_tldr_discovery.py
