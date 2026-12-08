@@ -18,7 +18,7 @@ Staying ahead in modern software architecture is overwhelming. Hundreds of white
 
 **TechPulse OS turns the firehose of technical documentation into an automated, bite-sized daily briefing platform.**
 
-Every morning, TechPulse OS autonomously scrapes vendor engineering blogs and primary research papers across **8 technology domains**, synthesizes deep technical insights with Google Gemini, produces a **broadcast-quality dual-host neural podcast**, serves a private **Podcast RSS 2.0 feed** to your mobile podcast app, and provides an interactive **NotebookLM-style grounded AI sparring partner** to prep you for system design interviews and architectural debates.
+Every morning, TechPulse OS autonomously scrapes vendor engineering blogs and primary research papers across **8 technology domains**, synthesizes deep technical insights with Google Gemini, produces a neural-voice briefing you play **inside the app**, lets you export the saved full articles as a Markdown ZIP, and provides an interactive **NotebookLM-style grounded AI sparring partner** to prep you for system design interviews and architectural debates.
 
 ```
  ┌────────────────────────────────────────────────────────────────────────────────────────┐
@@ -35,11 +35,11 @@ Every morning, TechPulse OS autonomously scrapes vendor engineering blogs and pr
  │                              │                                                         │
  │                              ▼                                                         │
  │   [ FastAPI Backend ]    ──► 1. Responsive SPA Frontend (7 Glassmorphic Themes)        │
- │                              2. Private Podcast RSS 2.0 Feed (/feed.xml)               │
+ │                              2. In-app audio player (/audio/{file}, Range)             │
  │                              3. Grounded Socratic AI Chat (Zero Hallucination)         │
  │                              4. Spaced-Repetition Recall Flashcards                    │
  │                              5. Configurable Episode Retention & Storage Manager       │
- │                              6. 1-Click Markdown / Obsidian Vault Exporter             │
+ │                              6. Saved full-article Markdown ZIP export                 │
  │                                                                                        │
  └────────────────────────────────────────────────────────────────────────────────────────┘
 ```
@@ -64,10 +64,10 @@ Monitors, filters, and synthesizes primary sources daily:
 - Zero paid voice API keys needed — powered 100% by high-fidelity Microsoft Edge Neural TTS.
 - Generated with **accurate timecoded chapter markers** and live source attribution.
 
-### 📱 3. Private Mobile Podcast RSS Feed (`/feed.xml`)
-- Turn your commute into learning time: subscribe to your private feed URL inside **Apple Podcasts**, **Pocket Casts**, **Overcast**, or **AntennaPod**.
-- Features **Podlove Simple Chapters (`<psc:chapters>`)** allowing you to jump between topics directly from your lock screen or car display.
-- Works securely over home Wi-Fi or via **Tailscale / WireGuard VPN**.
+### 🎧 3. In-App Audio (Podcast RSS Retired)
+- Play each episode's single committed main audio inside the web app. `GET /audio/{filename}` needs `X-API-Key` (when `API_SECRET_KEY` is set) or a valid admin session cookie, honours one bounded `Range: bytes=start-end` request (`206`/`416`, `Accept-Ranges: bytes`) and never synthesizes, repairs or substitutes audio while reading.
+- `/feed.xml` is retired and returns `410 Gone`; there is no podcast feed, enclosure or Podlove chapter output.
+- Legacy retained episodes keep read-only access to their retained audio; per-domain clips exist only for retained pre-manifest fixtures.
 
 ### 🧠 4. Grounded Socratic AI Sparring Partner
 - **Zero Hallucination Guardrails**: Chat responses are strictly grounded in active episode papers and official release notes.
@@ -84,8 +84,8 @@ Monitors, filters, and synthesizes primary sources daily:
 - Dedicated **`⏹ Stop`** button allows instant abort of running ingestion tasks.
 - Hard timeout guards across all network and LLM stages prevent background hangs.
 
-### 📝 7. 1-Click Markdown / Obsidian Knowledge Export
-- Export complete daily intelligence packages with YAML frontmatter, executive summary, chapters, domain takeaways, and interview cheat sheets into `.md` format.
+### 📝 7. Saved Full-Article Markdown ZIP Export
+- `GET /api/episodes/{episode_id}/export-zip` returns one Markdown file per saved full source article (YAML frontmatter, exact publication-date evidence, structure-preserving body) in a ZIP. Every article is validated before the first byte is sent: one missing, corrupt or incomplete article fails the whole export with `404`/`409`. Summary-only Markdown, `ep-142` substitution and partial archives no longer exist.
 
 ### 🎨 8. 7 Glassmorphic Cyberpunk Theme Palettes
 - Responsive UI designed for both mobile touch and wide desktop displays:
@@ -157,15 +157,9 @@ Access the web dashboard via your configured `HOST_URL` (for example `https://te
 
 ---
 
-## 📱 Mobile Podcast App Setup
+## 🎧 Listening
 
-1. Ensure `HOST_URL` is configured to a reachable origin (`https://...` or opted-in private `http://...` over your LAN or WireGuard/Tailscale VPN). `/feed.xml` requires a valid `HOST_URL` and returns `503` if unset.
-2. Open your podcast player of choice (**Apple Podcasts**, **Pocket Casts**, **AntennaPod**, etc.).
-3. Choose **"Add by URL"** / **"Add RSS Feed"**:
-   ```
-   <HOST_URL>/feed.xml
-   ```
-4. New episodes will download with show notes and chapter markers when podcast audio is available.
+Open the web interface and use the in-app player. Authenticated requests carry `X-API-Key` (or the admin session cookie); browsers seek through `Range` requests. Podcast apps are no longer supported because the RSS feed is retired.
 
 ---
 
@@ -174,7 +168,8 @@ Access the web dashboard via your configured `HOST_URL` (for example `https://te
 | Endpoint | Method | Description |
 |---|---|---|
 | `/` | `GET` | Single-Page Responsive Web Interface |
-| `/feed.xml` | `GET` | Podcast RSS 2.0 XML with Podlove Chapters |
+| `/feed.xml` | `GET` | Retired: `410 Gone` (no podcast feed) |
+| `/audio/{filename}` | `GET` | In-app main audio; auth + bounded `Range` (`206`/`416`) |
 | `/api/episodes` | `GET` | List all synthesized daily episodes |
 | `/api/episodes/{id}` | `GET` | Full episode metadata (script, chapters, takeaways) |
 | `/api/chat` | `POST` | Grounded Q&A and Socratic interview sparring |
@@ -183,7 +178,9 @@ Access the web dashboard via your configured `HOST_URL` (for example `https://te
 | `/api/refresh/status`| `GET`  | Real-time pipeline status and progress percentage |
 | `/api/settings` | `GET/POST` | Read or update retention limits, models & cron |
 | `/api/settings/cleanup` | `POST` | Manually purge excess episodes per retention policy |
-| `/api/export-vault` | `POST` | Download structured episode Markdown file |
+| `/api/episodes/{id}/export-zip` | `GET` | ZIP of saved full-article Markdown; whole-archive `404`/`409` on any gap |
+| `/api/source-health` | `GET` | Recorded, sanitized per-stage source health (no fetch or model call) |
+| `/api/export-markdown/{id}`, `/api/export-vault` | `GET`/`POST` | Retired summary exports: `410 Gone` |
 | `/healthz` | `GET` | Docker healthcheck and subsystem monitor |
 
 ---

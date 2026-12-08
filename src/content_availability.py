@@ -99,10 +99,225 @@ def _timestamp(value):
         return None
 
 
+# --- Recorded per-stage health (TP29) -------------------------------------
+# Stage outcomes are recorded facts. Reading them never fetches, calls a model
+# or repairs anything, and a stage never inherits another stage's failure.
+STAGE_NAMES = ('discovery', 'transport', 'admission', 'curation', 'generation')
+STAGE_STATES = frozenset({'never_checked', 'unfinished', 'unready', 'valid_empty', 'partial',
+                          'unavailable', 'healthy', 'cancelled', 'unknown'})
+STAGE_REASONS = frozenset({'unready_profile', 'missing_permission', 'source_not_ready',
+                           'no_qualified_articles', 'budget_limited', 'generation_failed',
+                           'audio_unavailable', 'publication_failed', 'interrupted', 'timeout',
+                           'cancelled', 'none'})
+ATTEMPT_STATUSES = frozenset({'unfinished', 'completed', 'failed', 'cancelled', 'interrupted',
+                              'timeout', 'skipped', 'no_content'})
+# Reasons owned by the generation stage; they never describe a source stage.
+_GENERATION_ONLY_REASONS = frozenset({'generation_failed', 'audio_unavailable', 'publication_failed'})
+_UNREADY_REASONS = frozenset({'unready_profile', 'missing_permission', 'source_not_ready'})
+# A state may only carry a reason that cannot relabel it as something healthier.
+_STATE_REASONS = {
+    'never_checked': frozenset({None}),
+    'unfinished': frozenset({'interrupted', 'timeout', None}),
+    'unready': _UNREADY_REASONS | {None},
+    'valid_empty': frozenset({'no_qualified_articles', None}),
+    'partial': frozenset({'budget_limited', 'timeout', None}) | _GENERATION_ONLY_REASONS,
+    'unavailable': frozenset({'timeout', None}) | _GENERATION_ONLY_REASONS,
+    'healthy': frozenset({None}),
+    'cancelled': frozenset({'cancelled', None}),
+    'unknown': frozenset({None}),
+}
+# Stage states that may describe a completed check.
+# Stage states that may describe a completed check. `unready` means nothing was
+# checked (profile/permission/source not ready), so it never replaces the last
+# completed check in the historical view.
+_COMPLETED_STATES = STAGE_STATES - {'never_checked', 'unfinished', 'unready', 'cancelled', 'unknown'}
+_HISTORICAL_STATES = STAGE_STATES - {'unfinished', 'unready', 'cancelled'}
+
+
+def _normalise_stage(stage, state, reason):
+    """Return a closed-vocabulary (state, reason); anything else is unknown."""
+    if not isinstance(state, str) or state not in STAGE_STATES:
+        return 'unknown', None
+    if reason == 'none':
+        reason = None
+    if reason is not None and (not isinstance(reason, str) or reason not in STAGE_REASONS):
+        return 'unknown', None
+    if reason in _GENERATION_ONLY_REASONS and stage != 'generation':
+        return 'unknown', None
+    if reason not in _STATE_REASONS[state]:
+        return 'unknown', None
+    return state, reason
+
+
+def _stage_entry(stage, state, reason, checked_at, run_id):
+    state, reason = _normalise_stage(stage, state, reason)
+    if state == 'never_checked':
+        return {'state': 'never_checked', 'reason': None, 'checked_at': None, 'run_id': None}
+    return {'state': state, 'reason': reason, 'checked_at': _timestamp(checked_at),
+            'run_id': _identifier(run_id)}
+
+
+def _stage_map(state):
+    return {stage: state for stage in STAGE_NAMES}
+
+
+def _empty_stage_block(state='never_checked'):
+    return {'stages': {stage: _stage_entry(stage, state, None, None, None) for stage in STAGE_NAMES},
+            'latest': {'run_id': None, 'status': 'unknown' if state == 'unknown' else None,
+                       'finished_at': None, 'stages': _stage_map(state)},
+            'historical': {'run_id': None, 'checked_at': None, 'stages': _stage_map(state),
+                           'stage_checked_at': {stage: None for stage in STAGE_NAMES}}}
+
+
+def _state_map(raw, allowed, absent_state):
+    if raw is None:
+        return _stage_map(absent_state)
+    if not isinstance(raw, dict):
+        return _stage_map('unknown')
+    result = {}
+    for stage in STAGE_NAMES:
+        state = raw.get(stage, absent_state)
+        result[stage] = state if isinstance(state, str) and state in allowed else 'unknown'
+    return result
+
+
+def _sanitize_stage_block(value, absent_state='never_checked'):
+    """Validate the optional stage block of a stored snapshot (or default it)."""
+    if not isinstance(value, dict):
+        return _empty_stage_block('unknown')
+    block = _empty_stage_block(absent_state)
+    raw = value.get('stages')
+    if raw is not None:
+        if not isinstance(raw, dict):
+            block['stages'] = {s: _stage_entry(s, 'unknown', None, None, None) for s in STAGE_NAMES}
+        else:
+            for stage in STAGE_NAMES:
+                entry = raw.get(stage)
+                if entry is None:
+                    continue
+                if not isinstance(entry, dict):
+                    block['stages'][stage] = _stage_entry(stage, 'unknown', None, None, None)
+                    continue
+                block['stages'][stage] = _stage_entry(stage, entry.get('state'), entry.get('reason'),
+                                                      entry.get('checked_at'), entry.get('run_id'))
+    latest = value.get('latest')
+    if latest is not None:
+        if not isinstance(latest, dict):
+            block['latest'] = _empty_stage_block('unknown')['latest']
+        else:
+            run_id = _identifier(latest.get('run_id'))
+            status = latest.get('status')
+            if not (isinstance(status, str) and status in ATTEMPT_STATUSES):
+                status = None if status is None and run_id is None else 'unknown'
+            block['latest'] = {'run_id': run_id, 'status': status,
+                               'finished_at': _timestamp(latest.get('finished_at')),
+                               'stages': _state_map(latest.get('stages'), STAGE_STATES, 'never_checked')}
+    historical = value.get('historical')
+    if historical is not None:
+        if not isinstance(historical, dict):
+            block['historical'] = _empty_stage_block('unknown')['historical']
+        else:
+            states = _state_map(historical.get('stages'), _HISTORICAL_STATES, 'never_checked')
+            raw_times = historical.get('stage_checked_at')
+            raw_times = raw_times if isinstance(raw_times, dict) else {}
+            block['historical'] = {
+                'run_id': _identifier(historical.get('run_id')),
+                'checked_at': _timestamp(historical.get('checked_at')),
+                'stages': states,
+                'stage_checked_at': {s: None if states[s] == 'never_checked' else _timestamp(raw_times.get(s))
+                                     for s in STAGE_NAMES}}
+    return block
+
+
+def _with_stage_block(snapshot):
+    """Sanitize a snapshot and return (copy, stage block) without mutating the input."""
+    clean = sanitize_source_health(snapshot)
+    return clean, {key: clean[key] for key in ('stages', 'latest', 'historical')}
+
+
+def _fresh_latest(run_id):
+    return {'run_id': run_id, 'status': 'unfinished', 'finished_at': None,
+            'stages': _stage_map('never_checked')}
+
+
+def record_stage_outcome(snapshot, run_id, at, stage, state, reason, *, completed):
+    """Return a new sanitized snapshot with one stage outcome recorded.
+
+    The input is never mutated and no other stage changes (failed generation
+    cannot mark a source stage unavailable). ``completed`` marks a finished
+    check of that stage: only then is the historical (last completed) view
+    updated, and only for a state that can describe a completed check.
+    Invalid stage/run identity leaves the snapshot unchanged; an invalid
+    state or reason is recorded as ``unknown``.
+    """
+    clean, block = _with_stage_block(snapshot)
+    run = _identifier(run_id)
+    if not isinstance(stage, str) or stage not in STAGE_NAMES or run is None:
+        return clean
+    entry = _stage_entry(stage, state, reason, at, run)
+    stamp = entry['checked_at']
+    if block['latest']['run_id'] != run:
+        block['latest'] = _fresh_latest(run)
+        block['stages'] = {s: _stage_entry(s, 'never_checked', None, None, None) for s in STAGE_NAMES}
+    block['stages'][stage] = entry
+    block['latest']['stages'][stage] = entry['state']
+    if block['latest']['status'] not in ('unfinished',):
+        block['latest']['status'] = 'unfinished'
+        block['latest']['finished_at'] = None
+    if completed and stamp is not None and entry['state'] in _COMPLETED_STATES:
+        hist = block['historical']
+        hist['stages'][stage] = entry['state']
+        hist['stage_checked_at'][stage] = stamp
+        hist.update(run_id=run, checked_at=stamp)
+    clean.update(block)
+    return sanitize_source_health(clean)
+
+
+def finish_stage_attempt(snapshot, run_id, at, status):
+    """Close the latest attempt; any stage still ``unfinished`` is resolved.
+
+    cancelled -> cancelled; interrupted/timeout/failed -> unfinished with a
+    safe reason (it never ran to a conclusion); skipped -> never_checked;
+    completed/no_content with an unfinished stage is inconsistent -> unknown.
+    The historical view is never touched, and a finish for a run that is no
+    longer the latest attempt is ignored.
+    """
+    clean, block = _with_stage_block(snapshot)
+    run = _identifier(run_id)
+    if run is None:
+        return clean
+    current = block['latest']['run_id']
+    if current is not None and current != run:
+        return clean
+    if current is None:
+        block['latest'] = _fresh_latest(run)
+        block['stages'] = {s: _stage_entry(s, 'never_checked', None, None, None) for s in STAGE_NAMES}
+    status = status if isinstance(status, str) and status in ATTEMPT_STATUSES - {'unfinished'} else 'unknown'
+    resolution = {'cancelled': ('cancelled', 'cancelled'), 'interrupted': ('unfinished', 'interrupted'),
+                  'timeout': ('unfinished', 'timeout'), 'failed': ('unfinished', 'interrupted'),
+                  'skipped': ('never_checked', None)}.get(status, ('unknown', None))
+    for name in STAGE_NAMES:
+        if block['stages'][name]['state'] == 'unfinished':
+            entry = _stage_entry(name, resolution[0], resolution[1], at, run)
+            block['stages'][name] = entry
+            block['latest']['stages'][name] = entry['state']
+    block['latest'].update(status=status, finished_at=_timestamp(at))
+    clean.update(block)
+    return sanitize_source_health(clean)
+
+
+def carry_stage_block(snapshot, previous):
+    """Return a sanitized copy of ``snapshot`` carrying ``previous``'s stage block."""
+    clean = sanitize_source_health(snapshot)
+    clean.update({key: sanitize_source_health(previous)[key] for key in ('stages', 'latest', 'historical')})
+    return sanitize_source_health(clean)
+
+
 def empty_source_health(status='not_checked'):
     from src.acquisition.catalogue import CATALOGUE_REVISION, catalogue
     sources = catalogue()
-    return {'schema_version': 2, 'catalogue_revision': CATALOGUE_REVISION,
+    return {**_empty_stage_block('unknown' if status not in HEALTH_STATUSES or status == 'unknown' else 'never_checked'),
+            'schema_version': 2, 'catalogue_revision': CATALOGUE_REVISION,
             'check_id': None, 'run_id': None, 'checked_at': None,
             'status': status if status in HEALTH_STATUSES else 'unknown',
             'reason': None,
@@ -119,7 +334,8 @@ def empty_source_health(status='not_checked'):
 
 
 def _empty_legacy_source_health(status='not_checked'):
-    return {'schema_version': 1, 'check_id': None, 'run_id': None, 'checked_at': None,
+    return {**_empty_stage_block('unknown' if status not in LEGACY_HEALTH_STATUSES or status == 'unknown' else 'never_checked'),
+            'schema_version': 1, 'check_id': None, 'run_id': None, 'checked_at': None,
             'status': status if status in LEGACY_HEALTH_STATUSES else 'unknown',
             'available_sources': 0, 'total_sources': len(_catalogue()),
             'body_acquisition': 'not_checked',
@@ -146,6 +362,15 @@ def _safe_sources(values):
 
 
 def sanitize_source_health(value):
+    """Sanitize a snapshot and its optional stage block (absent -> never_checked)."""
+    result = _sanitize_source_health_core(value)
+    known = (isinstance(value, dict) and type(value.get('schema_version')) is int
+             and value['schema_version'] in (1, 2))
+    result.update(_sanitize_stage_block(value if known else None))
+    return result
+
+
+def _sanitize_source_health_core(value):
     if isinstance(value, dict) and type(value.get('schema_version')) is int and value['schema_version'] == 2:
         return _sanitize_discovery_health(value)
     if not isinstance(value, dict) or type(value.get('schema_version')) is not int or value.get('schema_version') != 1:
@@ -272,7 +497,12 @@ def _sanitize_discovery_health(value):
     return result
 
 
-def build_source_health(diagnostics, run_id, checked_at):
+def build_source_health(diagnostics, run_id, checked_at, previous=None):
+    result = _build_source_health(diagnostics, run_id, checked_at)
+    return result if previous is None else carry_stage_block(result, previous)
+
+
+def _build_source_health(diagnostics, run_id, checked_at):
     if isinstance(diagnostics, dict) and isinstance(diagnostics.get('discovery'), dict):
         from src.acquisition.catalogue import EDITION_IDS
         from src.provenance import (article_identity, discovery_issue_identity_consistent,
@@ -327,7 +557,7 @@ def build_source_health(diagnostics, run_id, checked_at):
         result.update(run_id=_identifier(run_id), check_id=_identifier(run_id),
                       checked_at=_timestamp(checked_at), last_attempt_at=_timestamp(checked_at),
                       last_completed_at=_timestamp(checked_at))
-        return _sanitize_discovery_health(result)
+        return sanitize_source_health(result)
     result = _empty_legacy_source_health()
     feeds = diagnostics.get('feeds', []) if isinstance(diagnostics, dict) else []
     feeds = feeds if isinstance(feeds, list) else []

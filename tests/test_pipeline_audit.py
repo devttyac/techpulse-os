@@ -1,15 +1,15 @@
 """Offline lifecycle regressions; persisted data stays in temporary storage.
 
-TP07 has no admitted publisher-body path. Former successful RSS integration
-oracles remain pending acceptance rather than being renamed as passing checks:
-TP06: sparse coverage/export, source-unavailable takeaway, completed episode
-provenance, skip/dedup, candidate turnover, body-change regeneration, metadata
-write failure and retained-history publication.
-TP21: audio-unavailable text publication, audio timeout, per-story model
-attempts, same-domain chapter citations, prior-title carryover, provider
-failure, domain-audio fallback, measured timing, malformed audio bundle (seven
-cases), and bundle cancellation. These require admitted articles and a real
-publication path; current tests assert the TP07 stop boundary instead.
+With the shipped (empty) source profile registry nothing can be admitted, so
+disabled/unadmitted runs stop truthfully before any publication (TP07 boundary).
+TP06 adds coordinated runs: when a durable claim and admitted evidence exist,
+run_daily_pipeline delegates Phase 2-4 to one atomic StateStore publication
+(zero-qualified, failed, budget-limited and admitted outcomes below), and
+stop/restart reconciliation closes a dead worker's claim from retained evidence.
+The retired legacy RSS-corpus oracles (sparse coverage/export, skip/dedup,
+candidate turnover, body-change regeneration, legacy domain-audio fallback and
+per-story model attempts) are replaced by these tests and by
+test_publication_coordinator.py; they are not renamed as passing checks.
 """
 import asyncio
 import json
@@ -22,6 +22,7 @@ from unittest.mock import AsyncMock, patch
 import httpx
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 _IMPORT_STORAGE = tempfile.TemporaryDirectory(prefix="techpulse-audit-import-")
 os.environ["STORAGE_DIR"] = _IMPORT_STORAGE.name
 os.environ["GEMINI_API_KEY"] = ""
@@ -33,6 +34,17 @@ from src import ingestion
 from src.acquisition.tldr import discover_from_fixtures
 from src.provenance import discovery_record
 from src.content_availability import load_source_health
+from src.evidence_store import EvidenceStore
+from src.operations import OperationEvent
+from src.provenance import RunRecord
+from src.publication_pipeline import (
+    AcquisitionResult, CurationResult, GenerationResult, PublicationStages)
+from src.run_coordinator import RunCoordinator, capture_zone_rules, frozen_window
+from src.state_store import StateStore
+from types import SimpleNamespace
+from unittest.mock import MagicMock
+from datetime import datetime, timezone
+import test_article_export as article_fixtures
 
 
 def corpus():
@@ -373,6 +385,156 @@ class PipelineAuditTests(unittest.IsolatedAsyncioTestCase):
         rows = self.rows()
         self.assertEqual(len(rows), 2)
         self.assertEqual(len({row["run_id"] for row in rows}), 2)
+
+
+class CoordinatedPublicationTests(unittest.IsolatedAsyncioTestCase):
+    """TP06: the worker entry joins Phase 2-4 under the claimed, frozen run context."""
+
+    setUp = PipelineAuditTests.setUp
+    tearDown = PipelineAuditTests.tearDown
+    rows = PipelineAuditTests.rows
+
+    def claimed_run(self, run_id="run-coord"):
+        rules = capture_zone_rules("UTC")
+        window = frozen_window(datetime(2026, 12, 8, 9, 0, tzinfo=timezone.utc), rules)
+        context = {"trigger": "manual", "settings_revision": 1, "settings": {}, "schedule_revision": 1,
+                   "timezone_id": "UTC", "rule_sha256": rules.sha256, "rule_provider": rules.provider,
+                   "local_date": window.local_date.isoformat(), "lower_date": window.lower_date.isoformat(),
+                   "lower_utc": window.lower_utc.isoformat(), "started_utc": window.upper_utc.isoformat(),
+                   "slot": None, "catch_up_slots": []}
+        intent = OperationEvent.build("run", run_id, "intent", {"run_id": run_id, "trigger": "manual"},
+                                      component="scheduler")
+        state_root = self.root / "state"
+        manager = StateStore.open(state_root) if state_root.exists() else StateStore.create(state_root)
+        with manager as store:
+            store.claim_run(run_id, "nonce", "boot", 4242, "start", context, intent_event=intent)
+            versions = []
+            for index in range(2):
+                unit, raw = article_fixtures.make_unit(f"article-{index}", raw=f"publisher {index}".encode())
+                verdict = SimpleNamespace(admitted=True, version_id=unit.version_id, reason="")
+                try:
+                    with patch("src.evidence_store.admit_source_unit", return_value=verdict):
+                        EvidenceStore(store).save(unit, raw)
+                except ValueError:
+                    pass  # the same admitted version is already retained
+                versions.append(unit.version_id)
+        record = RunRecord("manual")
+        record.data["run_id"] = run_id
+        record.data["frozen_run_context"] = context
+        return record, tuple(versions)
+
+    @staticmethod
+    def stages(versions, *, curation=None, acquisition=None, generation=None):
+        async def acquire(context, store, diagnostics):
+            return acquisition or AcquisitionResult("admitted", versions)
+
+        async def curate(context, store, ids):
+            return curation or CurationResult("selected", versions[:1], (f"source-version:{versions[0]}",))
+
+        async def generate(context, store, request):
+            return generation or GenerationResult("ready", {"title": "Coordinated"})
+        return PublicationStages(acquire, curate, generate)
+
+    @staticmethod
+    async def admitted_ingest(*, diagnostics):
+        diagnostics["discovery"] = {"status": "fixture_only", "editions": []}
+        return {}
+
+    def store_state(self):
+        with StateStore.open(self.root / "state") as store:
+            return (store.active_episode_ids(), [r[0] for r in store._db.execute("SELECT coverage_key FROM coverage")])
+
+    async def test_admitted_run_publishes_atomically_then_cleans_up_separately(self):
+        run, versions = self.claimed_run()
+        retention = MagicMock(return_value={"purged_episodes": 0})
+        with patch.object(main, "ingest_all_domains", self.admitted_ingest), patch.object(
+                main, "publication_stages", self.stages(versions)), patch.object(
+                main, "enforce_retention_policy", retention), patch.object(
+                main, "init_seed_data", side_effect=AssertionError("seed during run")):
+            await main.run_daily_pipeline(run_record=run)
+        row = self.rows()[-1]
+        self.assertEqual((row["status"], row["episode_id"]), ("completed", "ep-143"))
+        self.assertEqual(row["stages"]["synthesis"]["status"], "completed")
+        self.assertEqual(row["stages"]["episode_write"]["status"], "completed")
+        self.assertEqual(row["stages"]["retention"]["status"], "call_returned")
+        retention.assert_called_once()
+        self.assertEqual(self.store_state(), (["ep-143"], [f"source-version:{versions[0]}"]))
+        self.assertEqual(list((self.root / "episodes").iterdir()), [], "no legacy episode JSON is written")
+        self.assertEqual(main.pipeline_state["last_episode_id"], "ep-143")
+        health = load_source_health(str(self.root))
+        self.assertEqual(health["latest"]["status"], "completed")
+        self.assertEqual({k: v["state"] for k, v in health["stages"].items() if k != "transport"},
+                         {"discovery": "healthy", "admission": "healthy", "curation": "healthy",
+                          "generation": "healthy"})
+
+    async def test_retention_failure_after_commit_leaves_the_episode_published(self):
+        run, versions = self.claimed_run()
+        with patch.object(main, "ingest_all_domains", self.admitted_ingest), patch.object(
+                main, "publication_stages", self.stages(versions)), patch.object(
+                main, "enforce_retention_policy", side_effect=OSError("cleanup unavailable")):
+            await main.run_daily_pipeline(run_record=run)
+        row = self.rows()[-1]
+        self.assertEqual((row["status"], row["stages"]["retention"]["status"]), ("completed", "failed"))
+        self.assertEqual(self.store_state()[0], ["ep-143"])
+
+    async def test_zero_qualified_all_failed_and_budget_limited_runs_keep_history_and_write_nothing(self):
+        cases = (
+            ("no_content", dict(curation=CurationResult("no_content")), "no_content", None, "valid_empty"),
+            ("failed", dict(acquisition=AcquisitionResult("failed")), "failed", "source_discovery_failed", None),
+            ("budget", dict(curation=CurationResult("budget_limited", reason="budget_limited")),
+             "failed", "budget_limited", "partial"),
+        )
+        for label, kwargs, status, category, curation_state in cases:
+            with self.subTest(label):
+                run, versions = self.claimed_run(f"run-{label}")
+                retained = self.root / "episodes" / "ep-9.json"
+                retained.write_text(json.dumps({"id": "ep-9", "title": "Retained"}))
+                before = retained.read_bytes()
+                with patch.object(main, "ingest_all_domains", self.admitted_ingest), patch.object(
+                        main, "publication_stages", self.stages(versions, **kwargs)), patch.object(
+                        main, "enforce_retention_policy", side_effect=AssertionError("no retention")):
+                    await main.run_daily_pipeline(run_record=run)
+                row = self.rows()[-1]
+                self.assertEqual((row["status"], row["error_category"]), (status, category))
+                self.assertEqual(self.store_state(), ([], []))
+                self.assertEqual(retained.read_bytes(), before)
+                health = load_source_health(str(self.root))
+                self.assertEqual(health["latest"]["status"], status)
+                if curation_state:
+                    self.assertEqual(health["stages"]["curation"]["state"], curation_state)
+                else:
+                    self.assertEqual(health["stages"]["discovery"]["state"], "unavailable")
+                with StateStore.open(self.root / "state") as store:
+                    store.finish_run(f"run-{label}", "nonce", "completed", result_event=OperationEvent.build(
+                        "run", f"run-{label}", "result", {"run_id": f"run-{label}", "trigger": "manual",
+                                                          "outcome": "completed"}, component="pipeline"))
+
+    async def test_unadmitted_default_stages_do_not_publish_even_with_a_claim(self):
+        run, versions = self.claimed_run()
+        with patch.object(main, "ingest_all_domains", self.admitted_ingest):
+            await main.run_daily_pipeline(run_record=run)
+        row = self.rows()[-1]
+        self.assertEqual((row["status"], row["error_category"]), ("failed", "source_not_admitted"))
+        self.assertEqual(self.store_state(), ([], []))
+        health = load_source_health(str(self.root))
+        self.assertEqual((health["stages"]["admission"]["state"], health["stages"]["admission"]["reason"]),
+                         ("unready", "unready_profile"))
+
+    async def test_stop_and_restart_reconcile_without_retry_or_half_publication(self):
+        run, versions = self.claimed_run("run-dead")
+        def never_spawn(*_args):
+            raise AssertionError("recovery must never auto-retry or resume")
+        coordinator = RunCoordinator(self.root, worker_command=never_spawn)
+        with patch("src.run_coordinator._boot_id", return_value="boot-after-restart"):
+            self.assertEqual(coordinator.status()["status"], "blocked")
+            result = coordinator.reconcile_unfinished_runs()
+        self.assertEqual((result["status"], result["outcome"]), ("reconciled", "interrupted"))
+        self.assertEqual(coordinator.status(), {"status": "interrupted", "run_id": "run-dead"})
+        self.assertEqual(self.store_state(), ([], []))
+        health = load_source_health(str(self.root))
+        self.assertEqual(health["latest"]["status"], "interrupted")
+        self.assertEqual(health["stages"]["discovery"]["state"], "unfinished")
+        self.assertEqual(health["stages"]["discovery"]["reason"], "interrupted")
 
 
 if __name__ == "__main__":

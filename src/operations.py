@@ -5,6 +5,7 @@ diagnostic record has its own bounded sink and cannot authorize an effect.
 """
 
 from dataclasses import dataclass
+from src.content_availability import STAGE_NAMES, STAGE_REASONS, STAGE_STATES
 from datetime import datetime, timezone
 import hashlib
 import json
@@ -26,6 +27,7 @@ _FIELD_NAMES = frozenset({
     "current_reference_count", "current_lease_count", "current_digest_owners",
     "file_device", "file_inode", "file_mtime_ns", "safe_path_digest",
     "intended_effect", "evidence_limit",
+    "source_stage", "stage_state", "stage_reason",
 })
 _NUMERIC_FIELDS = frozenset({"status_code", "count", "duration_ms", "byte_count",
                             "control_revision", "evidence_count", "coverage_count",
@@ -57,6 +59,10 @@ _ENUM_FIELDS = {
     "observed_state": frozenset({"observed_absent", "observed_present", "ambiguous", "unknown"}),
     "intended_effect": frozenset({"unlink_owned_main_audio"}),
     "evidence_limit": frozenset({"current_inspection_only"}),
+    # Closed TP29 vocabulary shared with the saved source-health snapshot.
+    "source_stage": frozenset(STAGE_NAMES),
+    "stage_state": STAGE_STATES,
+    "stage_reason": STAGE_REASONS,
     "trigger": frozenset({"scheduled", "manual", "recovery"}),
     "control_key": frozenset({"schedule", "cron_schedule", "timezone",
                               "max_episodes_retained", "chapters_per_episode",
@@ -274,6 +280,24 @@ class OperationEvent:
         except (TypeError, ValueError, AttributeError) as exc:
             raise ValueError("invalid event identifier") from exc
         _qualified_time(self.observed_at)
+
+
+def source_stage_event(operation_id, stage, state, reason=None, *, run_id=None):
+    """Build a diagnostic ``source_detail`` result for one recorded stage outcome.
+
+    Only closed-vocabulary categories and bounded identifiers are accepted; the
+    event is diagnostic and cannot authorize an effect. Invalid values raise
+    ValueError exactly as ``OperationEvent.build`` does.
+    """
+    fields = {"source_stage": stage, "stage_state": state}
+    if reason in ("generation_failed", "audio_unavailable", "publication_failed") and stage != "generation":
+        raise ValueError("generation reason cannot describe a source stage")
+    if reason not in (None, "none"):
+        fields["stage_reason"] = reason
+    if run_id is not None:
+        fields["run_id"] = run_id
+    return OperationEvent.build("source_detail", operation_id, "result", fields,
+                                component="source")
 
 
 def record_diagnostic(store, event, *, max_records=1000, max_bytes=1024 * 1024):
