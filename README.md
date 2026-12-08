@@ -5,7 +5,7 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
 [![Python: 3.11+](https://img.shields.io/badge/Python-3.11+-blue.svg)](https://www.python.org/)
 [![FastAPI](https://img.shields.io/badge/FastAPI-0.110+-009688.svg)](https://fastapi.tiangolo.com/)
-[![Docker Ready](https://img.shields.io/badge/Docker-Compose%20%7C%20Dockge-2496ED.svg)](https://www.docker.com/)
+[![Docker Ready](https://img.shields.io/badge/Docker-Compose-2496ED.svg)](https://www.docker.com/)
 [![Audio: Edge--TTS](https://img.shields.io/badge/Neural%20Audio-Edge--TTS%20(Zero%20Cost)-5D3FD3.svg)](https://github.com/rany2/edge-tts)
 [![LLM: Gemini 3.6](https://img.shields.io/badge/LLM-Gemini%203.6%20Flash-4285F4.svg)](https://ai.google.dev/)
 [![Feed: RSS 2.0](https://img.shields.io/badge/Podcast%20RSS-Apple%20%7C%20Pocket%20Casts-FFA500.svg)](#-mobile-podcast-app-sync)
@@ -99,7 +99,7 @@ Monitors, filters, and synthesizes primary sources daily:
 
 ---
 
-## 🚀 Quickstart (Docker Compose / Dockge)
+## 🚀 Quickstart (Docker Compose)
 
 ### 1. Clone the Repository
 ```bash
@@ -111,19 +111,41 @@ cd techpulse-os
 ```bash
 cp .env.example .env
 ```
-Edit `.env` with your settings:
+Edit `.env` for your installation (generic Linux / Docker / local-filesystem profile):
 ```env
-# Google Gemini API Key (Free tier supported: https://aistudio.google.com/)
-GEMINI_API_KEY=your_gemini_api_key_here
+# Root application URL (HTTPS required for public access; private/loopback HTTP requires opt-in)
+HOST_URL=https://techpulse.example.com
+# Optional private/loopback HTTP mode (displays transport warning, omits Secure cookie flag):
+# HOST_URL=http://127.0.0.1:8080
+# TECHPULSE_PRIVATE_HTTP_OPT_IN=1
+TECHPULSE_PRIVATE_HTTP_OPT_IN=0
 
-# Your host IP / LAN IP / Domain (used for mobile podcast streaming links)
-HOST_URL=http://192.168.1.100:8000
+# Reverse-proxy IP/CIDR allowlist (when behind TLS termination)
+TRUSTED_PROXIES=
 
-# Daily automated ingestion schedule (Cron format, SGT UTC+8)
-CRON_SCHEDULE=0 7 * * *
+# Host-published port (PORT) and in-container backend listener (TECHPULSE_LISTEN_PORT)
+PORT=8080
+TECHPULSE_LISTEN_PORT=8000
 
-# Port
-PORT=8000
+# Retained storage root inside container and host volume/bind target
+STORAGE_DIR=/app/data
+TECHPULSE_DATA_DIR=techpulse_data
+
+# Optional initial schedule seed for authorized new-state initialization
+CRON_SCHEDULE=0 6 * * *
+
+# Installation-owned secrets (set externally; keep distinct and outside retained storage)
+API_SECRET_KEY=
+GEMINI_API_KEY=
+OPENROUTER_API_KEY=
+TECHPULSE_BOOTSTRAP_TOKEN=
+TECHPULSE_MFA_ENCRYPTION_KEY=
+TECHPULSE_PROVIDER_KEY_ENCRYPTION_KEY=
+```
+
+Validate configuration and emit the non-secret Compose model before starting:
+```bash
+python3 -m src.settings preflight > compose.generated.yml
 ```
 
 ### 3. Launch with Docker Compose
@@ -131,19 +153,19 @@ PORT=8000
 docker compose up -d --build
 ```
 
-Access the interactive web dashboard at **`http://localhost:8000`** (or your server's LAN IP).
+Access the web dashboard via your configured `HOST_URL` (for example `https://techpulse.example.com` or `http://127.0.0.1:<PORT>` in opt-in private mode).
 
 ---
 
 ## 📱 Mobile Podcast App Setup
 
-1. Connect your phone to your home network (or active Tailscale/WireGuard VPN).
+1. Ensure `HOST_URL` is configured to a reachable origin (`https://...` or opted-in private `http://...` over your LAN or WireGuard/Tailscale VPN). `/feed.xml` requires a valid `HOST_URL` and returns `503` if unset.
 2. Open your podcast player of choice (**Apple Podcasts**, **Pocket Casts**, **AntennaPod**, etc.).
 3. Choose **"Add by URL"** / **"Add RSS Feed"**:
    ```
-   http://<YOUR_SERVER_IP>:8000/feed.xml
+   <HOST_URL>/feed.xml
    ```
-4. New daily episodes will automatically download to your phone with show notes and chapter markers!
+4. New episodes will download with show notes and chapter markers when podcast audio is available.
 
 ---
 
@@ -172,7 +194,7 @@ Access the interactive web dashboard at **`http://localhost:8000`** (or your ser
 - **Synthesis**: Google Gemini 3.6 Flash / 2.5 Flash via `google-genai` and direct REST cascade.
 - **Audio Generation**: Microsoft Edge Neural TTS (`edge-tts`), Mutagen ID3 / MP3 chapter tagger.
 - **Frontend**: Vanilla ES6+, Tailwind CSS, HTML5 Audio API, Glassmorphic CSS.
-- **Containerization**: Docker, Docker Compose, Dockge compatible.
+- **Containerization**: Docker, Docker Compose (Linux / local-filesystem profile).
 
 ---
 

@@ -7,16 +7,24 @@ services:
     container_name: techpulse-os
     restart: always
     ports:
-      - "${PORT:-8000}:8000"
+      - "${PORT:-8000}:${TECHPULSE_LISTEN_PORT:-8000}"
     environment:
       - TZ=Asia/Singapore
-      - GEMINI_API_KEY=${GEMINI_API_KEY}
-      - API_SECRET_KEY=${API_SECRET_KEY:-}
-      - HOST_URL=${HOST_URL:-http://localhost:8000}
-      - CRON_SCHEDULE=${CRON_SCHEDULE:-0 6 * * *}
+      - HOST_URL
+      - PORT
+      - TECHPULSE_LISTEN_PORT=${TECHPULSE_LISTEN_PORT:-8000}
+      - TRUSTED_PROXIES
+      - TECHPULSE_PRIVATE_HTTP_OPT_IN
+      - CRON_SCHEDULE
       - STORAGE_DIR=/app/data
+      - API_SECRET_KEY
+      - GEMINI_API_KEY
+      - OPENROUTER_API_KEY
+      - TECHPULSE_BOOTSTRAP_TOKEN
+      - TECHPULSE_MFA_ENCRYPTION_KEY
+      - TECHPULSE_PROVIDER_KEY_ENCRYPTION_KEY
     volumes:
-      - techpulse_data:/app/data
+      - ${TECHPULSE_DATA_DIR:-techpulse_data}:/app/data
     logging:
       driver: "json-file"
       options:

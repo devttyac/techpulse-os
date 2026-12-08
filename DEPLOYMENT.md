@@ -6,10 +6,11 @@ This guide provides step-by-step instructions to deploy and run TechPulse OS 24/
 
 ---
 
-## 1. Prerequisites
-- Docker Engine 24.0+ & Docker Compose v2+
-- Network connectivity to RSS feeds (outbound HTTPS)
-- WireGuard, Tailscale, or local LAN access to your Docker host
+## 1. Prerequisites & Supported Profile
+- Docker Engine 24.0+ & Docker Compose v2+ on Linux with a local filesystem for retained storage (`STORAGE_DIR`, container default `/app/data`)
+- Root-mounted HTTP/HTTPS deployment (`HOST_URL` at `/` with no subpath, userinfo, query string, or fragment)
+- Container `tzdata` and single-worker local SQLite/file locking (`--workers 1`)
+- Network connectivity to configured sources (outbound HTTPS) and LAN/VPN/reverse-proxy access to your Docker host
 
 ---
 
@@ -17,8 +18,8 @@ This guide provides step-by-step instructions to deploy and run TechPulse OS 24/
 
 ### Step 1: Copy Codebase to Docker Host
 ```bash
-# Example: Clone or SCP the app directory to your server
-rsync -avz --exclude='.venv' /path/to/TECHPULSE-OS/app/ user@your-docker-server:/opt/techpulse-os/
+# Example: Clone or copy the repository to your Linux Docker host
+git clone https://github.com/<owner>/<repo>.git /opt/techpulse-os
 ```
 
 ### Step 2: Configure Environment Variables
@@ -31,23 +32,42 @@ nano .env
 
 Set the following variables:
 ```env
-# Optional: Set your Gemini API key for dynamic generation (defaults to deterministic synthesis if unset)
-GEMINI_API_KEY=your_gemini_api_key_here
+# Required for links, /feed.xml, and auth origin checks (root URL only, no subpath):
+# Public deployments must use HTTPS; private/loopback HTTP requires explicit opt-in below.
+HOST_URL=https://techpulse.example.com
+# Example opt-in private/loopback HTTP mode:
+# HOST_URL=http://127.0.0.1:8080
+# TECHPULSE_PRIVATE_HTTP_OPT_IN=1
+TECHPULSE_PRIVATE_HTTP_OPT_IN=0
 
-# Set your server's LAN IP, Tailscale IP, or domain (used for Podcast audio links in /feed.xml)
-HOST_URL=http://192.168.1.50:8000
-# or with Tailscale:
-# HOST_URL=http://100.x.y.z:8000
+# Optional comma-separated reverse-proxy IP/CIDR allowlist
+TRUSTED_PROXIES=
 
-# Shared secret that protects the API (see "API Authentication" below). Leave blank for read-only mode.
-API_SECRET_KEY=
+# Host-published port (PORT) and in-container backend listener port (TECHPULSE_LISTEN_PORT)
+PORT=8080
+TECHPULSE_LISTEN_PORT=8000
 
-# Daily automated ingestion schedule (Singapore Time UTC+8)
+# Retained container storage root and host volume/bind target
+STORAGE_DIR=/app/data
+TECHPULSE_DATA_DIR=techpulse_data
+
+# Optional initial schedule seed for authorized new-state initialization
 CRON_SCHEDULE=0 6 * * *
 
-# Port to expose
-PORT=8000
+# Installation-owned secrets (inject via OS/.env; keep outside retained storage)
+API_SECRET_KEY=
+GEMINI_API_KEY=
+OPENROUTER_API_KEY=
+TECHPULSE_BOOTSTRAP_TOKEN=
+TECHPULSE_MFA_ENCRYPTION_KEY=
+TECHPULSE_PROVIDER_KEY_ENCRYPTION_KEY=
 ```
+
+**Ports, Storage, and Transport Policy:**
+- **`PORT` vs `TECHPULSE_LISTEN_PORT`:** `PORT` controls only the host-published port (`"${PORT:-8000}:${TECHPULSE_LISTEN_PORT:-8000}"`). `TECHPULSE_LISTEN_PORT` (default `8000`) controls the in-container `uvicorn` listener and loopback healthcheck (`python -m src.settings serve` and `python -m src.settings healthcheck`). Invalid, non-integer, out-of-range, or injection-shaped port values fail closed without falling back to `8000`.
+- **Public HTTPS vs Private HTTP Opt-In:** Public `HOST_URL` deployments require `https://` and issue `Secure` session cookies. Private or loopback `http://` deployments (`localhost`, `.localhost`, or RFC 1918/loopback IPs) are blocked unless `TECHPULSE_PRIVATE_HTTP_OPT_IN=1` is explicitly set; this limited-trust mode cannot set the `Secure` cookie flag and displays a mandatory transport exposure warning before credential, MFA, or provider-key entry.
+- **`TRUSTED_PROXIES`:** Forwarded headers (`Forwarded`, `X-Forwarded-Proto`, `X-Forwarded-Host`, `X-Forwarded-For`) are accepted only from allowlisted `TRUSTED_PROXIES` CIDRs and must match the configured `HOST_URL` scheme and host.
+- **Storage & Secret Separation:** `STORAGE_DIR` (container default `/app/data`) persists episodes, audio, settings, and state under `TECHPULSE_DATA_DIR` (a named Docker volume or an absolute host directory path). Keep `API_SECRET_KEY`, `TECHPULSE_BOOTSTRAP_TOKEN`, `TECHPULSE_MFA_ENCRYPTION_KEY`, `TECHPULSE_PROVIDER_KEY_ENCRYPTION_KEY`, and legacy environment provider keys in the host/container OS environment, separate from the retained volume and distinct from one another. `/feed.xml` requires a valid configured `HOST_URL` and returns `503` without falling back to request headers.
 
 ### API Authentication
 `API_SECRET_KEY` is a shared secret that protects every `/api/*` route. Without it, anyone who can reach the server could change settings, delete episodes, or trigger the pipeline.
@@ -58,10 +78,15 @@ PORT=8000
 - **Not covered here:** `/healthz` stays open for the Docker health check. `/feed.xml` and `/audio/*` are not gated by this key, because podcast clients cannot send custom headers.
 - **Never commit the key.** Keep it in `.env`, which is excluded from version control.
 
-### Step 3: Build and Launch Container
+### Step 3: Validate Preflight & Launch Container
+Run the non-secret preflight check to validate ports, `HOST_URL`, `TRUSTED_PROXIES`, `STORAGE_DIR`, and key separation before starting Compose:
 ```bash
+python3 -m src.settings preflight > compose.generated.yml
+docker compose -f compose.generated.yml up -d --build
+# Or launch directly with the checked-in Compose allowlist:
 docker compose up -d --build
 ```
+`preflight` emits no secret values and exits non-zero without emitting a model if validation fails.
 
 ### Step 4: Verify Container Health & Status
 ```bash
@@ -71,24 +96,23 @@ docker compose ps
 # View live container logs
 docker compose logs -f techpulse-os
 
-# Test healthcheck endpoint
-curl -s http://localhost:8000/healthz | jq
+# Test healthcheck endpoint on the host-published PORT
+curl -s "http://127.0.0.1:${PORT:-8000}/healthz" | jq
 ```
 
 ---
 
 ## 3. Mobile Podcast App Setup (Apple Podcasts / Pocket Casts)
 
-1. Open your podcast app on your phone while connected to your home WiFi or Tailscale/WireGuard VPN.
+1. Ensure `HOST_URL` is configured to a valid reachable origin (`https://...` or opted-in private `http://...` over your LAN or WireGuard/Tailscale VPN).
 2. Select **Add by RSS URL** (or *Follow a Show by URL*).
-3. Enter your private podcast URL:
+3. Enter your configured podcast feed URL:
    ```
-   http://<YOUR_SERVER_IP>:8000/feed.xml
+   <HOST_URL>/feed.xml
    ```
-4. **Result**: Your podcast player will automatically download today's episode with:
+4. **Result**: Your podcast player will automatically download episodes with:
    - Full timecoded chapter markers (`<psc:chapters>`).
-   - Clickable source links to Anthropic, Microsoft Fabric, and SPIFFE papers in the show notes.
-   - Dual-host neural audio generated daily at 06:00 SGT.
+   - Clickable source links in the show notes.
 
 ---
 
@@ -96,17 +120,17 @@ curl -s http://localhost:8000/healthz | jq
 
 | Action | Command |
 |---|---|
-| **Trigger Immediate Ingestion** | `curl -X POST http://localhost:8000/api/refresh` |
+| **Trigger Immediate Ingestion** | `curl -X POST -H "X-API-Key: <API_SECRET_KEY>" "http://127.0.0.1:${PORT:-8000}/api/refresh"` |
 | **Check Logs** | `docker compose logs -n 100 -f` |
 | **Restart Service** | `docker compose restart` |
 | **Update / Rebuild** | `docker compose up -d --build` |
-| **Backup Episode Data** | `docker run --rm -v techpulse_data:/data -v $(pwd):/backup alpine tar czf /backup/techpulse_backup.tar.gz /data` |
+| **Backup Episode Data** | `docker run --rm -v "${TECHPULSE_DATA_DIR:-techpulse_data}:/data" -v "$(pwd):/backup" alpine tar czf /backup/techpulse_backup.tar.gz /data` |
 
 ---
 
 ## 5. Remote-Context Deployment (Build Directly from GitHub)
 
-The reference `docker-compose.yml` builds from a local checkout (`build: .`). Where the Docker host has no checkout, or the host is managed by an orchestrator that deploys from a compose file alone, use a remote build context instead:
+The reference `docker-compose.yml` builds from a local checkout (`build: .`). Where the Docker host has no checkout, or is managed by a generic Compose orchestrator, use a remote build context with the same explicit key-name-only allowlist:
 
 ```yaml
 services:
@@ -116,23 +140,38 @@ services:
     pull_policy: build
     restart: always
     ports:
-      - "${PORT:-8000}:8000"
+      - "${PORT:-8000}:${TECHPULSE_LISTEN_PORT:-8000}"
+    environment:
+      - TZ=Asia/Singapore
+      - HOST_URL
+      - PORT
+      - TECHPULSE_LISTEN_PORT=${TECHPULSE_LISTEN_PORT:-8000}
+      - TRUSTED_PROXIES
+      - TECHPULSE_PRIVATE_HTTP_OPT_IN
+      - CRON_SCHEDULE
+      - STORAGE_DIR=/app/data
+      - API_SECRET_KEY
+      - GEMINI_API_KEY
+      - OPENROUTER_API_KEY
+      - TECHPULSE_BOOTSTRAP_TOKEN
+      - TECHPULSE_MFA_ENCRYPTION_KEY
+      - TECHPULSE_PROVIDER_KEY_ENCRYPTION_KEY
     volumes:
-      - /path/on/host/techpulse-data:/app/data
+      - ${TECHPULSE_DATA_DIR:-/path/on/host/techpulse-data}:/app/data
 ```
 
 - **Git URL as build context.** Compose clones the repository at the named ref (`#main`) and builds from it, so the host needs no local copy of the code. Pin a tag or commit (`#v3.5.0`) where a reproducible deployment matters.
-- **Pair it with `pull_policy: build`.** With a `build:` service and no `image:`, `docker compose pull` skips the service and `up -d` reuses the existing image. An orchestrator's "update" action can then report success while deploying nothing. `pull_policy: build` forces a rebuild on every `up`, so an update deploys the latest code. Confirm the deployed version afterwards with `curl -s http://localhost:8000/healthz | jq .version`.
-- **Bind mount in place of the named volume.** Where you want the data directory on a known host path (for backups or inspection), replace `techpulse_data:/app/data` with an absolute host path. Create the directory first and ensure the container user can write to it. Remove the unused top-level `volumes:` entry.
+- **Pair it with `pull_policy: build`.** With a `build:` service and no `image:`, `docker compose pull` skips the service and `up -d` reuses the existing image. `pull_policy: build` forces a rebuild on every `up`, so an update deploys the latest code. Confirm the deployed version afterwards with `curl -s "http://127.0.0.1:${PORT:-8000}/healthz" | jq .version`.
+- **Bind mount in place of the named volume.** Set `TECHPULSE_DATA_DIR` to an absolute host directory path (for backups or inspection). Create the directory first and ensure the container user can write to it.
 
 **Tradeoff:** with `pull_policy: build`, every `up` performs a build and therefore depends on the git host being reachable. A host reboot is not affected, because `restart: always` restarts the container from the existing image without building.
 
 ---
 
 ## 6. Security & Isolation Standard
-- The container runs in an isolated bridge network with zero public ingress ports required.
-- All secrets are injected strictly via container environment variables.
-- Persistent volumes (`techpulse_data`) retain all generated briefings and audio across container restarts.
+- The container runs in an isolated bridge network with no Docker socket mount and no arbitrary host environment inheritance.
+- Only explicitly allowlisted environment variables are passed into the container; installation-owned secrets stay outside `STORAGE_DIR` and must remain distinct.
+- Persistent storage (`STORAGE_DIR=/app/data` backed by `TECHPULSE_DATA_DIR`) retains briefings, audio, settings, and state across container rebuilds.
 
 ## 7. Generation Provenance and Durable Audit Records
 
@@ -352,7 +391,7 @@ provider errors or request URLs with keys when collecting evidence.
 Check runtime health with the existing public endpoint:
 
 ```sh
-curl --fail --silent http://localhost:8000/healthz | jq '{version, status}'
+curl --fail --silent "http://127.0.0.1:${PORT:-8000}/healthz" | jq '{version, status}'
 docker compose ps
 ```
 

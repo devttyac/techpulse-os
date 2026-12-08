@@ -24,10 +24,11 @@ COPY seed_data/ ./seed_data/
 # Persistent data directories
 RUN mkdir -p /app/data/audio /app/data/episodes /app/data/cache
 
+# Default backend listener port; TECHPULSE_LISTEN_PORT selects the runtime listener
 EXPOSE 8000
 
-# Container Healthcheck for automated restart & monitoring
+# Loopback HTTP healthcheck bound to validated TECHPULSE_LISTEN_PORT
 HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
-    CMD curl -f http://localhost:8000/healthz || exit 1
+    CMD ["python", "-m", "src.settings", "healthcheck"]
 
-CMD ["uvicorn", "src.main:app", "--host", "0.0.0.0", "--port", "8000", "--workers", "1"]
+CMD ["python", "-m", "src.settings", "serve"]
