@@ -19,7 +19,7 @@ from urllib.parse import quote
 from src.operations import OperationEvent, OperationPolicy, membership_digest
 
 
-_SCHEMA_VERSION = 5
+_SCHEMA_VERSION = 6
 _APPLICATION_ID = 0x54504F53
 _DIGEST = re.compile(r"[0-9a-f]{64}\Z")
 _TABLES = frozenset({
@@ -30,6 +30,20 @@ _TABLES_V2 = _TABLES | frozenset({"operation_events", "effect_intents", "diagnos
 _TABLES_V3 = _TABLES_V2 | frozenset({"schedule_revisions", "schedule_slots", "run_claims"})
 _TABLES_V4 = _TABLES_V3 | frozenset({"lifecycle_episode_status", "lifecycle_leases", "lifecycle_tombstones"})
 _TABLES_V5 = _TABLES_V4 | frozenset({"provider_credentials"})
+_TABLES_V6 = _TABLES_V5 | frozenset({"chat_attempts", "chat_events"})
+_CHAT_STATES = ("running", "complete", "failed", "cancelled", "timeout", "interrupted")
+_CHAT_STAGES = ("request_saved", "evidence_loaded", "provider_started", "provider_summary",
+                "provider_finished", "validation_started", "terminal")
+_CHAT_STATUSES = ("ok", "failed", "complete", "cancelled", "timeout", "interrupted")
+_CHAT_KINDS = ("application_event", "provider_summary")
+_CHAT_MAX_SUMMARY_CHARS = 2000
+_CHAT_MAX_QUESTION_CHARS = 20000
+_CHAT_REASON = re.compile(r"[A-Za-z0-9_:.;,=/ -]{0,200}\Z")
+_CHAT_SECRET = re.compile(
+    r"(?<![A-Za-z0-9])AIza[0-9A-Za-z_-]{20,}"
+    r"|(?<![A-Za-z0-9])sk-[0-9A-Za-z_-]{16,}"
+    r"|(?<![A-Za-z0-9])Bearer\s+[A-Za-z0-9._~+/=-]{16,}"
+)
 _EXPECTED_COLUMNS = {
     "artifacts": ("artifact_id", "kind", "content_sha256", "byte_length", "metadata_json"),
     "episodes": ("episode_id", "metadata_json"),
@@ -55,11 +69,23 @@ _EXPECTED_COLUMNS = {
                              "intended_effect"),
     "provider_credentials": ("provider", "source", "credential_revision",
                              "key_version", "envelope_json", "updated_at_utc"),
+    "chat_attempts": ("attempt_id", "request_id", "attempt_number", "episode_id",
+                      "client_idempotency_key", "request_digest", "question",
+                      "settings_revision", "registry_revision", "credential_revision",
+                      "state", "generation", "terminal_reason", "created_at_utc",
+                      "terminal_at_utc", "answer_json", "answer_digest", "finish_reason",
+                      "actual_provider", "actual_model", "usage_json", "actual_cost_usd"),
+    "chat_events": ("attempt_id", "sequence", "kind", "stage", "status", "reason",
+                    "observed_at_utc", "text"),
 }
 
 
 class StoreIntegrityError(RuntimeError):
     """The retained store is missing, incompatible, or not trustworthy."""
+
+
+class ChatStateConflict(ValueError):
+    """A chat attempt or event write contradicts retained chat state."""
 
 
 def _json_object(value):
@@ -129,6 +155,8 @@ class StateStore:
             db.executescript(schema_v4)
             schema_v5 = (Path(__file__).parent / "storage" / "schema_v5.sql").read_text(encoding="utf-8")
             db.executescript(schema_v5)
+            schema_v6 = (Path(__file__).parent / "storage" / "schema_v6.sql").read_text(encoding="utf-8")
+            db.executescript(schema_v6)
             db.execute(f"PRAGMA application_id = {_APPLICATION_ID}")
             db.execute(f"PRAGMA user_version = {_SCHEMA_VERSION}")
             db.commit()
@@ -165,6 +193,9 @@ class StateStore:
             if db.execute("PRAGMA user_version").fetchone()[0] == 4:
                 store._migrate_v4()
                 store._verify()
+            if db.execute("PRAGMA user_version").fetchone()[0] == 5:
+                store._migrate_v5()
+                store._verify()
             return store
         except sqlite3.Error as exc:
             raise StoreIntegrityError("retained database is unreadable") from exc
@@ -190,7 +221,7 @@ class StateStore:
                 "SELECT name FROM sqlite_master WHERE type = 'table'")}
             expected = (_TABLES if version == 1 else _TABLES_V2 if version == 2 else
                         _TABLES_V3 if version == 3 else _TABLES_V4 if version == 4 else
-                        _TABLES_V5 if version == 5 else None)
+                        _TABLES_V5 if version == 5 else _TABLES_V6 if version == 6 else None)
             if expected is None or app_id != _APPLICATION_ID or not expected <= tables:
                 raise StoreIntegrityError("retained schema is missing or incompatible")
             for table in expected:
@@ -207,6 +238,8 @@ class StateStore:
                 self._verify_lifecycle()
             if version >= 5:
                 self._verify_provider_credentials()
+            if version >= 6:
+                self._verify_chat()
         except sqlite3.Error as exc:
             raise StoreIntegrityError("retained database failed integrity check") from exc
 
@@ -302,6 +335,37 @@ class StateStore:
         except sqlite3.Error as exc:
             self._db.rollback()
             raise StoreIntegrityError("retained provider credentials migration failed") from exc
+
+    def _migrate_v5(self):
+        """Add chat attempt and event tables atomically without changing v1-v5 records."""
+        schema = (Path(__file__).parent / "storage" / "schema_v6.sql").read_text(encoding="utf-8")
+        try:
+            present = {
+                name for (name,) in self._db.execute(
+                    "SELECT name FROM sqlite_master WHERE type = 'table' "
+                    "AND name IN ('chat_attempts', 'chat_events')")
+            }
+            if present:
+                # Mirrors the v4 step: tables already created by a later release are accepted
+                # only when both exist with the exact expected shape and verify cleanly.
+                if present != {"chat_attempts", "chat_events"}:
+                    raise StoreIntegrityError("retained chat tables are incomplete or obstructed")
+                for table in ("chat_attempts", "chat_events"):
+                    columns = tuple(row[1] for row in self._db.execute(f"PRAGMA table_info({table})"))
+                    if columns != _EXPECTED_COLUMNS[table]:
+                        raise StoreIntegrityError("retained chat table is incompatible")
+                self._verify_chat()
+                self._db.executescript(
+                    "BEGIN IMMEDIATE;\n"
+                    "CREATE UNIQUE INDEX IF NOT EXISTS chat_attempts_one_running_per_request "
+                    "ON chat_attempts (request_id) WHERE state = 'running';\n"
+                    "PRAGMA user_version = 6;\nCOMMIT;")
+            else:
+                self._db.executescript("BEGIN IMMEDIATE;\n" + schema +
+                                       "\nPRAGMA user_version = 6;\nCOMMIT;")
+        except sqlite3.Error as exc:
+            self._db.rollback()
+            raise StoreIntegrityError("retained chat migration failed") from exc
 
     def schema_version(self):
         return self._db.execute("PRAGMA user_version").fetchone()[0]
@@ -519,6 +583,319 @@ class StateStore:
                 )
             self._insert_required_event(event)
             return sorted(by_provider)
+
+    # --- TP20 durable chat attempts and ordered events (schema v6) -------------
+
+    @staticmethod
+    def _chat_instant(value):
+        if not isinstance(value, str):
+            raise ValueError("invalid chat timestamp")
+        try:
+            instant = datetime.fromisoformat(value)
+        except ValueError as exc:
+            raise ValueError("invalid chat timestamp") from exc
+        if instant.utcoffset() is None:
+            raise ValueError("chat timestamp lacks offset")
+        return value
+
+    @staticmethod
+    def _chat_reason(value):
+        if (not isinstance(value, str) or not _CHAT_REASON.fullmatch(value)
+                or _CHAT_SECRET.search(value)):
+            raise ValueError("invalid chat reason")
+        return value
+
+    def _require_chat_schema(self):
+        if self.schema_version() < 6:
+            raise StoreIntegrityError("retained store has no chat state")
+
+    @staticmethod
+    def _chat_row(raw):
+        return dict(zip(_EXPECTED_COLUMNS["chat_attempts"], raw))
+
+    def _chat_select(self, where="", params=()):
+        columns = ", ".join(_EXPECTED_COLUMNS["chat_attempts"])
+        return self._db.execute(
+            f"SELECT {columns} FROM chat_attempts {where} ORDER BY rowid", params).fetchall()
+
+    def _chat_next_sequence(self, attempt_id):
+        return self._db.execute(
+            "SELECT COALESCE(MAX(sequence), 0) + 1 FROM chat_events WHERE attempt_id = ?",
+            (attempt_id,)).fetchone()[0]
+
+    def _chat_insert_event(self, attempt_id, sequence, kind, stage, status, reason, observed, text):
+        self._db.execute(
+            "INSERT INTO chat_events (attempt_id, sequence, kind, stage, status, reason, "
+            "observed_at_utc, text) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            (attempt_id, sequence, kind, stage, status, reason, observed, text))
+
+    def begin_chat_attempt(self, record):
+        """Persist one running attempt and its first event atomically; replay is deduplicated.
+
+        Returns ``(created, row)``. A replay of the same episode and idempotency key
+        returns the stored attempt without writing and never authorizes a second call.
+        """
+        self._require_chat_schema()
+        if not isinstance(record, dict):
+            raise ValueError("chat attempt record must be an object")
+        values = {
+            "attempt_id": _id(record.get("attempt_id")),
+            "request_id": _id(record.get("request_id")),
+            "episode_id": _id(record.get("episode_id")),
+            "client_idempotency_key": _id(record.get("client_idempotency_key")),
+            "credential_revision": record.get("credential_revision"),
+        }
+        digest = record.get("request_digest")
+        question = record.get("question")
+        if not isinstance(digest, str) or not _DIGEST.fullmatch(digest):
+            raise ValueError("invalid chat request digest")
+        if (not isinstance(question, str) or not question.strip() or "\x00" in question
+                or len(question) > _CHAT_MAX_QUESTION_CHARS or _CHAT_SECRET.search(question)):
+            raise ValueError("invalid chat question")
+        if not isinstance(values["credential_revision"], str) or len(values["credential_revision"]) > 256:
+            raise ValueError("invalid chat credential revision")
+        for key in ("attempt_number", "settings_revision", "registry_revision"):
+            if type(record.get(key)) is not int or record[key] < (1 if key == "attempt_number" else 0):
+                raise ValueError(f"invalid chat {key}")
+            values[key] = record[key]
+        created = self._chat_instant(record.get("created_at_utc"))
+        with self._transaction():
+            existing = self._chat_select(
+                "WHERE episode_id = ? AND client_idempotency_key = ?",
+                (values["episode_id"], values["client_idempotency_key"]))
+            if existing:
+                row = self._chat_row(existing[0])
+                if (row["attempt_id"] != values["attempt_id"] or row["request_digest"] != digest
+                        or row["request_id"] != values["request_id"]):
+                    raise ChatStateConflict("idempotency_key_conflict")
+                return False, row
+            if self._db.execute("SELECT 1 FROM chat_attempts WHERE attempt_id = ?",
+                                (values["attempt_id"],)).fetchone():
+                raise ChatStateConflict("attempt_id_conflict")
+            if self._db.execute("SELECT 1 FROM chat_attempts WHERE request_id = ? AND state = 'running'",
+                                (values["request_id"],)).fetchone():
+                raise ChatStateConflict("attempt_already_running")
+            if self._db.execute("SELECT 1 FROM chat_attempts WHERE request_id = ? AND attempt_number = ?",
+                                (values["request_id"], values["attempt_number"])).fetchone():
+                raise ChatStateConflict("attempt_number_conflict")
+            self._db.execute(
+                "INSERT INTO chat_attempts (attempt_id, request_id, attempt_number, episode_id, "
+                "client_idempotency_key, request_digest, question, settings_revision, "
+                "registry_revision, credential_revision, state, generation, created_at_utc) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'running', 1, ?)",
+                (values["attempt_id"], values["request_id"], values["attempt_number"],
+                 values["episode_id"], values["client_idempotency_key"], digest, question,
+                 values["settings_revision"], values["registry_revision"],
+                 values["credential_revision"], created))
+            self._chat_insert_event(values["attempt_id"], 1, "application_event",
+                                    "request_saved", "ok", "", created, None)
+            return True, self._chat_row(self._chat_select(
+                "WHERE attempt_id = ?", (values["attempt_id"],))[0])
+
+    def append_chat_event(self, attempt_id, expected_generation, sequence, kind, stage, status,
+                          reason, text, observed_at_utc):
+        """Append one ordered event under a generation compare-and-set.
+
+        Returns ``written``, ``duplicate`` (identical event already stored) or ``late``
+        (the attempt is terminal or its generation moved on; nothing is written).
+        """
+        self._require_chat_schema()
+        _id(attempt_id)
+        if (type(expected_generation) is not int or expected_generation < 1
+                or type(sequence) is not int or sequence < 1):
+            raise ValueError("invalid chat event position")
+        if (kind not in _CHAT_KINDS or stage not in _CHAT_STAGES or status not in _CHAT_STATUSES
+                or stage == "terminal"):
+            raise ValueError("invalid chat event vocabulary")
+        self._chat_reason(reason)
+        observed = self._chat_instant(observed_at_utc)
+        if kind == "provider_summary":
+            if (stage != "provider_summary" or not isinstance(text, str) or not text.strip()
+                    or "\x00" in text or len(text) > _CHAT_MAX_SUMMARY_CHARS
+                    or _CHAT_SECRET.search(text)):
+                raise ValueError("invalid provider summary text")
+        elif stage == "provider_summary" or text is not None:
+            raise ValueError("application event cannot carry text")
+        with self._transaction():
+            row = self._db.execute(
+                "SELECT state, generation FROM chat_attempts WHERE attempt_id = ?",
+                (attempt_id,)).fetchone()
+            if row is None:
+                raise ChatStateConflict("unknown_attempt")
+            stored = self._db.execute(
+                "SELECT kind, stage, status, reason, text FROM chat_events "
+                "WHERE attempt_id = ? AND sequence = ?", (attempt_id, sequence)).fetchone()
+            if stored is not None and stored == (kind, stage, status, reason, text):
+                return "duplicate"
+            if row[0] != "running" or row[1] != expected_generation:
+                return "late"
+            if stored is not None:
+                raise ChatStateConflict("event_sequence_conflict")
+            if sequence != self._chat_next_sequence(attempt_id):
+                raise ChatStateConflict("event_sequence_gap")
+            self._chat_insert_event(attempt_id, sequence, kind, stage, status, reason, observed, text)
+            return "written"
+
+    def _chat_terminal_locked(self, attempt_id, state, reason, observed, expected_generation,
+                              answer_json=None, answer_digest=None, finish_reason=None,
+                              actual_provider=None, actual_model=None, usage_json=None,
+                              actual_cost_usd=None):
+        guard = "state = 'running'"
+        params = [state, reason, observed, answer_json, answer_digest, finish_reason,
+                  actual_provider, actual_model, usage_json, actual_cost_usd, attempt_id]
+        if expected_generation is not None:
+            guard += " AND generation = ?"
+            params.append(expected_generation)
+        cursor = self._db.execute(
+            "UPDATE chat_attempts SET state = ?, generation = generation + 1, "
+            "terminal_reason = ?, terminal_at_utc = ?, answer_json = ?, answer_digest = ?, "
+            "finish_reason = ?, actual_provider = ?, actual_model = ?, usage_json = ?, "
+            "actual_cost_usd = ? WHERE attempt_id = ? AND " + guard, params)
+        if cursor.rowcount != 1:
+            return False
+        self._chat_insert_event(attempt_id, self._chat_next_sequence(attempt_id),
+                                "application_event", "terminal", state, reason, observed, None)
+        return True
+
+    def finish_chat_attempt(self, attempt_id, expected_generation, *, answer_json, answer_digest,
+                            finish_reason, actual_provider, actual_model, usage_json,
+                            actual_cost_usd, observed_at_utc, reason="validated"):
+        """Compare-and-set a running attempt to ``complete`` with its validated result."""
+        self._require_chat_schema()
+        _id(attempt_id)
+        if type(expected_generation) is not int or expected_generation < 1:
+            raise ValueError("invalid chat generation")
+        self._chat_reason(reason)
+        observed = self._chat_instant(observed_at_utc)
+        answer = _read_json_object(answer_json) if isinstance(answer_json, str) else None
+        if (answer is None or not isinstance(answer_digest, str) or not _DIGEST.fullmatch(answer_digest)
+                or answer.get("answer_digest") != answer_digest or answer.get("status") != "validated"
+                or answer.get("attempt_id") != attempt_id):
+            raise ValueError("chat result does not match its validated answer")
+        for value in (finish_reason, actual_provider, actual_model, usage_json, actual_cost_usd):
+            if not isinstance(value, str) or not value:
+                raise ValueError("complete chat attempt lacks provider result")
+        _read_json_object(usage_json)
+        with self._transaction():
+            row = self._db.execute(
+                "SELECT episode_id FROM chat_attempts WHERE attempt_id = ?", (attempt_id,)).fetchone()
+            if row is None:
+                raise ChatStateConflict("unknown_attempt")
+            if answer.get("episode_id") != row[0]:
+                raise ChatStateConflict("answer_episode_mismatch")
+            return self._chat_terminal_locked(
+                attempt_id, "complete", reason, observed, expected_generation,
+                answer_json, answer_digest, finish_reason, actual_provider, actual_model,
+                usage_json, actual_cost_usd)
+
+    def mark_chat_terminal(self, attempt_id, state, reason, observed_at_utc, *,
+                           expected_generation=None, finish_reason=None, actual_provider=None,
+                           actual_model=None, usage_json=None, actual_cost_usd=None):
+        """Compare-and-set a running attempt to a non-complete terminal state.
+
+        Returns ``False`` without writing when the attempt is no longer running (or its
+        generation moved on), so a late writer can never overwrite a newer state.
+        """
+        self._require_chat_schema()
+        _id(attempt_id)
+        if state not in _CHAT_STATES or state in ("running", "complete"):
+            raise ValueError("invalid chat terminal state")
+        if not reason:
+            raise ValueError("terminal chat state requires a reason")
+        self._chat_reason(reason)
+        observed = self._chat_instant(observed_at_utc)
+        if expected_generation is not None and (
+                type(expected_generation) is not int or expected_generation < 1):
+            raise ValueError("invalid chat generation")
+        for value in (finish_reason, actual_provider, actual_model, usage_json, actual_cost_usd):
+            if value is not None and (not isinstance(value, str) or not value):
+                raise ValueError("invalid observed provider field")
+        with self._transaction():
+            if self._db.execute("SELECT 1 FROM chat_attempts WHERE attempt_id = ?",
+                                (attempt_id,)).fetchone() is None:
+                raise ChatStateConflict("unknown_attempt")
+            return self._chat_terminal_locked(
+                attempt_id, state, reason, observed, expected_generation, None, None,
+                finish_reason, actual_provider, actual_model, usage_json, actual_cost_usd)
+
+    def read_chat_attempts(self, *, episode_id=None, request_id=None, attempt_id=None):
+        if self.schema_version() < 6:
+            return []
+        clauses, params = [], []
+        for column, value in (("episode_id", episode_id), ("request_id", request_id),
+                              ("attempt_id", attempt_id)):
+            if value is not None:
+                clauses.append(f"{column} = ?")
+                params.append(_id(value))
+        where = ("WHERE " + " AND ".join(clauses)) if clauses else ""
+        return [self._chat_row(raw) for raw in self._chat_select(where, params)]
+
+    def read_chat_events(self, attempt_id):
+        if self.schema_version() < 6:
+            return []
+        rows = self._db.execute(
+            "SELECT attempt_id, sequence, kind, stage, status, reason, observed_at_utc, text "
+            "FROM chat_events WHERE attempt_id = ? ORDER BY sequence", (_id(attempt_id),))
+        return [dict(zip(_EXPECTED_COLUMNS["chat_events"], raw)) for raw in rows]
+
+    def reconcile_interrupted_chat_attempts(self, observed_at_utc):
+        """Mark every stale running attempt ``interrupted``; no provider call, no retry."""
+        self._require_chat_schema()
+        observed = self._chat_instant(observed_at_utc)
+        interrupted = []
+        with self._transaction():
+            for (attempt_id,) in self._db.execute(
+                    "SELECT attempt_id FROM chat_attempts WHERE state = 'running' ORDER BY rowid"
+            ).fetchall():
+                if self._chat_terminal_locked(attempt_id, "interrupted", "process_restart",
+                                              observed, None):
+                    interrupted.append(attempt_id)
+        return interrupted
+
+    def _verify_chat(self):
+        for raw in self._chat_select():
+            row = self._chat_row(raw)
+            attempt_id, state, generation = row["attempt_id"], row["state"], row["generation"]
+            if (state not in _CHAT_STATES or type(generation) is not int
+                    or generation != (1 if state == "running" else 2)):
+                raise StoreIntegrityError("chat attempt state or generation is invalid")
+            try:
+                self._chat_instant(row["created_at_utc"])
+                if state != "running":
+                    self._chat_instant(row["terminal_at_utc"])
+                    self._chat_reason(row["terminal_reason"])
+            except ValueError as exc:
+                raise StoreIntegrityError("chat attempt timestamp or reason is invalid") from exc
+            if state == "complete":
+                answer = _read_json_object(row["answer_json"])
+                if (answer.get("status") != "validated"
+                        or answer.get("answer_digest") != row["answer_digest"]
+                        or answer.get("attempt_id") != attempt_id
+                        or answer.get("request_id") != row["request_id"]
+                        or answer.get("episode_id") != row["episode_id"]):
+                    raise StoreIntegrityError("complete chat attempt lacks a verified result")
+                _read_json_object(row["usage_json"])
+            elif row["answer_json"] is not None or row["answer_digest"] is not None:
+                raise StoreIntegrityError("incomplete chat attempt retains an answer")
+            events = self._db.execute(
+                "SELECT sequence, kind, stage, status, reason, text FROM chat_events "
+                "WHERE attempt_id = ? ORDER BY sequence", (attempt_id,)).fetchall()
+            if [event[0] for event in events] != list(range(1, len(events) + 1)) or not events:
+                raise StoreIntegrityError("chat event sequence is not contiguous")
+            if events[0][2] != "request_saved":
+                raise StoreIntegrityError("chat events do not start at the saved request")
+            terminal = [event for event in events if event[2] == "terminal"]
+            if state == "running":
+                if terminal:
+                    raise StoreIntegrityError("running chat attempt has a terminal event")
+            elif (len(terminal) != 1 or events[-1][2] != "terminal"
+                  or terminal[0][3] != state or terminal[0][4] != row["terminal_reason"]):
+                raise StoreIntegrityError("chat terminal event contradicts attempt state")
+            for _, kind, stage, _, _, text in events:
+                if kind == "provider_summary" and (
+                        stage != "provider_summary" or text is None
+                        or len(text) > _CHAT_MAX_SUMMARY_CHARS):
+                    raise StoreIntegrityError("chat provider summary is invalid")
 
     def close(self):
         self._db.close()
