@@ -136,6 +136,9 @@ jobs:
       - name: TP38 managed provider-key envelope, separation, rotation, and route checks
         run: python tests/test_provider_key_envelope.py
 
+      - name: TP25 generic deployment config, preflight, serve, and healthcheck checks
+        run: python tests/test_deployment_config.py
+
       - name: Run URL Provenance Unit Tests
         run: |
           python tests/test_url_provenance.py
