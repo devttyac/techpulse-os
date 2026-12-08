@@ -42,8 +42,16 @@ from functools import wraps
 from mutagen.mp3 import MP3
 from mutagen import MutagenError
 from src.legacy_reader import project_retained_episode
-from src.settings import (SettingsConflict, SettingsIntegrityError, SettingsService,
-                          SettingsValidationError)
+from src.settings import (
+    DeploymentConfigError,
+    SettingsConflict,
+    SettingsIntegrityError,
+    SettingsService,
+    SettingsValidationError,
+    resolve_configured_app_base,
+    resolve_runtime_storage_dir,
+    run_listener_serve,
+)
 from src.provider_keys import ProviderKeyCryptoError, ProviderKeyError
 from src.run_coordinator import RunCoordinator
 from src.state_store import StateStore, StoreIntegrityError
@@ -71,7 +79,10 @@ logger = logging.getLogger("techpulse.main")
 
 APP_VERSION = "3.5.0"
 
-STORAGE_DIR = os.getenv("STORAGE_DIR", os.path.join(os.path.dirname(__file__), "..", "data"))
+_DEFAULT_LOCAL_STORAGE_DIR = os.path.abspath(
+    os.path.join(os.path.dirname(__file__), "..", "data")
+)
+STORAGE_DIR = resolve_runtime_storage_dir(os.environ, default=_DEFAULT_LOCAL_STORAGE_DIR)
 EPISODES_DIR = os.path.join(STORAGE_DIR, "episodes")
 AUDIO_DIR = os.path.join(STORAGE_DIR, "audio")
 STATIC_DIR = os.path.join(os.path.dirname(__file__), "..", "static")
@@ -1291,7 +1302,10 @@ async def serve_audio(filename: str):
 
 @app.get("/feed.xml")
 async def podcast_rss(request: Request):
-    host_url = os.getenv("HOST_URL", str(request.base_url).rstrip("/"))
+    try:
+        host_url = resolve_configured_app_base(os.environ)
+    except DeploymentConfigError as exc:
+        raise HTTPException(status_code=503, detail=exc.reason) from exc
     
     rss = ET.Element("rss", {
         "version": "2.0",
@@ -1880,5 +1894,4 @@ if os.path.exists(STATIC_DIR):
     app.mount("/", StaticFiles(directory=STATIC_DIR, html=True), name="static")
 
 if __name__ == "__main__":
-    import uvicorn
-    uvicorn.run("main:app", host="0.0.0.0", port=8000, reload=True)
+    run_listener_serve()

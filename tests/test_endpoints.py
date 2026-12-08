@@ -21,6 +21,7 @@ TEST_API_KEY = "test-key-for-endpoint-suite"
 _TMP_STORAGE = tempfile.mkdtemp(prefix="techpulse-endpoints-test-")
 os.environ["STORAGE_DIR"] = _TMP_STORAGE
 os.environ["API_SECRET_KEY"] = TEST_API_KEY
+os.environ["HOST_URL"] = "https://feed.example.test"
 os.environ["PYTHON_DOTENV_DISABLED"] = "1"
 os.environ["GEMINI_API_KEY"] = ""
 
@@ -151,6 +152,18 @@ async def run_asgi_tests():
         assert '<psc:chapters' in r_feed.text
         assert '<pubDate>' in r_feed.text
         assert 'enclosure' in r_feed.text
+        assert 'https://feed.example.test/' in r_feed.text
+        for bad_host_env in (
+            {"HOST_URL": ""},
+            {"HOST_URL": "http://public.example.com"},
+            {"HOST_URL": "https://feed.example.test/subpath"},
+        ):
+            with patch.dict(os.environ, bad_host_env):
+                r_bad_feed = await client.get("/feed.xml")
+                assert r_bad_feed.status_code == 503, (
+                    f"/feed.xml must fail closed without request.base_url fallback for {bad_host_env}"
+                )
+                assert "http://test" not in r_bad_feed.text
         print(f"✓ /feed.xml returned valid RSS 2.0 Podcast XML with RFC 822 pubDate ({len(r_feed.text)} bytes)")
 
         # New sparse episodes expose gaps and never serve stale empty-domain clips.
