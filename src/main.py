@@ -24,7 +24,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import HTMLResponse, JSONResponse, Response, FileResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 
 from src.ingestion import ingest_all_domains, DOMAIN_FEEDS
@@ -61,6 +61,13 @@ from src.article_export import ArticleExportError, prepare_episode_export
 from src.audio_contracts import validate_main_audio_store_metadata
 from src.tts_engine import verify_decoded_audio_bytes
 from src.state_store import StateStore, StoreIntegrityError
+from src.episode_projection import (
+    EpisodeProjectionError,
+    list_managed_episode_summaries,
+    project_managed_episode,
+    read_episode_chat_history,
+    safe_url as _safe_url,
+)
 from src.lifecycle import LifecycleService, measure_storage
 from src.auth import (
     ABSOLUTE_TIMEOUT_SECONDS,
@@ -448,30 +455,12 @@ def get_storage_stats(retention_limit: Optional[int] = None) -> Dict[str, Any]:
     cfg = load_config() if retention_limit is None else {"max_episodes_retained": retention_limit}
     return {**measured, "max_episodes_retained": cfg.get("max_episodes_retained", 14)}
 
-def _safe_url(value: Any) -> str:
-    """Return value only if it is an absolute http(s) URL; otherwise an empty string.
-
-    Blocks javascript:, data:, file: and other schemes from reaching href attributes.
-    Callers must still html.escape() the result when interpolating into HTML.
-    """
-    if not isinstance(value, str):
-        return ""
-    candidate = value.strip()
-    if not candidate:
-        return ""
-    try:
-        parsed = urlparse(candidate)
-    except ValueError:
-        return ""
-    try:
-        if (parsed.scheme.lower() in ('http', 'https') and parsed.hostname
-                and parsed.username is None and parsed.password is None
-                and not any(c.isspace() or ord(c) < 32 or ord(c) == 127 for c in candidate)
-                and '\\' not in candidate and (parsed.port is None or 0 < parsed.port <= 65535)):
-            return candidate
-    except ValueError:
-        return ''
-    return ""
+def _episode_sort_number(episode: Dict[str, Any]) -> int:
+    num = episode.get("episode_number")
+    if type(num) is int:
+        return num
+    match = re.fullmatch(r"ep-([0-9]+)", str(episode.get("id", "")))
+    return int(match.group(1)) if match else 0
 
 def get_sorted_episode_files() -> List[str]:
     def sort_key(filename: str) -> int:
@@ -806,7 +795,15 @@ async def run_daily_pipeline(*, run_record=None):
 
 class ChatRequest(BaseModel):
     query: str
-    episode_id: Optional[str] = "ep-142"
+    episode_id: str = Field(min_length=1)
+
+    @field_validator("episode_id")
+    @classmethod
+    def _validate_episode_id(cls, value: str) -> str:
+        cleaned = value.strip()
+        if not cleaned or cleaned.lower() == "unknown":
+            raise ValueError("episode_id is required")
+        return cleaned
 
 @app.get("/healthz")
 async def health_check():
@@ -828,24 +825,47 @@ async def health_check():
 
 @app.get("/api/episodes")
 async def get_episodes(auth: bool = Depends(require_auth)):
-    episodes = []
+    by_id: Dict[str, Dict[str, Any]] = {}
+    managed_ids: set[str] = set()
+    state_root = os.path.join(STORAGE_DIR, "state")
+    if os.path.isdir(state_root):
+        try:
+            managed_summaries, managed_ids = await run_in_threadpool(
+                list_managed_episode_summaries, state_root
+            )
+            by_id.update(managed_summaries)
+        except EpisodeProjectionError as exc:
+            if exc.status_code == 503:
+                raise HTTPException(
+                    status_code=503, detail=exc.detail, headers={"Retry-After": "5"}
+                ) from exc
+            logger.warning("Managed episode listing unavailable (%s)", exc.code)
     for f in get_sorted_episode_files():
         episode_id = f[:-5]
+        if episode_id in managed_ids:
+            continue
         try:
             with open(os.path.join(EPISODES_DIR, f), "r") as fp:
                 saved = json.load(fp)
             if not isinstance(saved, dict) or saved.get("id") != episode_id:
                 raise ValueError("retained episode identity mismatch")
-            episodes.append(_retained_episode_view(saved))
+            by_id[episode_id] = _retained_episode_view(saved)
         except (OSError, ValueError, TypeError) as exc:
             # Keep the retained identifier visible without inventing metadata
             # or downgrading a malformed captured record to never-captured.
             logger.warning("Retained episode %s unavailable (%s)", episode_id, type(exc).__name__)
-            episodes.append({"id": episode_id, "audio_url": "",
-                             "legacy_compatibility": {"schema_version": 1,
-                                 "provenance": "unknown", "evidence": "unavailable",
-                                 "full_article_features": "unavailable",
-                                 "reason": "Retained episode record unreadable or invalid"}})
+            by_id[episode_id] = {
+                "id": episode_id,
+                "audio_url": "",
+                "legacy_compatibility": {
+                    "schema_version": 1,
+                    "provenance": "unknown",
+                    "evidence": "unavailable",
+                    "full_article_features": "unavailable",
+                    "reason": "Retained episode record unreadable or invalid",
+                },
+            }
+    episodes = sorted(by_id.values(), key=_episode_sort_number, reverse=True)
     return {"episodes": episodes}
 
 async def get_episode_detail(episode_id: str, auth: bool = Depends(require_auth)):
@@ -867,11 +887,52 @@ async def get_episode_detail(episode_id: str, auth: bool = Depends(require_auth)
 
 @app.get("/api/episodes/{episode_id}")
 async def read_episode_detail(episode_id: str, auth: bool = Depends(require_auth)):
+    if not re.fullmatch(r"ep-[0-9]+", episode_id):
+        raise HTTPException(status_code=404, detail="Episode not found")
+    state_root = os.path.join(STORAGE_DIR, "state")
+    if os.path.isdir(state_root):
+        try:
+            projected = await run_in_threadpool(project_managed_episode, state_root, episode_id)
+        except EpisodeProjectionError as exc:
+            headers = {"Retry-After": "5"} if exc.status_code == 503 else None
+            raise HTTPException(status_code=exc.status_code, detail=exc.detail, headers=headers) from exc
+        if projected is not None:
+            return projected
     saved = await get_episode_detail(episode_id, auth)
     try:
         return _retained_episode_view(saved)
     except (ValueError, TypeError):
         raise HTTPException(status_code=409, detail="Retained episode manifest or provenance invalid")
+
+
+@app.get("/api/episodes/{episode_id}/chat")
+async def read_episode_chat(episode_id: str, auth: bool = Depends(require_auth)):
+    if not re.fullmatch(r"ep-[0-9]+", episode_id):
+        raise HTTPException(status_code=404, detail="Episode not found")
+    state_root = os.path.join(STORAGE_DIR, "state")
+    chat_view = None
+    managed_present = False
+    if os.path.isdir(state_root):
+        try:
+            chat_view, managed_present = await run_in_threadpool(
+                read_episode_chat_history, state_root, episode_id
+            )
+        except EpisodeProjectionError as exc:
+            headers = {"Retry-After": "5"} if exc.status_code == 503 else None
+            raise HTTPException(status_code=exc.status_code, detail=exc.detail, headers=headers) from exc
+        if managed_present:
+            return chat_view
+    await get_episode_detail(episode_id, auth)
+    if chat_view is not None:
+        return chat_view
+    return {
+        "episode_id": episode_id,
+        "history_complete": True,
+        "completed_turns": [],
+        "open_attempts": [],
+        "attempts": [],
+        "events_by_attempt": {},
+    }
 
 @app.post("/api/chat")
 async def chat_endpoint(req: ChatRequest, auth: bool = Depends(require_auth)):
@@ -1765,9 +1826,10 @@ async def serve_root():
         )
     raise HTTPException(status_code=404, detail="Frontend index.html not found")
 
-# Mount SPA Static Frontend
+# Mount SPA Static Assets & Frontend
 if os.path.exists(STATIC_DIR):
-    app.mount("/", StaticFiles(directory=STATIC_DIR, html=True), name="static")
+    app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
+    app.mount("/", StaticFiles(directory=STATIC_DIR, html=True), name="static_root")
 
 if __name__ == "__main__":
     run_listener_serve()

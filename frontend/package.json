@@ -1,0 +1,13 @@
+{
+  "name": "techpulse-os-frontend",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Pinned local Tailwind CSS v3.4 build for TechPulse OS",
+  "scripts": {
+    "build:css": "npx tailwindcss -c ./tailwind.config.js -i ./src/input.css -o ../static/styles.css --minify",
+    "check:css": "npx tailwindcss -c ./tailwind.config.js -i ./src/input.css --minify"
+  },
+  "devDependencies": {
+    "tailwindcss": "3.4.17"
+  }
+}
