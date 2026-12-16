@@ -344,8 +344,125 @@ def _live_claim_matches(active):
         return False
 
 
+def _worker_stopped(active):
+    """True only with proof the claimed worker is gone; None when uncertain."""
+    try:
+        if active["boot_id"] != _boot_id():
+            return True
+    except RunOwnershipUnknown:
+        return None
+    pid = active["process_id"]
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return True
+    except (PermissionError, OSError):
+        return None
+    try:
+        return active["process_start"] != _process_start(pid)
+    except RunOwnershipUnknown:
+        return None
+
+
+def _record_interrupted_health(storage_root, run_id):
+    """Best effort: show the stopped attempt as unfinished/interrupted, never as a completed check."""
+    try:
+        from src.content_availability import (finish_stage_attempt, load_source_health,
+                                              record_stage_outcome, save_source_health)
+        at = datetime.now(timezone.utc).isoformat()
+        snapshot = record_stage_outcome(load_source_health(storage_root), run_id, at, "discovery",
+                                        "unfinished", "interrupted", completed=False)
+        save_source_health(storage_root, finish_stage_attempt(snapshot, run_id, at, "interrupted"))
+    except Exception:
+        pass
+
+
+def reconcile_unfinished_runs(storage_root):
+    """Close a retained claim only after proving its worker stopped (TP-REQ-020).
+
+    A held run lock, a matching live process, or any unprovable identity leaves
+    every record untouched. Nothing is resumed or retried. A publication that
+    committed before the stop keeps its episode and coverage and closes the run
+    as completed; any other stop is recorded as interrupted with no episode,
+    join, or coverage written.
+    """
+    from src.operations import OperationEvent
+    from src.state_store import StateStore, StoreIntegrityError
+    state_root = Path(storage_root) / "state"
+    try:
+        lease = acquire_run_lock(state_root)
+    except RunBusy:
+        return {"status": "blocked", "reason": "active_worker_lock"}
+    except (RunOwnershipUnknown, OSError) as exc:
+        return {"status": "blocked", "reason": type(exc).__name__}
+    try:
+        with StateStore.open(state_root) as store:
+            active = store.active_run()
+            if active is None:
+                return {"status": "clean", "reason": "no_unfinished_run"}
+            if _worker_stopped(active) is not True:
+                return {"status": "blocked", "reason": "uncertain_worker_or_publication",
+                        "run_id": active["run_id"]}
+            run_id = active["run_id"]
+            committed = None
+            for episode_id in store.active_episode_ids():
+                episode = store.episode(episode_id)
+                if episode is not None and episode["metadata"].get("run_id") == run_id:
+                    committed = episode_id
+                    break
+            status = "completed" if committed else "interrupted"
+            context = active["context"]
+            slot = context.get("slot") if isinstance(context, dict) else None
+            event_context = None
+            trigger = context.get("trigger", "recovery") if isinstance(context, dict) else "recovery"
+            if trigger == "scheduled" and isinstance(slot, dict):
+                event_context = RunCoordinator._event_context(slot)
+                event_context["actual_started"] = active["claimed_utc"]
+                event_context["actual_finished"] = datetime.now(timezone.utc).isoformat()
+            event = OperationEvent.build(
+                "run", run_id, "result",
+                {"run_id": run_id, "trigger": trigger, "outcome": status},
+                component="pipeline", context=event_context)
+            for operation in store.pending_operations():
+                if operation["metadata"].get("run_id") == run_id:
+                    store.finish_operation(operation["id"], "completed" if committed else "interrupted")
+            if not store.finish_run(run_id, active["nonce"], status, result_event=event):
+                return {"status": "blocked", "reason": "run_claim_changed", "run_id": run_id}
+            if status == "interrupted":
+                _record_interrupted_health(storage_root, run_id)
+            return {"status": "reconciled", "run_id": run_id, "outcome": status,
+                    "episode_id": committed}
+    except (StoreIntegrityError, ValueError, OSError) as exc:
+        return {"status": "blocked", "reason": type(exc).__name__}
+    finally:
+        lease.close()
+
+
+async def execute_coordinated_run(storage_root, run_id, *, stages=None, diagnostics=None,
+                                  post_publication=None):
+    """Run the Phase 2-4 join under the context frozen in this run's claim."""
+    from src.publication_pipeline import (PublicationBlocked, PublicationOutcome, RunContext,
+                                          default_stages, run_publication)
+    from src.state_store import StateStore, StoreIntegrityError
+    root = Path(storage_root)
+    try:
+        with StateStore.open(root / "state") as store:
+            active = store.active_run()
+            if active is None or active["run_id"] != run_id:
+                return PublicationOutcome("failed", "run_not_claimed")
+            context = RunContext.from_claim(run_id, active["context"])
+            return await run_publication(
+                store, context, stages or default_stages(), diagnostics=diagnostics,
+                episodes_dir=root / "episodes", post_publication=post_publication)
+    except (PublicationBlocked, StoreIntegrityError, OSError):
+        return PublicationOutcome("failed", "retained_run_state_unavailable")
+
+
 class RunCoordinator:
     """Start a separate, lock-inheriting worker only after a durable claim."""
+
+    def reconcile_unfinished_runs(self):
+        return reconcile_unfinished_runs(self.root)
 
     def __init__(self, storage_root, *, worker_command=None):
         self.root = Path(storage_root).resolve()
