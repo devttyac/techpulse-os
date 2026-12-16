@@ -59,11 +59,14 @@ async def run_asgi_tests():
         print(f"✓ /api/episodes/ep-142 returned: '{ep['title'][:35]}...'")
 
         # 4. Test /api/chat
+        assert app_main.ChatRequest.model_fields["episode_id"].is_required() is True
         with patch.object(app_main, "process_grounded_chat", new_callable=AsyncMock) as legacy_chat:
+            r_missing_ep = await client.post("/api/chat", json={"query": "Explain SPIFFE in banking"})
+            assert r_missing_ep.status_code == 422, f"Missing episode_id must return 422: {r_missing_ep.status_code}"
             r_chat = await client.post("/api/chat", json={"query": "Explain SPIFFE in banking", "episode_id": "ep-142"})
             assert r_chat.status_code == 503, f"Unapproved chat must be blocked: {r_chat.status_code}"
             legacy_chat.assert_not_awaited()
-        print("✓ /api/chat blocks unapproved legacy model/provider calls")
+        print("✓ /api/chat requires episode_id (no ep-142 default) and blocks unapproved legacy model/provider calls")
 
         # 5. Summary exports are retired; saved full articles export only as a prevalidated ZIP.
         r_export_json = await client.post("/api/export-vault", json={"episode_id": "ep-142"})
@@ -403,13 +406,19 @@ async def run_asgi_tests():
             blob.write_bytes(original_blob)
         print("✓ ZIP export streams only prevalidated saved full articles; corruption fails the whole archive")
 
-        # 8. Test Static SPA Root
+        # 8. Test Static SPA Root and /static mount
         r_root = await client.get("/")
         assert r_root.status_code == 200, f"Static SPA failed: {r_root.status_code}"
         assert "TechPulse" in r_root.text
-        assert "Podcast RSS Feed" in r_root.text
-        assert "podcast-rss-modal" in r_root.text
-        print(f"✓ GET / returned SPA HTML with podcast modal and audio binds ({len(r_root.text)} bytes)")
+        assert "Podcast RSS Feed" not in r_root.text
+        assert "podcast-rss-modal" not in r_root.text
+        r_css = await client.get("/static/styles.css")
+        assert r_css.status_code == 200, f"/static/styles.css failed: {r_css.status_code}"
+        r_js = await client.get("/static/js/api.js")
+        assert r_js.status_code == 200, f"/static/js/api.js failed: {r_js.status_code}"
+        r_eps_js = await client.get("/static/js/episodes.js")
+        assert r_eps_js.status_code == 200, f"/static/js/episodes.js failed: {r_eps_js.status_code}"
+        print(f"✓ GET / returned SPA HTML without retired podcast modal and served /static/* assets ({len(r_root.text)} bytes)")
 
     print("\n=======================================================")
     print("ALL ASGI FASTAPI ENDPOINTS VERIFIED 100%")

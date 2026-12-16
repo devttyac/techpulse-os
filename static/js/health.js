@@ -1,0 +1,350 @@
+/**
+ * TechPulse OS — Recorded Per-Stage Source Health & Manual Refresh Controls (TP29, TP40)
+ * Strictly separates latest attempt, last completed check, and selected episode coverage.
+ * Reading health never triggers acquisition or LLM calls.
+ */
+(function (global) {
+  'use strict';
+
+  const STAGE_ORDER = ['discovery', 'transport', 'admission', 'curation', 'generation'];
+  let pollTimer = null;
+
+  function el(id) {
+    return global.document ? global.document.getElementById(id) : null;
+  }
+
+  function apiFetchFn() {
+    const tp = global.TechPulse || {};
+    if (tp.api && typeof tp.api.apiFetch === 'function') return tp.api.apiFetch;
+    return global.apiFetch;
+  }
+
+  function escapeHtmlFn() {
+    const tp = global.TechPulse || {};
+    if (tp.api && typeof tp.api.escapeHtml === 'function') return tp.api.escapeHtml;
+    if (typeof global.escapeHtml === 'function') return global.escapeHtml;
+    return (s) => String(s == null ? '' : s)
+      .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;').replace(/'/g, '&#039;');
+  }
+
+  function formatSummary(health) {
+    const status = health.status || 'unknown';
+    const total = Number.isInteger(health.total_sources) ? health.total_sources : 0;
+    const avail = Number.isInteger(health.available_sources) ? health.available_sources : 0;
+    if (status === 'disabled') {
+      return 'Source health: Disabled (' + (health.reason || 'discovery disabled pending readiness') + ')';
+    }
+    if (status === 'not_checked') {
+      return 'Source health: Not yet checked (' + total + ' configured editions)';
+    }
+    if (status === 'healthy') {
+      return 'Source health: Healthy (' + avail + '/' + total + ' sources checked)';
+    }
+    if (status === 'partial') {
+      return 'Source health: Partial (' + avail + '/' + total + ' sources available)';
+    }
+    if (status === 'unavailable') {
+      return 'Source health: Unavailable (0/' + total + ' sources available)';
+    }
+    if (status === 'cancelled') {
+      return 'Source health: Latest attempt cancelled';
+    }
+    return 'Source health: Unknown' + (health.reason ? ' (' + health.reason + ')' : '');
+  }
+
+  function renderStageRows(container, health) {
+    if (!container) return;
+    const stages = health.stages && typeof health.stages === 'object' ? health.stages : {};
+    const doc = global.document;
+    if (doc && typeof doc.createElement === 'function') {
+      if (typeof container.replaceChildren === 'function') container.replaceChildren();
+      else container.innerHTML = '';
+
+      STAGE_ORDER.forEach((stageName) => {
+        const entry = stages[stageName] && typeof stages[stageName] === 'object'
+          ? stages[stageName]
+          : { state: 'never_checked', reason: null, checked_at: null, run_id: null };
+        const row = doc.createElement('div');
+        row.className = 'flex items-center justify-between gap-2 rounded bg-black/30 px-2 py-1 border border-white/5';
+        const left = doc.createElement('span');
+        left.className = 'text-slate-300 font-semibold';
+        left.textContent = stageName;
+        const right = doc.createElement('span');
+        right.className = 'text-slate-200 tp-wrap';
+        const parts = [entry.state || 'unknown'];
+        if (entry.reason) parts.push('(' + entry.reason + ')');
+        if (entry.checked_at) parts.push('@ ' + entry.checked_at);
+        right.textContent = parts.join(' ');
+        row.appendChild(left);
+        row.appendChild(right);
+        container.appendChild(row);
+      });
+      return;
+    }
+
+    const esc = escapeHtmlFn();
+    container.innerHTML = STAGE_ORDER.map((stageName) => {
+      const entry = stages[stageName] && typeof stages[stageName] === 'object'
+        ? stages[stageName]
+        : { state: 'never_checked', reason: null, checked_at: null };
+      return '<div><span>' + esc(stageName) + '</span>: <span>' + esc(entry.state || 'unknown') +
+        (entry.reason ? ' (' + esc(entry.reason) + ')' : '') +
+        (entry.checked_at ? ' @ ' + esc(entry.checked_at) : '') + '</span></div>';
+    }).join('');
+  }
+
+  function renderLatestAndHistorical(health) {
+    const latestEl = el('source-health-latest');
+    if (latestEl) {
+      const latest = health.latest && typeof health.latest === 'object' ? health.latest : null;
+      if (!latest || (!latest.run_id && !latest.status)) {
+        latestEl.textContent = 'Latest attempt: None recorded';
+      } else {
+        const stageSummary = latest.stages && typeof latest.stages === 'object'
+          ? STAGE_ORDER.map((s) => s + '=' + (latest.stages[s] || 'never_checked')).join(', ')
+          : '';
+        latestEl.textContent = 'Latest attempt: ' + (latest.status || 'unknown') +
+          (latest.run_id ? ' (' + latest.run_id + ')' : '') +
+          (latest.finished_at ? ' finished ' + latest.finished_at : '') +
+          (stageSummary ? ' [' + stageSummary + ']' : '');
+      }
+    }
+
+    const histEl = el('source-health-historical');
+    if (histEl) {
+      const hist = health.historical && typeof health.historical === 'object' ? health.historical : null;
+      if (!hist || (!hist.run_id && !hist.checked_at)) {
+        histEl.textContent = 'Last completed check: None recorded';
+      } else {
+        const stageSummary = hist.stages && typeof hist.stages === 'object'
+          ? STAGE_ORDER.map((s) => s + '=' + (hist.stages[s] || 'never_checked')).join(', ')
+          : '';
+        histEl.textContent = 'Last completed check: ' +
+          (hist.checked_at || 'not recorded') +
+          (hist.run_id ? ' (' + hist.run_id + ')' : '') +
+          (stageSummary ? ' [' + stageSummary + ']' : '');
+      }
+    }
+  }
+
+  function renderSourceList(container, sources) {
+    if (!container) return;
+    const rows = Array.isArray(sources) ? sources : [];
+    const doc = global.document;
+    if (doc && typeof doc.createElement === 'function') {
+      if (typeof container.replaceChildren === 'function') container.replaceChildren();
+      else container.innerHTML = '';
+      rows.forEach((src) => {
+        if (!src || typeof src !== 'object') return;
+        const li = doc.createElement('li');
+        li.className = 'flex items-center justify-between gap-2 text-[10px] font-mono text-slate-300';
+        const name = src.name || src.edition_id || src.domain || 'source';
+        const details = [src.outcome || 'not_checked'];
+        if (Number.isInteger(src.accepted) && src.accepted > 0) details.push('accepted=' + src.accepted);
+        if (Number.isInteger(src.sponsor_excluded) && src.sponsor_excluded > 0) details.push('sponsor_excluded=' + src.sponsor_excluded);
+        if (Number.isInteger(src.placement_unresolved) && src.placement_unresolved > 0) details.push('unresolved=' + src.placement_unresolved);
+        if (src.issue_id) details.push('issue=' + src.issue_id);
+        if (src.reason) details.push(src.reason);
+        li.textContent = name + ': ' + details.join(' · ');
+        container.appendChild(li);
+      });
+      return;
+    }
+
+    const esc = escapeHtmlFn();
+    container.innerHTML = rows.map((src) => {
+      if (!src || typeof src !== 'object') return '';
+      return '<li>' + esc((src.name || src.edition_id || 'source') + ': ' + (src.outcome || 'not_checked')) + '</li>';
+    }).join('');
+  }
+
+  function renderLatestRunBanner(health, refreshState) {
+    const banner = el('latest-check-banner');
+    if (!banner) return;
+    const lr = health && health.latest_run && typeof health.latest_run === 'object' ? health.latest_run : null;
+    const parts = [];
+    if (refreshState && refreshState.running) {
+      parts.push('Pipeline running (' + (refreshState.stage || 'processing') + '): ' + (refreshState.message || 'Active'));
+    } else if (refreshState && refreshState.stage === 'blocked') {
+      parts.push('Pipeline blocked: ' + (refreshState.error || refreshState.message || 'blocked'));
+    } else if (lr) {
+      parts.push('Latest run: ' + (lr.status || 'unknown'));
+      if (lr.episode_id) parts.push('published ' + lr.episode_id);
+      if (lr.finished_at) parts.push('at ' + lr.finished_at);
+    } else if (refreshState && refreshState.message && refreshState.message !== 'Ready') {
+      parts.push(refreshState.message);
+    }
+
+    if (!parts.length) {
+      banner.textContent = '';
+      if (banner.classList) banner.classList.add('hidden');
+      return;
+    }
+    banner.textContent = parts.join(' · ') + ' (independent of selected episode view)';
+    if (banner.classList) banner.classList.remove('hidden');
+  }
+
+  function renderSourceHealth(health, refreshState) {
+    const summaryEl = el('source-health-summary');
+    const timeEl = el('source-health-time');
+    const bodyEl = el('source-health-body');
+    const noteEl = el('source-health-note');
+    const stagesEl = el('source-health-stages');
+    const detailsEl = el('source-health-details');
+
+    if (!health || typeof health !== 'object') {
+      if (summaryEl) summaryEl.textContent = 'Source health: Not yet checked';
+      if (timeEl) timeEl.textContent = 'Last completed check: Not recorded';
+      if (bodyEl) bodyEl.textContent = 'Article bodies: Not checked';
+      if (noteEl) noteEl.textContent = 'Recorded pipeline health is separate from selected episode coverage.';
+      renderStageRows(stagesEl, {});
+      renderLatestAndHistorical({});
+      renderSourceList(detailsEl, []);
+      renderLatestRunBanner(null, refreshState);
+      return;
+    }
+
+    if (summaryEl) summaryEl.textContent = formatSummary(health);
+    if (timeEl) {
+      const completedAt = health.last_completed_at || health.checked_at || 'Not recorded';
+      const attemptAt = health.last_attempt_at;
+      timeEl.textContent = 'Last completed check: ' + completedAt +
+        (attemptAt && attemptAt !== completedAt ? ' · Last attempt: ' + attemptAt : '');
+    }
+    if (bodyEl) bodyEl.textContent = 'Article bodies: ' + (health.body_acquisition || 'not_checked');
+    if (noteEl) {
+      const reasonText = health.reason ? 'Recorded reason: ' + health.reason + '. ' : '';
+      noteEl.textContent = reasonText + 'Recorded pipeline health is separate from selected episode domain coverage.';
+    }
+
+    renderStageRows(stagesEl, health);
+    renderLatestAndHistorical(health);
+    renderSourceList(detailsEl, health.sources);
+    renderLatestRunBanner(health, refreshState);
+  }
+
+  function updateRunControls(state) {
+    const running = Boolean(state && state.running);
+    const manualBtn = el('manual-run-btn');
+    const cancelBtn = el('cancel-run-btn');
+    if (manualBtn) manualBtn.disabled = running;
+    if (cancelBtn && cancelBtn.classList) {
+      if (running) cancelBtn.classList.remove('hidden');
+      else cancelBtn.classList.add('hidden');
+    }
+  }
+
+  function scheduleNextPoll(running) {
+    if (pollTimer && typeof global.clearTimeout === 'function') {
+      global.clearTimeout(pollTimer);
+      pollTimer = null;
+    }
+    if (running && typeof global.setTimeout === 'function') {
+      pollTimer = global.setTimeout(() => { pollRefreshStatus(); }, 2500);
+    }
+  }
+
+  async function loadSourceHealth() {
+    const fetchApi = apiFetchFn();
+    if (typeof fetchApi !== 'function') return null;
+    try {
+      const res = await fetchApi('/api/source-health', { suppressErrorBanner: true });
+      if (!res.ok) return null;
+      const body = await res.json();
+      if (body && body.source_health) {
+        renderSourceHealth(body.source_health, null);
+        return body.source_health;
+      }
+      return null;
+    } catch (e) {
+      return null;
+    }
+  }
+
+  async function pollRefreshStatus() {
+    const fetchApi = apiFetchFn();
+    if (typeof fetchApi !== 'function') return null;
+    try {
+      const res = await fetchApi('/api/refresh/status', { suppressErrorBanner: true });
+      if (!res.ok) return null;
+      const data = await res.json();
+      updateRunControls(data);
+      if (data && data.source_health) {
+        renderSourceHealth(data.source_health, data);
+      } else {
+        renderLatestRunBanner(null, data);
+      }
+      scheduleNextPoll(Boolean(data && data.running));
+      return data;
+    } catch (e) {
+      return null;
+    }
+  }
+
+  async function triggerManualRun() {
+    const fetchApi = apiFetchFn();
+    if (typeof fetchApi !== 'function') return { ok: false };
+    try {
+      const res = await fetchApi('/api/refresh', {
+        method: 'POST',
+        suppressErrorBanner: true,
+      });
+      let body = null;
+      try { body = await res.json(); } catch (e) { body = null; }
+      if (!res.ok) {
+        const detail = body && body.detail;
+        const reason = (detail && typeof detail === 'object' ? detail.reason : detail) || ('HTTP ' + res.status);
+        renderLatestRunBanner(null, { stage: 'blocked', error: String(reason) });
+        return { ok: false, status: res.status, reason };
+      }
+      if (body && body.state) updateRunControls(body.state);
+      await pollRefreshStatus();
+      return { ok: true, data: body };
+    } catch (e) {
+      renderLatestRunBanner(null, { stage: 'blocked', error: 'manual_run_request_failed' });
+      return { ok: false, reason: 'network_error' };
+    }
+  }
+
+  async function cancelManualRun() {
+    const fetchApi = apiFetchFn();
+    if (typeof fetchApi !== 'function') return { ok: false };
+    try {
+      const res = await fetchApi('/api/refresh/cancel', {
+        method: 'POST',
+        suppressErrorBanner: true,
+      });
+      let body = null;
+      try { body = await res.json(); } catch (e) { body = null; }
+      if (body && body.state) updateRunControls(body.state);
+      await pollRefreshStatus();
+      return { ok: res.ok, status: res.status, data: body };
+    } catch (e) {
+      return { ok: false, reason: 'network_error' };
+    }
+  }
+
+  async function initHealth() {
+    renderSourceHealth(null, null);
+    await loadSourceHealth();
+    return pollRefreshStatus();
+  }
+
+  const TechPulse = global.TechPulse || {};
+  TechPulse.health = {
+    initHealth,
+    loadSourceHealth,
+    renderSourceHealth,
+    pollRefreshStatus,
+    triggerManualRun,
+    cancelManualRun,
+  };
+  TechPulse.modules = { ...(TechPulse.modules || {}), health: true };
+  global.TechPulse = TechPulse;
+
+  global.renderSourceHealth = renderSourceHealth;
+  global.pollRefreshStatus = pollRefreshStatus;
+  global.triggerManualRun = triggerManualRun;
+  global.cancelManualRun = cancelManualRun;
+})(typeof globalThis !== 'undefined' ? globalThis : window);

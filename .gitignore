@@ -6,4 +6,5 @@ __pycache__/
 env/
 venv/
 data/
+frontend/node_modules/
 .DS_Store
