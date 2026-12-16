@@ -22,14 +22,29 @@ jobs:
         with:
           python-version: '3.11'
 
+      - name: Set up Node.js 24
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+
+      - name: Install Frontend Dependencies & Verify CSS Build
+        run: |
+          npm --prefix frontend ci
+          npm --prefix frontend run build:css
+          git diff --exit-code static/styles.css
+
       - name: Install Dependencies
         run: |
           python -m pip install --upgrade pip
           pip install -r requirements.txt
 
-      - name: Syntax & PyCompile Check
+      - name: Syntax & Compileall Check
         run: |
-          python -m py_compile src/main.py src/ingestion.py src/synthesizer.py src/tts_engine.py src/audio_contracts.py src/grounded_chat.py src/provenance.py src/content_availability.py src/story_manifest.py src/state_store.py src/operations.py src/settings.py src/provider_keys.py src/run_coordinator.py src/publication_pipeline.py src/article_export.py src/evidence_contracts.py src/evidence_store.py src/legacy_reader.py src/lifecycle.py src/auth/__init__.py src/auth/contracts.py src/auth/crypto.py src/auth/service.py src/acquisition/readiness.py src/acquisition/catalogue.py src/acquisition/tldr.py src/acquisition/http.py src/acquisition/html.py src/acquisition/html_validation.py src/acquisition/pdf.py src/acquisition/pdf_validation.py src/acquisition/repository.py src/acquisition/discussion.py src/acquisition/transcript.py src/acquisition/publication.py src/acquisition/types.py src/curation/__init__.py src/curation/domains.py src/curation/candidate.py src/curation/eligibility.py src/curation/semantic.py src/curation/history.py src/curation/assessment.py src/curation/ranking.py src/curation/pilot.py src/generation/__init__.py src/generation/support_contracts.py src/generation/support_validator.py src/generation/briefing_contracts.py src/generation/briefing.py src/generation/narration_contracts.py src/generation/narration.py src/chat/__init__.py src/chat/contracts.py src/chat/retrieval.py src/chat/requests.py src/chat/provider_contracts.py src/chat/providers.py src/chat/admission.py src/chat/event_contracts.py src/chat/events.py
+          python -m py_compile src/__init__.py src/main.py src/episode_projection.py src/ingestion.py src/synthesizer.py src/tts_engine.py src/audio_contracts.py src/grounded_chat.py src/provenance.py src/content_availability.py src/story_manifest.py src/state_store.py src/operations.py src/settings.py src/provider_keys.py src/run_coordinator.py src/publication_pipeline.py src/article_export.py src/evidence_contracts.py src/evidence_store.py src/legacy_reader.py src/lifecycle.py src/auth/__init__.py src/auth/contracts.py src/auth/crypto.py src/auth/service.py src/acquisition/readiness.py src/acquisition/catalogue.py src/acquisition/tldr.py src/acquisition/http.py src/acquisition/html.py src/acquisition/html_validation.py src/acquisition/pdf.py src/acquisition/pdf_validation.py src/acquisition/repository.py src/acquisition/discussion.py src/acquisition/transcript.py src/acquisition/publication.py src/acquisition/types.py src/curation/__init__.py src/curation/domains.py src/curation/candidate.py src/curation/eligibility.py src/curation/semantic.py src/curation/history.py src/curation/assessment.py src/curation/ranking.py src/curation/pilot.py src/generation/__init__.py src/generation/support_contracts.py src/generation/support_validator.py src/generation/briefing_contracts.py src/generation/briefing.py src/generation/narration_contracts.py src/generation/narration.py src/chat/__init__.py src/chat/contracts.py src/chat/retrieval.py src/chat/requests.py src/chat/provider_contracts.py src/chat/providers.py src/chat/admission.py src/chat/event_contracts.py src/chat/events.py
+          python -m compileall -q src tests
+
+      - name: Run Unittest Discovery Suite
+        run: PYTHONPATH=. python -m unittest discover -s tests -p 'test_*.py'
 
       - name: Run Complete Source Contract Tests
         run: python tests/test_evidence_contracts.py
@@ -143,6 +158,9 @@ jobs:
         run: |
           python tests/test_url_provenance.py
 
+      - name: TP42 managed episode projection, TP39 chat read view, and TP45 backend routing checks
+        run: PYTHONPATH=. python tests/test_managed_episodes.py
+
       - name: Run ASGI Endpoint Test Suite
         run: |
           python tests/test_endpoints.py
@@ -167,19 +185,8 @@ jobs:
           python tests/test_empty_domains.py
           python tests/test_source_health.py
 
-      - name: Set up Node.js 24
-        uses: actions/setup-node@v4
-        with:
-          node-version: '24'
-
-      - name: Run Frontend Provenance Tests
-        run: node --test tests/test_frontend_provenance.mjs
-
-      - name: Run Frontend Empty Domain Tests
-        run: node --test tests/test_frontend_empty_domains.mjs
-
-      - name: Run Frontend Settings Tests
-        run: node --test tests/test_frontend_settings.mjs
+      - name: Run Frontend Node Test Suites
+        run: node --test tests/test_frontend_*.mjs
 
       - name: Build Docker Image
         run: docker build --tag techpulse-ci:${{ github.sha }} .

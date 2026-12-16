@@ -1,0 +1,11 @@
+.git/
+__pycache__/
+*.py[cod]
+*$py.class
+.env
+.venv
+env/
+venv/
+data/
+frontend/node_modules/
+.DS_Store
