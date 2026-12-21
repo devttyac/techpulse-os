@@ -1,19 +1,22 @@
-fastapi>=0.110.0
-uvicorn[standard]>=0.28.0
-feedparser>=6.0.10
-httpx>=0.27.0
-beautifulsoup4>=4.12.3
-trafilatura==2.3.1
+# Runtime-locked dependencies (Python 3.11+ wheels verified; SPDX & SHA-256 in DEPLOYMENT.md §12)
+# Evaluation-pending packages are exact-pinned for reproducible CI/Docker builds while live probes remain deferred:
+#   httpx (TP08/TP19), trafilatura (TP09), edge-tts (TP21); local classifier Qwen3-1.7B not yet added (TP14).
+fastapi==0.168.1
+uvicorn[standard]==0.58.0
+feedparser==6.0.14
+httpx==0.29.0  # evaluation-pending: live-fetch/provider evaluation deferred to TP08/TP19
+beautifulsoup4==4.15.0
+trafilatura==2.3.1  # evaluation-pending: live-fetch structural check deferred to TP09
 lxml==6.1.3
 pypdf==6.21.3
 pdfplumber==0.11.10
-edge-tts>=6.1.10
-google-genai>=0.1.1
-google-generativeai>=0.8.0
-apscheduler>=3.10.4
-pydantic>=2.6.0
-python-dotenv>=1.0.1
-aiofiles>=23.2.1
-mutagen>=1.47.0
+edge-tts==7.4.2  # evaluation-pending: isolated TTS pin & listening probe deferred to TP21
+google-genai==3.10.0
+google-generativeai==0.8.6  # retained while src/grounded_chat.py imports legacy SDK
+apscheduler==3.11.3
+pydantic==2.14.4
+python-dotenv==1.2.4
+aiofiles==25.1.0
+mutagen==1.48.1
 cryptography==51.0.0
 argon2-cffi==25.1.0
