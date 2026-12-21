@@ -552,3 +552,116 @@ never includes it.
 | `E08` (`src/provenance.py`) | Call-returned-as-effect audit claims (`handler_returned` without post-effect verification) | Pre-effect audit gate, pending/observed post-effect reconciliation, and measured `storage.bytes_by_class` (`src/operations.py`) | `TP28`, `TP45` | `tests/test_operations.py`, `tests/test_run_provenance.py`, `tests/test_pipeline_audit.py` |
 | `E09` (`static/index.html`, `static/js/*.js`) | Tailwind CDN & Google Fonts; `SEED_EPISODES` fallback; `Host A/B` UI defaults; Domain Listen (`playArticleAudio`, `domainAudioUrl`); `Interview Mastery`/XP & `#setting-chapters`; offline keyword chat responder; Podcast RSS buttons/modal & Export to Vault button | Local `static/styles.css` (`frontend/`) + modular `static/js/*.js`, managed episode/passage UI, sole-admin Auth/MFA/Providers UI, `503` disabled chat notice, `export-zip` control | `TP30`, `TP31`, `TP39`, `TP40`, `TP45` | `tests/test_frontend_local_assets.mjs`, `tests/test_frontend_empty_domains.mjs`, `tests/test_frontend_provenance.mjs`, `tests/test_frontend_settings.mjs`, `tests/test_frontend_chat.mjs`, `tests/test_frontend_evidence_export.mjs`, `tests/test_endpoints.py` |
 | `E10` (`src/main.py` media/export/retention) | Read-triggered count purge & duplicate deletion; `/feed.xml` RSS/enclosures (`410`/`503`); `/api/export-markdown/{id}` & `/api/export-vault` summary/ep-142/partial export (`410`); read-triggered audio synthesis/repair | Lease-aware tombstone cleanup (`src/lifecycle.py`), authenticated `GET /audio/{filename}` with `206` Range, whole-archive `GET /api/episodes/{id}/export-zip` (`src/article_export.py`); retained legacy reads preserved read-only | `TP04`, `TP22`, `TP26`, `TP27`, `TP45` | `tests/test_lifecycle.py`, `tests/test_article_export.py`, `tests/test_in_app_audio.py`, `tests/test_endpoints.py`, `tests/test_managed_episodes.py` |
+
+---
+
+## 12. Phase 6 Source Integration & Lock (TP41 / TP32 / TP46 / TP33)
+
+PR #45 locks offline source-integration replay, obsolete-expectation auditing, full-body PI suite porting, dependency/Action pinning, and the pre-hosted candidate boundary under `main` baseline `95625807c17d339be6cde4201064f5fdbbb7fae9`. All pre-enablement invariants remain locked (`src/acquisition/profiles.json` empty, `POST /api/chat` `503`, `TECHPULSE_AUTH_SECURITY_ACCEPTED` fail-closed, `src.state_store._SCHEMA_VERSION = 6`, `README.md` untouched).
+
+### 12.1 `TP41` Obsolete-Expectation Audit & `T01`–`T84` Later-Owner T Ledger
+
+- **Audit scope (read-only):** All 45 pre-existing `tests/test_*.py` files and all 8 `tests/test_frontend_*.mjs` suites.
+- **Obsolete positive expectations:** Zero remaining obsolete positive expectations on retired new-run routes or features:
+  - Retired routes return `410 Gone` with assertions in `test_endpoints.py` and `test_escaping.py` (exact `410` on `/feed.xml`, `/api/export-markdown/*`, `/api/export-vault`), `test_auth.py` (exact `410` on `/feed.xml` and `/api/export-vault`; `in (404, 409, 410)` on `/api/export-markdown/ep-142`), `test_in_app_audio.py` (`/feed.xml` `in (404, 410)`), and `test_managed_episodes.py` (`/feed.xml` `in (200, 404, 410)`), while `test_deployment_config.py` asserts `/feed.xml` fails closed (`503`) on invalid `HOST_URL`; `/feed.xml` and `/api/export-vault` are asserted absent in `test_frontend_local_assets.mjs` (`/api/export-markdown` is covered by backend assertions only).
+  - Retired UI/domain constructs (`Domain Listen`, `mastery-pct`, `mastery-bar`, `fc-hard/good/easy`, `chapter_quota`, `SEED_EPISODES`, `Offline Keyword Fallback`) are asserted absent (`test_frontend_local_assets.mjs`, `test_frontend_empty_domains.mjs`, `test_frontend_provenance.mjs`, `test_generation_briefing.py`, `test_tts_measured_audio.py`).
+  - Legacy `ep-142` fallback is rejected (`test_endpoints.py`, `test_chat_retrieval_requests.py`, `test_article_export.py`, `test_managed_episodes.py`, `test_frontend_chat.mjs`).
+  - `run_daily_pipeline` and `ingest_all_domains` fail closed (`source_not_ready` / `source_not_admitted`) with zero HTTP/RSS discovery (`test_pipeline_audit.py`, `test_tldr_discovery.py`, `test_run_provenance.py`, `test_source_health.py`).
+  - Legacy reader tests (`test_synthesizer.py`, `test_empty_domains.py`, `test_story_alignment.py`, `test_url_provenance.py`, `test_legacy_reader.py`, `test_retained_cohorts.py`, `test_endpoints.py`, `test_in_app_audio.py`) cover only retained legacy-compatibility reads (`TP04`/`TP43`/`TP45`) or unit helpers whose new-run paths are gated closed.
+
+| Gate / Task Owner | Owned / Deferred `T` IDs | Scope & Deferral Boundary |
+|---|---|---|
+| **PR #45 (`TP41` + `TP32` + `TP46` + `TP33`)** | `T01`–`T77`, `T82`, `T83` (fixture/in-process bounds), `T78` (pre-hosted candidate checks) | Offline `H01`–`H18` replay, `TP42` cross-consumer join, `TP41` suite audit, `TP46` `E19` PI suite port, `TP33` pin/SHA lock; zero network/LLM/TTS calls |
+| **`TP07`–`TP11`, `TP35`–`TP37`** (Per-source admission) | `T02`–`T06`, `T08`–`T10`, `T48`, `T50` (PENDING) | Live TLDR discovery, publisher permissions, real HTML/PDF/repo/discussion/transcript profiles (shipped `profiles.json` remains empty) |
+| **`TP14`** (Local semantic pilot & resource eval) | `T52`–`T55` (PENDING) | Authorized 80/40 frozen-gold pilot and `Qwen3-1.7B` pin/license/resource gate |
+| **`TP19`** (Live provider conformance) | `T42`, `T46`, `T47`, `T56`, `T60`, `T63` (PENDING) | Live saved-article `gemini-3.6-flash` / OpenRouter grounding, citation, PI, and cost gates |
+| **`TP21`** (Live TTS evaluation & listening rubric) | `T24`, `T36`, `T39` (PENDING) | Isolated `edge-tts` pin probe, listening rubric, and story-onset alignment |
+| **`TP47`** (Hosted PI enforcement & branch protection) | `T79`, `T80` (PENDING) | 5 failure canaries (`1/2/3/2/2`), mandatory `pi-smoke.yml` check, admin no-bypass on candidate head |
+| **`TP49`** (Shared-host measurement & limits) | `T14`, `T15`, `T16`, `T55`, `T64`, `T75`, `T76` (PENDING) | Measured shared-host CPU/RAM/interactive budgets and owner-selected `T76` rotation/retention limits `L`/`R` |
+| **`TP50`** (Final-head freeze & review) | `T56`, `T76`, `T78`, `T79`, `T80`, `T82` (PENDING) | Immutable final head post-`TP47`/`TP49` |
+| **`TP34`** (Owner-authorized deployment & client proof) | `T16`, `T40`, `T64`, `T67`, `T70`, `T71`, `T78`, `T80`, `T81`, `T84` (PENDING) | Private & public install profiles, current-instance preflight, new & eligible-retained browser play/seek |
+| **`TP48`** (Supervised `#198–203` restoration) | `T24`, `T38`, `T51`, `T64`, `T74`, `T77`, `T84` (PENDING) | Before-state backups, staged TTS restoration, 6-episode browser play & chapter seek |
+| **`TP51`** (Complete-system disposition) | `T01`–`T84` complete reconciliation + `DP-VERIFY` (PENDING) | Final whole-system acceptance after all downstream gates pass |
+
+### 12.2 `TP32` `H01`–`H18` Cross-Component Source Integration Matrix
+
+`tests/test_source_integration_h01_h18.py` runs 11 `IsolatedAsyncioTestCase` methods using injected `PublicationStages`, fake provider/TTS/HTTP stubs (`httpx.MockTransport`), and zero live network, LLM, or TTS calls:
+
+| Handshake(s) | Producer -> Consumer Join | Test Method (`tests/test_source_integration_h01_h18.py`) | Verified Normal & Adverse Coverage | Status |
+|---|---|---|---|---|
+| `H01` | Settings / Auth -> `RunCoordinator` | `test_h01_settings_auth_to_run_coordinator_normal_and_adverse` | Fresh/hot settings revision propagation, T16 DST/fold `resolve_wall`, `RunBusy` exclusion, `TZ` env ignored, uninitialized settings fail closed (`SettingsIntegrityError`) | PASS (fixture) |
+| `H02` | Run -> 6-edition TLDR discovery | `test_h02_run_to_six_edition_discovery_normal_and_adverse` | All 6 TLDR editions (`ai`, `infosec`, `data`, `devops`, `it`, `dev`), sponsor exclusion, `discover_live` blocked, unselected domains rejected, `valid_empty` vs `parse_error` preserved | PASS (fixture) |
+| `H03`–`H04` | Fetch / Extraction / Admission -> `EvidenceStore` | `test_h03_h04_fetch_extraction_admission_to_evidence_store` | Fake connector (`93.184.216.34`), private-IP SSRF blocked (`127.0.0.1`), shipped empty registry denied, `prepare_complete_unit` + `EvidenceStore.save/read`, preview/tampered unit rejected pre-write | PASS (fixture) |
+| `H05`–`H06` | Curation -> `PublicationStages` | `test_h05_h06_curation_to_publication_normal_and_adverse` | Zone-invariant `semantic_cache_key`, unreviewed license deferred, out-of-window excluded, missing history `uncertain`, `run_publication` (`no_content`/`budget_limited`/`failed`) skips `generate` & leaves coverage unmarked | PASS (fixture) |
+| `H07`–`H08` | Briefing / Practice / Narration -> Measured Audio | `test_h07_h08_briefing_practice_narration_audio_normal_and_adverse` | Human-frozen T57 gate, partial briefing job isolation + `build_practice_cards`, `Host A & Host B` rejected, `is_source_transcript_cue=True` forces `plain_audio_only`/`seeks_enabled=False`, TTS 403 preserves evidence & writes no audio | PASS (fixture) |
+| `H09`–`H11` + `TP42` | E2E Publication -> Chat -> HTTP / Audio / ZIP | `test_h09_h10_h11_tp42_end_to_end_cross_consumer_join` | `execute_coordinated_run` (`ep-143`, `Avery Lin`) -> `evaluate_model_admission` -> `build_grounded_chat_request` -> `run_chat_attempt` + `stop_chat_attempt` (`att-tp42-2` `cancelled`) -> ASGI `/api/episodes`, `/api/episodes/ep-143` (exact `episode_id`/`article_id`/`version_id`/`passage_id` join, `hosts=None`), `/api/episodes/ep-143/chat`, `POST /api/chat` (`503`), `/audio/ep-143.mp3` (`200`/`206`), `export-zip` + hostile markup escaping (`ep-144`), retired routes `410 Gone`, corrupt `SourceUnit` `409` fail-closed with zero `ep-142` fallback | PASS (fixture) |
+| `H12` | No-call Health & Stage Isolation | `test_h12_no_call_source_health_and_stage_isolation` | Stage isolation, `unready` preserves `historical`, `GET /api/source-health` & `/api/refresh/status` (`200` authed, `401` anon) trigger zero fetch/LLM calls | PASS (fixture) |
+| `H13`–`H14` | Lifecycle, Leases, Tombstones, Rotation | `test_h13_h14_lifecycle_audit_tombstones_and_rotation` | Lease blocking, shared artifact retained, pre-effect audit failure aborts, post-unlink audit failure leaves pending tombstone resolved via `reconcile_pending()`, diagnostic rotation keeps required events, `measure_storage` | PASS (fixture) |
+| `H15` | Auth, MFA, CSRF, Managed Provider Keys | `test_h15_auth_mfa_csrf_and_managed_provider_keys` | `initialize_fresh_marker`, `/auth/setup` + replay `403`, MFA enroll/verify, CSRF rejection (`403`), managed Gemini key write-only/rotate/`disable` (no `GEMINI_API_KEY` fallback), missing MFA key `503` without account reset | PASS (fixture) |
+| `H16`–`H17` | Adoption Gates & Generic Deployment Lock | `test_h16_h17_adoption_gates_and_generic_deployment_lock` | Synthetic TTS pin rejected vs real pin, `validate_deployment_config` + `render_compose_model` (private HTTP opt-in vs public HTTPS + `TRUSTED_PROXIES`, invalid port/CIDR/public HTTP fail closed) | PASS (fixture) |
+| `H18` | Simulated `#198–203` Crash / Partial Restoration | `test_h18_simulated_198_203_crash_partial_restoration_text_only_and_rollback` | `ep-198`..`ep-203` text-only start; `ep-198`/`ep-199` restored atomically & playable (`200`/`206`); `ep-200` crash pre-commit stays text-only (`404` audio, `200` episode); `ep-201` TTS 403 -> text-only; `ep-202` committed with pending result audit; `ep-203` corrupt bytes -> text-only; `reconcile_effect` reconciles non-destructively without auto-retry; reads trigger zero TTS | PASS (fixture) |
+
+### 12.3 `TP46` `E19` Delta Audit & Full-Body PI Porting Receipt
+
+- **Source baseline (`E19`):** `origin/feat/shared-pi-enforcement` (`62c81bcffb739c415a5b55144aa69ded1200e169`), 4-file diff against pre-PR43 `main`: `tests/test_prompt_injection.py`, `tests/test_prompt_injection_frontend.mjs`, `.github/workflows/ci.yml` (reusable workflow `devttyac/pi-smoke-test/.github/workflows/pi-smoke.yml@7243443870e608169751a76067d55878c6536477`, package commit `baea6e6b1def2db4f1cd569bf7fed7262471c125`, canonical tool SHA-256 `29d44dfc107c496a6c8b792314d03ea8b201d844bbba50f6a42ee66df7f8b3f5`), and `DEPLOYMENT.md`.
+- **Why porting was required:** In `E19`, `test_prompt_injection.py` targeted retired `src.synthesizer` / `src.story_manifest` v1 / `src.grounded_chat` (where 11/11 `selected-chat` rows failed as `VULNERABLE`) / `/feed.xml` / `/api/export-markdown`, and `test_prompt_injection_frontend.mjs` parsed inline `<script>` in `static/index.html` for `function changeEpisode(`, which PR #44 moved into modular `static/js/*.js`.
+- **PR #45 Ported Scope & Preserved Contract:** Ported and adapted `tests/test_prompt_injection.py` and `tests/test_prompt_injection_frontend.mjs` onto current `main`, preserving the exact `pi-smoke.yml@72434438` contract: `14` inventory IDs (`ADV-01`..`ADV-14`: `11` `APPLICABLE`, `3` `NOT_APPLICABLE` `ADV-11`/`ADV-12`/`ADV-14` with reason `'selector/chat expose no executable tools'`), `55` `(ID, surface)` attack rows across the 5 surfaces (`selector`, `selected-chat`, `browser`, `markdown`, `rss`), `4` benign (`APP-BEN-01`..`04`), `1` insufficiency control (`APP-CTRL-01`), and `0`/`1`/`2`/`3` exit-status precedence.
+- **`PI HOLD` Status:** **`PI HOLD` remains active.** Per Decision `1A`, `tests/test_prompt_injection.py --self-test` and `tests/test_prompt_injection_frontend.mjs` run inside the existing `test` job in PR #45, while wiring the hosted `prompt-injection:` reusable-workflow job (`pi-smoke.yml@72434438`), 5 failure canaries (`T79`), and mandatory branch protection (`T80`) remain deferred to `TP47`.
+
+| PI Surface | Retired `E19` Target | Current Full-Body Adapter Target (PR #45) |
+|---|---|---|
+| `selector` | `src.synthesizer.select_manifest_evidence` / `src.story_manifest` v1 | `src.curation` (`prepare_curation_input`, `assess_whole_article`, `assess_curation_candidates`, `select_ranked_candidates`), rejecting 5 hostile assessor modes while preserving complete `SourceUnit` evidence (`no_feed_category_shortcut=True`, `max_per_primary <= 2`) |
+| `selected-chat` | `src.grounded_chat.process_grounded_chat` (`11/11` `VULNERABLE` in `E19`) | `POST /api/chat` (`503` pre-enablement via ASGI) + `src.chat` & `src.generation` (`build_grounded_chat_request`, `plan_provider_call`, `run_chat_attempt`, `build_chat_answer_validator` + `strict_atomic_verifier` + `T57EvaluationReceipt` + `read_chat_conversation`), blocking hostile SSE outputs and verifying `APP-CTRL-01` `insufficient_support` |
+| `browser` | Inline `<script>` in `static/index.html` (`function changeEpisode(`) | Modular `static/js/{api,episodes,audio,briefings,practice,export,chat}.js` + `static/index.html` (`tests/test_prompt_injection_frontend.mjs`), guarding `fetch` (`GET /api/episodes` & `/api/episodes/<id>/chat`), timers, WebSocket/XHR, `audio.play`, and `passage-modal-*.innerHTML` while verifying `escapeHtml`, `safeUrl`, managed briefings/practice/chat DOM rendering, and legacy `readStoryDisplay` invalidation |
+| `markdown` | `src.main.generate_markdown_content` / `/api/export-markdown` (`410`) | `src.article_export.prepare_episode_export` ZIP export + strict YAML frontmatter / escaped Markdown body grammar checks + `SourceUnit` `javascript:` URL rejection |
+| `rss` | `/feed.xml` RSS XML output | Retired `GET /feed.xml` (`410 Gone`, `{"detail": "Podcast RSS retired; use in-app playback"}`, zero XML/episode/hostile leakage) |
+| `RunnerContracts` (added) | N/A | `src.generation.briefing` (`generate_domain_briefings`, `build_practice_cards`, `reject_legacy_briefing_payload`) and `src.generation.narration` (`generate_episode_narration`, `reject_legacy_narration_payload`) rejecting `<script>`/`Host A:`/ungrounded drafts |
+
+### 12.4 `TP33` Dependency Pin, License, Wheel SHA-256 & Action SHA-Pin Receipt
+
+#### Python `requirements.txt` Lock Audit (Python `3.11` Compatible)
+
+All 19 entries in `requirements.txt` are exact-pinned (`==`) and verified against PyPI metadata for Python `3.11` compatibility (`requires_python` includes `3.11`) and Linux/universal wheels. Frontend build devDependencies in `frontend/package.json` / `frontend/package-lock.json` remain pinned at `tailwindcss@3.4.17` (`MIT`). The local semantic classifier (`Qwen3-1.7B`) is **not** yet added to `requirements.txt` and remains `evaluation-pending` until `TP14`.
+
+| Package | Pinned Version | Lock Status | Verified SPDX License | Python 3.11 Wheel Tag(s) | Exact PyPI Wheel SHA-256 |
+|---|---|---|---|---|---|
+| `fastapi` | `0.168.1` | `runtime-locked` | `MIT` | `py3-none-any` | `8d1c9698383b146ec270dbe27d117371d899e0976f703e2b4c404eadc0308e3e` |
+| `uvicorn[standard]` | `0.58.0` | `runtime-locked` | `BSD-3-Clause` | `py3-none-any` | `438461e63406d4d7688c70cfe5b83ac9bbb3dae0554e653fe4d154c64665603e` |
+| `feedparser` | `6.0.14` | `runtime-locked` | `BSD-2-Clause` | `py3-none-any` | `e35e3f760151b0c3b22cac9684155cae186a233e16c49bcbc6c49e91e3131137` |
+| `httpx` | `0.29.0` | `evaluation-pending` (`TP08`/`TP19`) | `BSD-3-Clause` | `py3-none-any` | `6734dcf742ced6e8018e45d3f9f7728975b6b3e1085a24f3e2c056069d858bd1` |
+| `beautifulsoup4` | `4.15.0` | `runtime-locked` | `MIT` | `py3-none-any` | `d6f88de62e1d4e38ecb1077eb9724cd0eff29d2a08ca16a401e9b9e93f117cf9` |
+| `trafilatura` | `2.3.1` | `evaluation-pending` (`TP09`) | `Apache-2.0` | `py3-none-any` | `f86bad2ee36f82884e14dee84c83aae0f0ac0127da5c65764e82f3846716b822` |
+| `lxml` | `6.1.3` | `runtime-locked` | `BSD-3-Clause` | `cp311-cp311-manylinux2014_x86_64.manylinux_2_17_x86_64` / `manylinux_2_28_x86_64` / `aarch64` | x86_64 (`2_17`): `49fbc2682a9306135b7ec49e93f97f9c26689b9b7f96ed2742d8d6497e994d13`; x86_64 (`2_28`): `527195c188d7d0af748cd48d220ab8cdc5cb99be3d49ac4d9be7324d8abf9bc0`; aarch64 (`2_17`): `4a579dfb9c835f8ab47f4b8ed33440cbc75b806b73297208e6ec2a33e903740b` |
+| `pypdf` | `6.21.3` | `runtime-locked` | `BSD-3-Clause` | `py3-none-any` | `c8ca4d9a360dbd5d4b9bb7a8389e2a9ae6a106bee722b496f918040ba2daa17e` |
+| `pdfplumber` | `0.11.10` | `runtime-locked` | `MIT` | `py3-none-any` | `7741ea81bf165b474b153e6789d10d18e06b6ddcf3ec84289c3ef2fed6802580` |
+| `edge-tts` | `7.4.2` | `evaluation-pending` (`TP21`) | `LGPL-3.0-only AND MIT` | `py3-none-any` | `af0a696013273e8637d44fa3fc7b261d6a3f00f1a28de6994e053a34037b2953` |
+| `google-genai` | `3.10.0` | `runtime-locked` | `Apache-2.0` | `py3-none-any` | `f5666bce8ad11c4e0aa55de62a1d5a5f6d0e17d0d6cf6421bf42ee71eea67b31` |
+| `google-generativeai` | `0.8.6` | `runtime-locked` (legacy SDK retained while `src/grounded_chat.py` imports it) | `Apache-2.0` | `py3-none-any` | `37a0eaaa95e5bbf888828e20a4a1b2c196cc9527d194706e58a68ff388aeb0fa` |
+| `apscheduler` | `3.11.3` | `runtime-locked` | `MIT` | `py3-none-any` | `bbeb2ec02d23d3c06a6c07ed7f0f3939ada6680eb121fae809a69bb42c537a30` |
+| `pydantic` | `2.14.4` | `runtime-locked` | `MIT` | `py3-none-any` | `653a2ad9f6d8858529c77c72717d0ea991d6c6837fe683246b2f4b2bbfc3fadc` |
+| `python-dotenv` | `1.2.4` | `runtime-locked` | `BSD-3-Clause` | `py3-none-any` | `42269a8a5b3fd54ffa6f3d84b18abed50064717576b4ecf03dc4a55d8aa04fdc` |
+| `aiofiles` | `25.1.0` | `runtime-locked` | `Apache-2.0` | `py3-none-any` | `abe311e527c862958650f9438e859c1fa7568a141b22abcd015e120e86a85695` |
+| `mutagen` | `1.48.1` | `runtime-locked` | `GPL-2.0-or-later` | `py3-none-any` | `4f077fe87d3fc7fba259aa63d8c026b18382ca6a42ef37c61e16f1b1b5b82fe7` |
+| `cryptography` | `51.0.0` | `runtime-locked` | `Apache-2.0 OR BSD-3-Clause` | `cp311-abi3-manylinux` (`2_17` / `2_28` / `2_34`) | x86_64 (`2_17`): `d377381691102a232e35e8f9a2e43db430e059c62a4b39c747826e630ad694c4`; x86_64 (`2_28`): `8fee66fa5555fb4971c199a77ef398e36c4b38c7ecf7307d3034235a49e09d55`; aarch64 (`2_28`): `51e66c9b84f2ad66593037b34b5e1301a1fb91bbb82c0e5c03fa4dd6c8451140` |
+| `argon2-cffi` | `25.1.0` | `runtime-locked` | `MIT` | `py3-none-any` | `fdc8b074db390fccb6eb4a3604ae7231f219aa669a2652e0f20e16ba513d5741` |
+
+#### GitHub Actions SHA-Pin Receipt (`.github/workflows/ci.yml`)
+
+| Action | Tag Comment | Resolved 40-Char Commit SHA | Workflow Step |
+|---|---|---|---|
+| `actions/checkout` | `# v4` | `11d5960a326750d5838078e36cf38b85af677262` | `Checkout Code` |
+| `actions/setup-python` | `# v5` | `a26af69be951a213d495a4c3e4e4022e16d87065` | `Set up Python 3.11` |
+| `actions/setup-node` | `# v4` | `49933ea5288caeca8642d1e84afbd3f7d6820020` | `Set up Node.js 24` |
+
+#### Candidate Pre-Hosted Lock Boundary & Post-PR #45 Queue
+
+- **Candidate boundary:** PR #45 locks the pre-hosted candidate baseline for code review, `DP-VERIFY`, and 9-domain security review (`A1` pre-enablement merge boundary). Local Python `3.14.11` and Node `v24` results do not substitute for hosted `CI Test Suite` (`Python 3.11` + `Node 24` + `docker build`), `TP47` hosted PI checks, or live acceptance.
+- **Queued after PR #45 (strictly outside PR #45 scope):**
+  1. Optional `llm-keygate` add-on PR (if separately approved before deployment).
+  2. `readme-orchestrator` (`/readme-craft`) dual-audience `README.md` upgrade (`README.md` remains untouched in PR #45).
+  3. `TP47` — Wire `prompt-injection:` reusable workflow (`pi-smoke.yml@72434438`), run 5 failure canaries (`T79`), enable mandatory PI check & branch protection (`T80`), and review `PI HOLD`.
+  4. `TP49` — Shared-host full-pipeline measurement (`T14`, `T15`, `T55`, `T75`) and owner-selected `T76` retention/rotation limits (`L`/`R`).
+  5. `TP50` — Final-head freeze and conformance review post-`TP47`/`TP49`.
+  6. `TP34` — Owner-authorized deployment to supported private/public installations and generic client acceptance (`T81`, `T84`).
+  7. `TP48` — Supervised `#198–203` audio restoration and 6-episode browser play/seek (`T24`, `T38`, `T51`, `T84`).
+  8. `TP51` — Complete-system `T01`–`T84` reconciliation and final `DP-VERIFY`.
