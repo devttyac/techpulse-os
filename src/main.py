@@ -269,6 +269,8 @@ async def _auth_security_headers_middleware(request: Request, call_next):
             response.headers[key] = value
     elif content_type.startswith("image/svg+xml") or request.url.path in ("/favicon.svg", "/favicon.ico", "/static/favicon.svg"):
         response.headers["Content-Security-Policy"] = "default-src 'none'; sandbox"
+    elif request.url.path.startswith("/static/") and request.url.path.endswith((".css", ".js")):
+        response.headers.setdefault("Cache-Control", "no-cache")
     if request.url.path.startswith("/auth/"):
         for header_name in (
             "access-control-allow-origin",
@@ -302,6 +304,45 @@ async def _auth_safe_validation_exception_handler(request: Request, exc: Request
 
 
 SAFE_METHODS = {"GET", "HEAD", "OPTIONS"}
+AUDIO_SESSION_COOKIE_NAME = "techpulse_audio_session"
+AUDIO_SESSION_TTL_SECONDS = 3600
+
+def _sign_audio_session_token(secret: str, exp: int) -> str:
+    sig = hmac.new(
+        secret.encode("utf-8"),
+        f"audio-session:{exp}".encode("utf-8"),
+        hashlib.sha256,
+    ).hexdigest()
+    return f"{exp}.{sig}"
+
+def _has_valid_audio_session(request: Request) -> bool:
+    secret = os.getenv("API_SECRET_KEY", "").strip()
+    if not secret:
+        return False
+    raw = request.cookies.get(AUDIO_SESSION_COOKIE_NAME) or ""
+    parts = raw.split(".")
+    if len(parts) != 2:
+        return False
+    exp_str, sig_hex = parts
+    if not exp_str.isdigit() or len(sig_hex) != 64:
+        return False
+    exp = int(exp_str)
+    if exp <= int(time.time()):
+        return False
+    expected = _sign_audio_session_token(secret, exp)
+    return hmac.compare_digest(raw, expected)
+
+def _audio_cookie_secure() -> bool:
+    """Default Secure=True (fail-closed) unless private HTTP opt-in is explicitly configured."""
+    try:
+        base_url = resolve_configured_app_base(os.environ)
+        parsed = urlparse(base_url)
+        if parsed.scheme == "http":
+            opt_in = (os.getenv("TECHPULSE_PRIVATE_HTTP_OPT_IN") or "").strip().lower()
+            return opt_in not in ("1", "true")
+        return True
+    except (DeploymentConfigError, ValueError):
+        return True
 
 def _has_valid_admin_session(request: Request) -> bool:
     token = request.cookies.get(SESSION_COOKIE_NAME)
@@ -336,18 +377,39 @@ async def require_auth(request: Request, x_api_key: Optional[str] = Header(defau
     )
 
 async def require_media_auth(request: Request, x_api_key: Optional[str] = Header(default=None, alias="X-API-Key")):
-    """Gate for /audio/*: the /api/* credential, or a sole-admin session cookie.
+    """Gate for /audio/*: the /api/* credential, or a sole-admin or audio-only session cookie.
 
     Browser media elements cannot send X-API-Key, so a valid admin session cookie
-    is accepted here, for safe reads only. The cookie never authorizes /api/*.
+    or HMAC-signed Path=/audio/ cookie is accepted here, for safe reads only.
+    Neither cookie ever authorizes /api/*.
     """
     try:
         return await require_auth(request, x_api_key)
     except HTTPException as exc:
         if (exc.status_code == 401 and request.method.upper() in SAFE_METHODS
-                and _has_valid_admin_session(request)):
+                and (_has_valid_admin_session(request) or _has_valid_audio_session(request))):
             return True
         raise
+
+
+@app.post("/api/audio-session")
+async def create_audio_session(response: Response, auth: bool = Depends(require_auth)):
+    """Mint a short-lived HttpOnly Path=/audio/ cookie for native <audio> playback."""
+    response.headers["Cache-Control"] = "no-store"
+    secret = os.getenv("API_SECRET_KEY", "").strip()
+    if secret:
+        exp = int(time.time()) + AUDIO_SESSION_TTL_SECONDS
+        token = _sign_audio_session_token(secret, exp)
+        response.set_cookie(
+            key=AUDIO_SESSION_COOKIE_NAME,
+            value=token,
+            max_age=AUDIO_SESSION_TTL_SECONDS,
+            httponly=True,
+            samesite="lax",
+            secure=_audio_cookie_secure(),
+            path="/audio/",
+        )
+    return {"status": "ok", "expires_in": AUDIO_SESSION_TTL_SECONDS}
 
 
 # Seed episodes for instant out-of-the-box readiness
@@ -1370,7 +1432,7 @@ def _load_audio_for_serving(filename: str) -> Optional[bytes]:
     return _read_legacy_audio(filename)
 
 
-@app.get("/audio/{filename}")
+@app.api_route("/audio/{filename}", methods=["GET", "HEAD"])
 async def serve_audio(filename: str, request: Request, auth: bool = Depends(require_media_auth)):
     try:
         body = await run_in_threadpool(_load_audio_for_serving, filename)
@@ -1380,6 +1442,7 @@ async def serve_audio(filename: str, request: Request, auth: bool = Depends(requ
     if body is None:
         raise HTTPException(status_code=404, detail="Audio unavailable")
     size = len(body)
+    is_head = request.method.upper() == "HEAD"
     headers = {"Accept-Ranges": "bytes", "Cache-Control": "private, no-cache",
                "X-Content-Type-Options": "nosniff"}
     try:
@@ -1387,11 +1450,13 @@ async def serve_audio(filename: str, request: Request, auth: bool = Depends(requ
     except _RangeNotSatisfiable:
         return Response(status_code=416, headers={**headers, "Content-Range": f"bytes */{size}"})
     if span is None:
-        return Response(content=body, media_type="audio/mpeg",
+        return Response(content=b"" if is_head else body, media_type="audio/mpeg",
                         headers={**headers, "Content-Length": str(size)})
     start, end = span
-    return Response(content=body[start:end + 1], status_code=206, media_type="audio/mpeg",
-                    headers={**headers, "Content-Range": f"bytes {start}-{end}/{size}"})
+    part = body[start:end + 1]
+    return Response(content=b"" if is_head else part, status_code=206, media_type="audio/mpeg",
+                    headers={**headers, "Content-Range": f"bytes {start}-{end}/{size}",
+                             "Content-Length": str(len(part))})
 
 
 # --- TP22: Podcast RSS retired ----------------------------------------------
