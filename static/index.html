@@ -522,7 +522,50 @@
             </div>
           </div>
 
-          <!-- VIEW 3: SAVED PASSAGES -->
+          <!-- VIEW 3: PRACTICE DECK (Full-size card inside its own tab — zero cramped footer) -->
+          <section id="practice-deck-section" class="bc-deck-foot is-expanded hidden" aria-label="Interview practice deck">
+            <div class="flex items-center justify-between gap-2 pb-3 mb-4 border-b border-[var(--border-subtle)]">
+              <div class="flex items-center gap-2 flex-wrap">
+                <span id="card-index-badge" class="font-mono text-[10px] uppercase tracking-[0.08em] theme-accent-text font-semibold tabular-nums">Card 0/0</span>
+                <span id="fc-domain-badge" class="px-1.5 py-0.5 rounded bg-[var(--accent-soft)] theme-accent-text font-mono text-[9.5px] font-bold">No cards</span>
+                <span id="fc-hypothetical-badge" class="hidden px-1.5 py-0.5 rounded bg-purple-500/20 text-purple-300 border border-purple-500/30 font-mono text-[9.5px] font-bold"></span>
+              </div>
+              <div class="flex items-center gap-1.5 flex-shrink-0">
+                <button type="button" id="fc-prev" onclick="prevFlashcard(event)" disabled aria-label="Previous practice card" class="bc-tbtn px-2.5 py-1 disabled:opacity-35">&lsaquo;</button>
+                <button type="button" id="fc-next" onclick="nextFlashcard(event)" disabled aria-label="Next practice card" class="bc-tbtn px-2.5 py-1 disabled:opacity-35">&rsaquo;</button>
+              </div>
+            </div>
+
+            <div id="fc-card-shell" class="flashcard-container">
+              <div id="flashcard-inner" class="flashcard-inner relative">
+                <!-- Front Side -->
+                <div id="fc-front-face" class="flashcard-front flex flex-col gap-5">
+                  <p id="fc-question" class="text-[19px] font-medium text-[var(--fg-primary)] leading-snug tp-wrap">No practice cards available for this episode.</p>
+                  <div class="flex items-center justify-end pt-3 border-t border-[var(--border-subtle)]">
+                    <button type="button" id="fc-flip" onclick="flipFlashcard()" disabled aria-disabled="true" aria-pressed="false" class="bc-tbtn bc-tbtn-accent px-4 py-1.5 disabled:opacity-40">Flip Card</button>
+                  </div>
+                </div>
+
+                <!-- Back Side -->
+                <div id="fc-back-face" aria-hidden="true" class="flashcard-back hidden space-y-4">
+                  <div class="flex items-center justify-between gap-2 text-[10px] font-mono">
+                    <span class="bc-sage-text font-bold uppercase tracking-wider">Supported Talking Points</span>
+                    <button type="button" id="fc-flip-back" onclick="flipFlashcard()" tabindex="-1" class="bc-tbtn py-1 px-2.5 text-[10px]">Show Question</button>
+                  </div>
+                  <p id="fc-answer" class="text-[13.5px] text-[var(--fg-primary)] leading-relaxed tp-wrap"></p>
+                  <div class="flex flex-wrap items-center justify-between gap-2 text-[10px] font-mono pt-3 border-t border-[var(--border-subtle)]">
+                    <span id="fc-source-cite" class="theme-accent-text truncate"></span>
+                    <div class="flex items-center gap-2 flex-shrink-0">
+                      <button type="button" id="fc-inspect-passage-btn" tabindex="-1" class="hidden tp-inspect-passage px-2 py-0.5 rounded bg-[var(--accent-soft)] theme-accent-text border border-[var(--accent-border)]">Passage</button>
+                      <a id="fc-publisher-link" href="#" target="_blank" rel="noopener noreferrer" tabindex="-1" class="hidden theme-accent-text hover:underline">Read</a>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </section>
+
+          <!-- VIEW 4: SAVED PASSAGES -->
           <div id="console-view-passages" class="hidden space-y-3">
             <div class="flex items-center justify-between">
               <h2 class="font-serif text-lg font-semibold text-[var(--fg-primary)]">Saved Supporting Passages</h2>
@@ -534,46 +577,6 @@
           </div>
 
         </div>
-
-        <!-- PINNED PRACTICE CARD FOOTER (Always accessible; expands when flipped or in Practice Deck view) -->
-        <section id="practice-deck-section" class="bc-deck-foot" aria-label="Interview practice deck">
-          <div id="fc-card-shell" class="flashcard-container">
-            <div id="flashcard-inner" class="flashcard-inner relative">
-              <!-- Front Side -->
-              <div id="fc-front-face" class="flashcard-front flex items-center justify-between gap-4">
-                <div class="min-w-0 flex-1 space-y-0.5">
-                  <div class="flex items-center gap-2 flex-wrap">
-                    <span id="card-index-badge" class="font-mono text-[9.5px] uppercase tracking-[0.08em] theme-accent-text font-semibold tabular-nums">Card 0/0</span>
-                    <span id="fc-domain-badge" class="px-1.5 py-0.5 rounded bg-[var(--accent-soft)] theme-accent-text font-mono text-[9px] font-bold">No cards</span>
-                    <span id="fc-hypothetical-badge" class="hidden px-1.5 py-0.5 rounded bg-purple-500/20 text-purple-300 border border-purple-500/30 font-mono text-[9px] font-bold"></span>
-                  </div>
-                  <p id="fc-question" class="text-[12.5px] font-medium text-[var(--fg-primary)] leading-snug tp-wrap">No practice cards available for this episode.</p>
-                </div>
-                <div class="flex items-center gap-1.5 flex-shrink-0">
-                  <button type="button" id="fc-prev" onclick="prevFlashcard(event)" disabled aria-label="Previous practice card" class="bc-tbtn px-2 py-1 disabled:opacity-35">&lsaquo;</button>
-                  <button type="button" id="fc-next" onclick="nextFlashcard(event)" disabled aria-label="Next practice card" class="bc-tbtn px-2 py-1 disabled:opacity-35">&rsaquo;</button>
-                  <button type="button" id="fc-flip" onclick="flipFlashcard()" disabled aria-disabled="true" aria-pressed="false" class="bc-tbtn bc-tbtn-accent disabled:opacity-40">Flip Card</button>
-                </div>
-              </div>
-
-              <!-- Back Side -->
-              <div id="fc-back-face" aria-hidden="true" class="flashcard-back hidden space-y-2">
-                <div class="flex items-center justify-between gap-2 text-[10px] font-mono">
-                  <span class="bc-sage-text font-bold uppercase tracking-wider">Supported Talking Points</span>
-                  <button type="button" id="fc-flip-back" onclick="flipFlashcard()" tabindex="-1" class="bc-tbtn py-1 px-2 text-[10px]">Show Question</button>
-                </div>
-                <p id="fc-answer" class="text-[12px] text-[var(--fg-primary)] leading-relaxed tp-wrap"></p>
-                <div class="flex flex-wrap items-center justify-between gap-2 text-[10px] font-mono pt-1.5 border-t border-[var(--border-subtle)]">
-                  <span id="fc-source-cite" class="theme-accent-text truncate"></span>
-                  <div class="flex items-center gap-2 flex-shrink-0">
-                    <button type="button" id="fc-inspect-passage-btn" tabindex="-1" class="hidden tp-inspect-passage px-2 py-0.5 rounded bg-[var(--accent-soft)] theme-accent-text border border-[var(--accent-border)]">Passage</button>
-                    <a id="fc-publisher-link" href="#" target="_blank" rel="noopener noreferrer" tabindex="-1" class="hidden theme-accent-text hover:underline">Read</a>
-                  </div>
-                </div>
-              </div>
-            </div>
-          </div>
-        </section>
       </section>
 
       <!-- RIGHT RAIL: Producer AI (Selected-Episode Grounded Chat, TP39) -->

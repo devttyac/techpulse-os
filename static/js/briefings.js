@@ -16,6 +16,19 @@
 
   const CONSOLE_VIEWS = ['synced', 'domains', 'practice', 'passages'];
 
+  function safeEscapeHtml(value) {
+    const tp = global.TechPulse || {};
+    if (tp.api && typeof tp.api.escapeHtml === 'function') {
+      return tp.api.escapeHtml(value);
+    }
+    return String(value == null ? '' : value)
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#39;');
+  }
+
   function switchConsoleView(viewName) {
     const chosen = CONSOLE_VIEWS.includes(viewName) ? viewName : 'synced';
     const doc = global.document;
@@ -36,16 +49,7 @@
     showEl(syncedEl, chosen === 'synced');
     showEl(domainsEl, chosen === 'domains');
     showEl(passagesEl, chosen === 'passages');
-    if (practiceEl && practiceEl.classList) {
-      if (chosen === 'practice') {
-        practiceEl.classList.remove('hidden');
-        practiceEl.classList.add('is-expanded');
-      } else {
-        practiceEl.classList.remove('is-expanded');
-        if (chosen === 'synced') practiceEl.classList.remove('hidden');
-        else practiceEl.classList.add('hidden');
-      }
-    }
+    showEl(practiceEl, chosen === 'practice');
   }
 
   function renderSyncedBriefing(ep, activeIdx, chaptersList) {
@@ -64,8 +68,8 @@
     if (!titleEl || !summaryEl) return;
 
     const tp = global.TechPulse || {};
-    const esc = tp.api ? tp.api.escapeHtml : (s) => String(s || '');
-    const safe = tp.api ? tp.api.safeUrl : () => '#';
+    const esc = safeEscapeHtml;
+    const safe = tp.api && typeof tp.api.safeUrl === 'function' ? tp.api.safeUrl : () => '#';
     const styles = tp.DOMAIN_STYLES || {};
     const chapters = Array.isArray(chaptersList) ? chaptersList : (Array.isArray(ep.chapters) ? ep.chapters : []);
     const idx = Number.isInteger(activeIdx) && activeIdx >= 0 && activeIdx < chapters.length ? activeIdx : 0;
@@ -189,8 +193,7 @@
       listEl.textContent = 'No saved supporting passages available for this episode.';
       return;
     }
-    const tp = global.TechPulse || {};
-    const esc = tp.api ? tp.api.escapeHtml : (s) => String(s || '');
+    const esc = safeEscapeHtml;
     listEl.innerHTML = units.map((u) => {
       const pub = (u.publication && u.publication.publisher) || 'Publisher';
       const pubUrl = (u.publication && u.publication.source_url) || '';
@@ -468,8 +471,8 @@
 
   function renderManagedDomain(container, ep, dom) {
     const tp = global.TechPulse || {};
-    const esc = tp.api ? tp.api.escapeHtml : (s) => String(s || '');
-    const safe = tp.api ? tp.api.safeUrl : () => '#';
+    const esc = safeEscapeHtml;
+    const safe = tp.api && typeof tp.api.safeUrl === 'function' ? tp.api.safeUrl : () => '#';
     const styles = tp.DOMAIN_STYLES || {};
     const style = styles[dom] || styles.ai || { badgeBg: 'bg-white/10 text-cyan-300', dot: 'bg-cyan-400' };
     const jobs = getManagedJobsForDomain(ep, dom);
@@ -579,8 +582,8 @@
 
   function renderStoryDomain(container, ep, dom, display) {
     const tp = global.TechPulse || {};
-    const esc = tp.api ? tp.api.escapeHtml : (s) => String(s || '');
-    const safe = tp.api ? tp.api.safeUrl : () => '#';
+    const esc = safeEscapeHtml;
+    const safe = tp.api && typeof tp.api.safeUrl === 'function' ? tp.api.safeUrl : () => '#';
     const styles = tp.DOMAIN_STYLES || {};
     const coverageState = tp.episodes && typeof tp.episodes.coverageState === 'function'
       ? tp.episodes.coverageState

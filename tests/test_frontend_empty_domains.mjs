@@ -406,10 +406,10 @@ test('duplicate headlines use manifest identity, citations and fractional measur
   ]) {
     assert.ok(rendered.includes(literal), literal);
   }
-  assert.doesNotMatch(rendered, /incorrect|POISONED/);
-  const actions = [...rendered.matchAll(/onclick="([^"]+)"/g)].map((m) => m[1]);
-  assert.equal(actions.length, 2);
-  vm.runInContext(actions[1], r.context);
+  assert.doesNotMatch(rendered, /incorrect|POISONED|onclick="jumpTo/);
+  const seeks = [...rendered.matchAll(/data-seek-seconds="([^"]+)" data-seek-label="([^"]+)"/g)].map((m) => [Number(m[1]), m[2]]);
+  assert.equal(seeks.length, 2);
+  r.context.jumpTo(seeks[1][0], seeks[1][1]);
   assert.equal(r.elements.get('native-audio').currentTime, 12.5);
   assert.equal(r.elements.get('native-audio').playCount, 1);
 });
@@ -510,15 +510,16 @@ test('identity-only chapters and invalid numeric cues never manufacture zero-sec
     const r = runtime([ep]);
     await r.load();
     assert.match(r.text('chapters-list'), /disabled/);
-    assert.doesNotMatch(r.text('chapters-list'), /onclick="jumpTo/);
+    assert.doesNotMatch(r.text('chapters-list'), /onclick="jumpTo|data-seek-seconds=/);
     assert.match(r.text('chapters-list'), /First publisher/);
   }
   const ep = storyEpisode();
   ep.chapters = [{ story_id: 'ai-1', domain: 'ai', time: '00:15' }];
   const r = runtime([ep]);
   await r.load();
-  const action = r.text('chapters-list').match(/onclick="([^"]+)"/)[1];
-  vm.runInContext(action, r.context);
+  const seekMatch = r.text('chapters-list').match(/data-seek-seconds="([^"]+)" data-seek-label="([^"]+)"/);
+  assert.ok(seekMatch, 'expected data-seek-seconds and data-seek-label');
+  r.context.jumpTo(Number(seekMatch[1]), seekMatch[2]);
   assert.equal(r.elements.get('native-audio').currentTime, 15);
 });
 
