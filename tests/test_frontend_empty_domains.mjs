@@ -523,6 +523,19 @@ test('identity-only chapters and invalid numeric cues never manufacture zero-sec
   assert.equal(r.elements.get('native-audio').currentTime, 15);
 });
 
+test('CR-001: switching from populated episode to chapterless episode resets synced briefing and Up Next', async () => {
+  const withCh = storyEpisode(['ai', 'data']);
+  const noCh = episode('ep-no-ch');
+  noCh.chapters = [];
+  const r = runtime([withCh, noCh]);
+  await r.load();
+  r.context.TechPulse.audio.renderChapters(noCh);
+  assert.equal(r.elements.get('synced-story-title').textContent, 'Chapter briefing unavailable');
+  assert.equal(r.elements.get('up-next-card').classList.contains('hidden'), true);
+  assert.equal(r.elements.get('up-next-jump-btn').onclick, null);
+  assert.equal(r.elements.get('up-next-jump-btn').disabled, true);
+});
+
 test('unavailable podcast blocks main playback and leaves no domain Listen controls', async () => {
   const ep = storyEpisode(['ai', 'data']);
   ep.audio_availability = { podcast: { status: 'unavailable' }, domains: {} };

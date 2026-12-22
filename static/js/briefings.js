@@ -79,6 +79,10 @@
       summaryEl.textContent = 'No validated chapter evidence is available for this episode.';
       if (ptsEl) ptsEl.innerHTML = '';
       if (actionsEl) actionsEl.innerHTML = '';
+      if (upNextBtn) {
+        upNextBtn.onclick = null;
+        upNextBtn.disabled = true;
+      }
       if (upNextCard) upNextCard.classList.add('hidden');
       return;
     }
@@ -371,7 +375,7 @@
     }
 
     if (linkEl) {
-      const safe = tp.api ? tp.api.safeUrl(publisherUrl) : '#';
+      const safe = tp.api && typeof tp.api.safeUrl === 'function' ? tp.api.safeUrl(publisherUrl) : '#';
       if (safe !== '#') {
         linkEl.href = safe;
         linkEl.classList.remove('hidden');

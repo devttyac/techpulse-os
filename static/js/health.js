@@ -18,6 +18,7 @@
   let lastLiveState = 'checking';
   let lastHealthz = { state: 'checking', detail: 'Checking server health' };
   let lastRefresh = { state: null, detail: '' };
+  let lastRefreshRunning = false;
 
   const STATUS_PRECEDENCE = {
     offline: 4,
@@ -365,7 +366,8 @@
     }
   }
 
-  async function pollRefreshStatus() {
+  async function pollRefreshStatus(options) {
+    const opts = options && typeof options === 'object' ? options : {};
     const fetchApi = apiFetchFn();
     if (typeof fetchApi !== 'function') return null;
     try {
@@ -383,15 +385,21 @@
         return null;
       }
       const data = await res.json();
+      const nowRunning = Boolean(data && data.running);
+      const stoppedFromRunning = lastRefreshRunning && !nowRunning;
+      lastRefreshRunning = nowRunning;
       updateRunControls(data);
       lastRefresh = deriveLiveStateFromRefresh(data);
       recomputeLiveStatusBadge();
+      if (!opts.skipHealthzRefresh && (stoppedFromRunning || lastHealthz.state === 'syncing' || lastHealthz.state === 'offline' || lastHealthz.state === 'blocked')) {
+        await checkServerHealthz();
+      }
       if (data && data.source_health) {
         renderSourceHealth(data.source_health, data);
       } else {
         renderLatestRunBanner(null, data);
       }
-      scheduleNextPoll(Boolean(data && data.running));
+      scheduleNextPoll(nowRunning);
       return data;
     } catch (e) {
       lastRefresh = { state: 'offline', detail: 'Server unreachable' };
@@ -448,7 +456,7 @@
   async function initHealth() {
     renderSourceHealth(null, null);
     await loadSourceHealth();
-    return pollRefreshStatus();
+    return pollRefreshStatus({ skipHealthzRefresh: true });
   }
 
   const TechPulse = global.TechPulse || {};
