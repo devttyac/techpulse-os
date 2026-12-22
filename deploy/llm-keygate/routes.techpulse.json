@@ -1,0 +1,29 @@
+{
+  "port": 4195,
+  "routes": {
+    "techpulse-gemini-stream": {
+      "path": "/v1/techpulse/gemini-stream",
+      "upstream_host": "generativelanguage.googleapis.com",
+      "upstream_path": "/v1beta/models/gemini-3.6-flash:streamGenerateContent",
+      "auth_header": "x-goog-api-key",
+      "auth_prefix": "",
+      "key_id": "gemini",
+      "stream": true,
+      "caller_token_file": "techpulse.token",
+      "allowed_query_params": {
+        "alt": ["sse"]
+      }
+    },
+    "techpulse-openrouter": {
+      "path": "/v1/techpulse/openrouter",
+      "upstream_host": "openrouter.ai",
+      "upstream_path": "/api/v1/chat/completions",
+      "auth_header": "authorization",
+      "auth_prefix": "Bearer ",
+      "key_id": "openrouter",
+      "stream": true,
+      "caller_token_file": "techpulse.token",
+      "allowed_query_params": {}
+    }
+  }
+}

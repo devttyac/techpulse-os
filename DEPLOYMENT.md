@@ -665,3 +665,43 @@ All 19 entries in `requirements.txt` are exact-pinned (`==`) and verified agains
   6. `TP34` — Owner-authorized deployment to supported private/public installations and generic client acceptance (`T81`, `T84`).
   7. `TP48` — Supervised `#198–203` audio restoration and 6-episode browser play/seek (`T24`, `T38`, `T51`, `T84`).
   8. `TP51` — Complete-system `T01`–`T84` reconciliation and final `DP-VERIFY`.
+
+---
+
+## 13. Optional Key Isolation with `devttyac/llm-keygate`
+
+TechPulse OS can optionally route its modern `httpx` chat provider adapters (`src/chat/providers.py`) through a host-local [`devttyac/llm-keygate`](https://github.com/devttyac/llm-keygate) proxy so raw Gemini and OpenRouter API keys never enter the container environment or application process.
+
+### Scope & Precedence
+- **Applies to:** `httpx` chat provider adapters (`src/provider_keys.py`, `src/chat/providers.py`) and Settings credential status (`src/settings.py`).
+- **Unchanged (important caveat):** Managed AES-256-GCM Settings keys (`source="managed"`) and durable `disabled` tombstones (`source="disabled"`) always take precedence and are never overridden by keygate mode. The legacy `google-genai` synthesis path (`src/synthesizer.py`) is unchanged and reads `GEMINI_API_KEY` directly — when `GEMINI_API_KEY` is left blank for keygate isolation, legacy synthesis has no Gemini credential.
+- **Switching back from `managed`/`disabled`:** `SettingsService.select_environment_provider_source()` permits switching back to keygate mode when `TECHPULSE_LLM_KEYGATE_ENABLED=1` and the provider URL/token validate cleanly, even when raw `GEMINI_API_KEY`/`OPENROUTER_API_KEY` are blank.
+- **SSRF & Fail-Closed Guards:** When enabled, only canonical lowercase `http://127.0.0.1:<port>/v1/...` URLs are accepted (no DNS `localhost`, ports `1024`–`65535`, no userinfo, fragment, `.`/`..` segments, or percent-encoding; Gemini **requires** exact `?alt=sse`, OpenRouter allows no query). Invalid flags, URLs, or caller-token files fail closed with `status="unreadable"`. If keygate is enabled while a provider URL is missing and its raw `*_API_KEY` env var is non-empty, resolution fails closed (`keygate_url_missing`). Preflight (`validate_deployment_config()`) also fails closed (`raw_key_forbidden_in_keygate_mode`) if `GEMINI_API_KEY` or `OPENROUTER_API_KEY` is left non-empty while its keygate URL is enabled, enforcing strict zero-raw-key container isolation.
+- **Model binding:** `deploy/llm-keygate/routes.techpulse.json` pins the Gemini route to `gemini-3.6-flash`; `_CallRunner._finalize()` enforces `_model_matches` against the reported `modelVersion` post-stream as defense in depth.
+- **Pre-enablement lock:** Enabling `llm-keygate` does **not** bypass model admission (`TP19`/`TP44`), `POST /api/chat` (`503`), or `TECHPULSE_AUTH_SECURITY_ACCEPTED`.
+
+### Host Setup & Route Validation
+1. Pin an immutable `devttyac/llm-keygate` release tag or commit SHA (`v1.4.0+` for per-caller Bearer auth).
+2. Validate the bundled route preset against `llm-keygate`:
+   ```bash
+   /usr/bin/python3 -I /path/to/llm-keygate/src/config.py --validate deploy/llm-keygate/routes.techpulse.json
+   ```
+3. Install `llm-keygate` on the host using `deploy/llm-keygate/routes.techpulse.json` and store keys interactively (`set-key.sh gemini`, `set-key.sh openrouter`).
+4. Verify isolation with `doctor.py --all`.
+
+### Linux Docker Compose Override (`docker-compose.keygate.yml`)
+Because `llm-keygate` binds strictly to host loopback (`127.0.0.1:4195`) and pins local `Host` headers, a default Docker bridge container cannot reach it without weakening the proxy. `render_compose_model()` continues to emit the base bridge-network Compose model; the opt-in override applies host networking, resets inherited `ports` (`ports: !reset []`, Compose v2.24.4+), sets `TECHPULSE_LISTEN_HOST=127.0.0.1`, and enables per-caller Bearer auth:
+```bash
+python -m src.settings preflight
+docker compose -f docker-compose.yml -f docker-compose.keygate.yml up -d --build
+```
+- **Trade-off:** Under `network_mode: host`, Compose port mappings are replaced; keep `TECHPULSE_LISTEN_HOST=127.0.0.1` behind a host reverse proxy and firewall rules isolating both `TECHPULSE_LISTEN_PORT` and `4195`.
+- **Raw key hygiene:** Leave `GEMINI_API_KEY` and `OPENROUTER_API_KEY` blank in `.env` so raw provider keys stay exclusively inside `/etc/llm-keygate/keys/`. As defense in depth, `docker-compose.keygate.yml` also sets `GEMINI_API_KEY=` and `OPENROUTER_API_KEY=` to blank out inherited raw keys during Compose merge, and both preflight and runtime `_resolve_keygate_credential()` fail closed (`raw_key_forbidden_in_keygate_mode`) if a raw key is present.
+
+### `llm-keygate` v1.4.0 Per-Caller Bearer Auth (Default in Override)
+1. On the host, provision a dedicated caller token (`0440 _keygate:<group>` inside a traverse-only `0711` dir):
+   ```bash
+   sudo /path/to/llm-keygate/scripts/enroll-caller.sh --caller techpulse --group <techpulse-group>
+   ```
+2. `deploy/llm-keygate/routes.techpulse.json` already enables `"caller_token_file": "techpulse.token"` on both routes by default (matching `docker-compose.keygate.yml`); confirm it matches the enrolled token filename and reload `llm-keygate`.
+3. `docker-compose.keygate.yml` mounts `${TECHPULSE_LLM_KEYGATE_CALLER_TOKEN_HOST_PATH:-/etc/llm-keygate/callers/techpulse.token}` read-only to `/run/secrets/llm_keygate_caller.token`. TechPulse rejects symlinked files or ancestor dirs, group-writable or world-accessible permissions (`st_mode & 0o027 != 0`), files `> 4096` bytes, non-ASCII/control chars, or tokens `< 32` chars; strips at most one trailing LF/CRLF; sends `Authorization: Bearer <token>` only to the validated `127.0.0.1` keygate route; and redacts `caller_token` from `repr()`. For local dev without caller auth, explicitly set `TECHPULSE_LLM_KEYGATE_CALLER_TOKEN_FILE=""`, remove the volume mount, and also remove `"caller_token_file"` from both routes in `/etc/llm-keygate/routes.json` before reloading `llm-keygate`.
