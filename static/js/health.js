@@ -7,7 +7,117 @@
   'use strict';
 
   const STAGE_ORDER = ['discovery', 'transport', 'admission', 'curation', 'generation'];
+  const LIVE_STATUS_LABELS = {
+    checking: 'CHECKING',
+    ready: 'READY',
+    syncing: 'SYNCING',
+    blocked: 'BLOCKED',
+    offline: 'OFFLINE',
+  };
   let pollTimer = null;
+  let pollRetryCount = 0;
+  const MAX_POLL_RETRIES = 5;
+  let lastLiveState = 'checking';
+  let lastHealthz = { state: 'checking', detail: 'Checking server health' };
+  let lastRefresh = { state: null, detail: '' };
+  let lastRefreshRunning = false;
+
+  const STATUS_PRECEDENCE = {
+    offline: 4,
+    blocked: 3,
+    syncing: 2,
+    ready: 1,
+    checking: 0,
+  };
+
+  function recomputeLiveStatusBadge() {
+    if (lastHealthz.state === 'offline') {
+      return applyLiveStatusBadge('offline', lastHealthz.detail);
+    }
+    if (!lastRefresh.state) {
+      return applyLiveStatusBadge(lastHealthz.state, lastHealthz.detail);
+    }
+    if (lastHealthz.state === 'blocked' && lastRefresh.state !== 'offline') {
+      return applyLiveStatusBadge('blocked', lastHealthz.detail);
+    }
+    // Authoritative /api/refresh/status supersedes stale /healthz pipeline_status.running ('syncing')
+    if (lastHealthz.state === 'syncing') {
+      return applyLiveStatusBadge(lastRefresh.state, lastRefresh.detail);
+    }
+    const hRank = STATUS_PRECEDENCE[lastHealthz.state] ?? 0;
+    const rRank = STATUS_PRECEDENCE[lastRefresh.state] ?? 0;
+    if (rRank >= hRank) {
+      return applyLiveStatusBadge(lastRefresh.state, lastRefresh.detail || lastHealthz.detail);
+    }
+    return applyLiveStatusBadge(lastHealthz.state, lastHealthz.detail);
+  }
+
+  function applyLiveStatusBadge(state, detail) {
+    const normalized = Object.prototype.hasOwnProperty.call(LIVE_STATUS_LABELS, state) ? state : 'offline';
+    lastLiveState = normalized;
+    const badge = el('live-status-badge');
+    const textEl = el('live-status-text');
+    if (badge && typeof badge.setAttribute === 'function') {
+      badge.setAttribute('data-state', normalized);
+      badge.setAttribute('title', detail ? String(detail) : LIVE_STATUS_LABELS[normalized]);
+    }
+    if (textEl) {
+      textEl.textContent = LIVE_STATUS_LABELS[normalized];
+    } else if (badge) {
+      badge.textContent = LIVE_STATUS_LABELS[normalized];
+    }
+    return normalized;
+  }
+
+  function updateLiveStatusBadge(state, detail) {
+    const normalized = Object.prototype.hasOwnProperty.call(LIVE_STATUS_LABELS, state) ? state : 'offline';
+    lastHealthz = { state: normalized, detail: detail ? String(detail) : LIVE_STATUS_LABELS[normalized] };
+    return applyLiveStatusBadge(normalized, lastHealthz.detail);
+  }
+
+  function deriveLiveStateFromRefresh(refreshState) {
+    if (!refreshState || typeof refreshState !== 'object') {
+      return { state: 'offline', detail: 'Refresh status unavailable' };
+    }
+    if (refreshState.running) {
+      return { state: 'syncing', detail: refreshState.message || 'Pipeline running' };
+    }
+    if (refreshState.stage === 'blocked') {
+      return { state: 'blocked', detail: refreshState.error || refreshState.message || 'Pipeline blocked' };
+    }
+    return { state: 'ready', detail: refreshState.message || 'Server ready' };
+  }
+
+  async function checkServerHealthz() {
+    const fetchApi = apiFetchFn();
+    if (typeof fetchApi !== 'function') {
+      lastHealthz = { state: 'offline', detail: 'Health endpoint unavailable' };
+      return recomputeLiveStatusBadge();
+    }
+    try {
+      const res = await fetchApi('/healthz', { suppressErrorBanner: true, skipKeyPrompt: true });
+      if (!res || !res.ok) {
+        lastHealthz = { state: 'offline', detail: 'Server unreachable (HTTP ' + (res ? res.status : 'error') + ')' };
+        return recomputeLiveStatusBadge();
+      }
+      const data = await res.json();
+      const schedStatus = data && data.scheduler_status && data.scheduler_status.status;
+      const pipeStage = data && data.pipeline_status && data.pipeline_status.stage;
+      if (data && data.pipeline_status && data.pipeline_status.running) {
+        lastHealthz = { state: 'syncing', detail: data.pipeline_status.message || 'Pipeline running' };
+      } else if (schedStatus === 'blocked' || pipeStage === 'blocked') {
+        lastHealthz = { state: 'blocked', detail: schedStatus === 'blocked' ? 'Scheduler blocked' : 'Pipeline blocked' };
+      } else if (data && data.status === 'healthy') {
+        lastHealthz = { state: 'ready', detail: 'Server healthy' };
+      } else {
+        lastHealthz = { state: 'offline', detail: 'Health check reported non-healthy status' };
+      }
+      return recomputeLiveStatusBadge();
+    } catch (e) {
+      lastHealthz = { state: 'offline', detail: 'Server unreachable' };
+      return recomputeLiveStatusBadge();
+    }
+  }
 
   function el(id) {
     return global.document ? global.document.getElementById(id) : null;
@@ -241,7 +351,7 @@
       pollTimer = null;
     }
     if (running && typeof global.setTimeout === 'function') {
-      pollTimer = global.setTimeout(() => { pollRefreshStatus(); }, 2500);
+      pollTimer = global.setTimeout(() => pollRefreshStatus(), 2500);
     }
   }
 
@@ -262,22 +372,54 @@
     }
   }
 
-  async function pollRefreshStatus() {
+  async function pollRefreshStatus(options) {
+    const opts = options && typeof options === 'object' ? options : {};
     const fetchApi = apiFetchFn();
     if (typeof fetchApi !== 'function') return null;
     try {
       const res = await fetchApi('/api/refresh/status', { suppressErrorBanner: true });
-      if (!res.ok) return null;
+      if (!res.ok) {
+        if (res.status === 401 || res.status === 403) {
+          pollRetryCount = 0;
+          lastRefresh = { state: null, detail: '' };
+          if (lastHealthz.state !== 'checking') {
+            recomputeLiveStatusBadge();
+          }
+          return null;
+        }
+        lastRefresh = { state: 'offline', detail: 'Refresh status unavailable (HTTP ' + res.status + ')' };
+        recomputeLiveStatusBadge();
+        if (pollRetryCount < MAX_POLL_RETRIES) {
+          pollRetryCount += 1;
+          scheduleNextPoll(true);
+        }
+        return null;
+      }
+      pollRetryCount = 0;
       const data = await res.json();
+      const nowRunning = Boolean(data && data.running);
+      const stoppedFromRunning = lastRefreshRunning && !nowRunning;
+      lastRefreshRunning = nowRunning;
       updateRunControls(data);
+      lastRefresh = deriveLiveStateFromRefresh(data);
+      recomputeLiveStatusBadge();
+      if (!opts.skipHealthzRefresh && (stoppedFromRunning || lastHealthz.state === 'syncing' || lastHealthz.state === 'offline' || lastHealthz.state === 'blocked')) {
+        await checkServerHealthz();
+      }
       if (data && data.source_health) {
         renderSourceHealth(data.source_health, data);
       } else {
         renderLatestRunBanner(null, data);
       }
-      scheduleNextPoll(Boolean(data && data.running));
+      scheduleNextPoll(nowRunning);
       return data;
     } catch (e) {
+      lastRefresh = { state: 'offline', detail: 'Server unreachable' };
+      recomputeLiveStatusBadge();
+      if (pollRetryCount < MAX_POLL_RETRIES) {
+        pollRetryCount += 1;
+        scheduleNextPoll(true);
+      }
       return null;
     }
   }
@@ -296,6 +438,8 @@
         const detail = body && body.detail;
         const reason = (detail && typeof detail === 'object' ? detail.reason : detail) || ('HTTP ' + res.status);
         renderLatestRunBanner(null, { stage: 'blocked', error: String(reason) });
+        lastRefresh = { state: 'blocked', detail: String(reason) };
+        recomputeLiveStatusBadge();
         return { ok: false, status: res.status, reason };
       }
       if (body && body.state) updateRunControls(body.state);
@@ -328,12 +472,14 @@
   async function initHealth() {
     renderSourceHealth(null, null);
     await loadSourceHealth();
-    return pollRefreshStatus();
+    return pollRefreshStatus({ skipHealthzRefresh: true });
   }
 
   const TechPulse = global.TechPulse || {};
   TechPulse.health = {
     initHealth,
+    checkServerHealthz,
+    updateLiveStatusBadge,
     loadSourceHealth,
     renderSourceHealth,
     pollRefreshStatus,

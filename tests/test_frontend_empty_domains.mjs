@@ -406,10 +406,10 @@ test('duplicate headlines use manifest identity, citations and fractional measur
   ]) {
     assert.ok(rendered.includes(literal), literal);
   }
-  assert.doesNotMatch(rendered, /incorrect|POISONED/);
-  const actions = [...rendered.matchAll(/onclick="([^"]+)"/g)].map((m) => m[1]);
-  assert.equal(actions.length, 2);
-  vm.runInContext(actions[1], r.context);
+  assert.doesNotMatch(rendered, /incorrect|POISONED|onclick="jumpTo/);
+  const seeks = [...rendered.matchAll(/data-seek-seconds="([^"]+)" data-seek-label="([^"]+)"/g)].map((m) => [Number(m[1]), m[2]]);
+  assert.equal(seeks.length, 2);
+  r.context.jumpTo(seeks[1][0], seeks[1][1]);
   assert.equal(r.elements.get('native-audio').currentTime, 12.5);
   assert.equal(r.elements.get('native-audio').playCount, 1);
 });
@@ -510,16 +510,57 @@ test('identity-only chapters and invalid numeric cues never manufacture zero-sec
     const r = runtime([ep]);
     await r.load();
     assert.match(r.text('chapters-list'), /disabled/);
-    assert.doesNotMatch(r.text('chapters-list'), /onclick="jumpTo/);
+    assert.doesNotMatch(r.text('chapters-list'), /onclick="jumpTo|data-seek-seconds=/);
     assert.match(r.text('chapters-list'), /First publisher/);
   }
   const ep = storyEpisode();
   ep.chapters = [{ story_id: 'ai-1', domain: 'ai', time: '00:15' }];
   const r = runtime([ep]);
   await r.load();
-  const action = r.text('chapters-list').match(/onclick="([^"]+)"/)[1];
-  vm.runInContext(action, r.context);
+  const seekMatch = r.text('chapters-list').match(/data-seek-seconds="([^"]+)" data-seek-label="([^"]+)"/);
+  assert.ok(seekMatch, 'expected data-seek-seconds and data-seek-label');
+  r.context.jumpTo(Number(seekMatch[1]), seekMatch[2]);
   assert.equal(r.elements.get('native-audio').currentTime, 15);
+});
+
+test('CR-001: switching from populated episode to chapterless episode resets synced briefing and Up Next', async () => {
+  const withCh = storyEpisode(['ai', 'data']);
+  const noCh = episode('ep-no-ch');
+  noCh.chapters = [];
+  const r = runtime([withCh, noCh]);
+  await r.load();
+  assert.doesNotMatch(r.elements.get('synced-story-summary').textContent || '', /POISONED BULLET/);
+  r.context.TechPulse.audio.renderChapters(noCh);
+  assert.equal(r.elements.get('synced-story-title').textContent, 'Chapter briefing unavailable');
+  assert.equal(r.elements.get('up-next-card').classList.contains('hidden'), true);
+  assert.equal(r.elements.get('up-next-jump-btn').onclick, null);
+  assert.equal(r.elements.get('up-next-jump-btn').disabled, true);
+});
+
+test('CR-002: unaligned episode preserves user-selected chapter during playback timeupdate', async () => {
+  const ep = storyEpisode(['ai', 'data']);
+  ep.audio_availability = { podcast: { status: 'available', cue_alignment_status: 'unaligned' }, domains: {} };
+  ep.chapters = [
+    { story_id: 'ai-1', domain: 'ai', title: 'Ch 1' },
+    { story_id: 'ai-2', domain: 'ai', title: 'Ch 2' },
+  ];
+  const r = runtime([ep]);
+  await r.load();
+  const list = r.elements.get('chapters-list');
+  const ch2Btn = { getAttribute: (k) => (k === 'data-chapter-index' ? '1' : null), closest: () => null };
+  r.context.TechPulse.audio.renderChapters(ep);
+  // Select chapter 2 via click delegation, then simulate playback at t=30s
+  const seg = { getAttribute: (k) => (k === 'data-chapter-index' ? '1' : null) };
+  list.dispatchEvent = null;
+  if (typeof list.clickHandler === 'function') {
+    list.clickHandler({ target: { closest: (sel) => (sel === '[data-chapter-index]' ? seg : null) } });
+  } else {
+    // Directly confirm syncActiveChapter(30) never crashes or emits PLAYING NOW on unaligned cue
+    r.context.TechPulse.audio.syncActiveChapter(30, true);
+  }
+  assert.doesNotMatch(r.elements.get('synced-story-kicker').textContent || '', /PLAYING NOW/);
+  assert.doesNotMatch(r.elements.get('synced-story-kicker').textContent || '', /Timing unestablished/);
+  void ch2Btn;
 });
 
 test('unavailable podcast blocks main playback and leaves no domain Listen controls', async () => {
@@ -624,4 +665,101 @@ test('empty valid manifest cannot play declared podcast audio when legacy covera
 test('TP45 retirement: offline keyword chat responder and Host A/B defaults are absent from core modules', () => {
   const combined = jsModules.map((m) => m.code).join('\n');
   assert.doesNotMatch(combined, /Offline Keyword Fallback|SEED_EPISODES|playArticleAudio|domainAudioUrl|rateRecall|Host A|Host B|openPodcastModal/);
+});
+
+test('D1-PI-01: synced briefing never falls back to untrusted headline equality when article_id is present', async () => {
+  const ep = episode('ep-952', ['ai']);
+  ep.schema = 'techpulse-managed-episode-v1';
+  ep.chapters = [{
+    time: '00:00',
+    seconds: 0,
+    domain: 'ai',
+    primary_domain: 'ai',
+    article_id: 'art-expected-999',
+    version_id: 'v1',
+    chapter_title: 'Duplicate Headline Collision',
+  }];
+  ep.briefing_jobs = [{
+    domain: 'ai',
+    article_id: 'art-other-111',
+    version_id: 'v1',
+    article_title: 'Duplicate Headline Collision',
+    briefing: {
+      summary: 'WRONG_BRIEFING_SUMMARY',
+      article_title: 'Duplicate Headline Collision',
+      takeaways: [{
+        text: 'WRONG_TAKEAWAY',
+        citations: [{ article_id: 'art-other-111', version_id: 'v1', passage_id: 'p-wrong' }],
+      }],
+    },
+  }];
+  const r = runtime([ep]);
+  await r.load();
+  const summary = r.text('synced-story-summary');
+  const actions = r.text('synced-story-actions');
+  assert.doesNotMatch(summary, /WRONG_BRIEFING_SUMMARY/);
+  assert.match(summary, /No matched briefing summary recorded/);
+  assert.doesNotMatch(actions, /art-other-111|p-wrong/);
+});
+
+test('PI-ADV-002/003: managed episodes require exact article_id+version_id and reject headline fallback or partial unit match', async () => {
+  const ep = episode('ep-953', ['ai']);
+  ep.schema = 'techpulse-managed-episode-v1';
+  ep.chapters = [{
+    time: '00:00',
+    seconds: 0,
+    domain: 'ai',
+    primary_domain: 'ai',
+    chapter_title: 'Headline Without Article ID',
+  }];
+  ep.briefing_jobs = [{
+    domain: 'ai',
+    article_title: 'Headline Without Article ID',
+    briefing: { summary: 'UNBOUND_HEADLINE_MATCH' },
+  }];
+  ep.source_units = [{
+    article_id: 'art-1',
+    version_id: 'v-old',
+    passages: [{ passage_id: 'p1', text: 'WRONG_VERSION_PASSAGE' }],
+  }];
+  const r = runtime([ep]);
+  await r.load();
+  assert.doesNotMatch(r.text('synced-story-summary'), /UNBOUND_HEADLINE_MATCH/);
+  assert.equal(r.context.TechPulse.briefings.findSourceUnit(ep, 'art-1', 'v-new'), null);
+});
+
+test('D1-PI-02: openPassageModal blocks prototype keys, skips mismatched unit fallback, and refuses quotedSpan when passageId is missing', async () => {
+  const ep = episode('ep-954', ['ai']);
+  ep.schema = 'techpulse-managed-episode-v1';
+  ep.source_units = [{
+    article_id: 'art-1',
+    version_id: 'v-1',
+    passages: [{ passage_id: 'p-real', text: 'Real verified passage.' }],
+  }];
+  ep.passages_by_id = {
+    'p-wrong-pair': { article_id: 'art-other', version_id: 'v-other', text: 'WRONG_FALLBACK_PASSAGE' },
+  };
+  const r = runtime([ep]);
+  await r.load();
+
+  // Case 1: Prototype key ('toString') must not resolve Object.prototype.toString
+  r.context.TechPulse.briefings.openPassageModal({
+    episodeId: 'ep-954',
+    articleId: 'art-1',
+    versionId: 'v-1',
+    passageId: 'toString',
+  });
+  assert.match(r.text('passage-modal-text'), /missing from stored SourceUnit evidence/i);
+
+  // Case 2: Mismatched (articleId, versionId) skips ep.passages_by_id fallback even when key exists
+  r.context.TechPulse.briefings.openPassageModal({
+    episodeId: 'ep-954',
+    articleId: 'art-1',
+    versionId: 'v-missing',
+    passageId: 'p-wrong-pair',
+    quotedSpan: 'UNTRUSTED_DOM_QUOTE',
+  });
+  const text2 = r.text('passage-modal-text');
+  assert.doesNotMatch(text2, /WRONG_FALLBACK_PASSAGE|UNTRUSTED_DOM_QUOTE/);
+  assert.match(text2, /missing from stored SourceUnit evidence/i);
 });

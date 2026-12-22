@@ -4,574 +4,383 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
   <meta name="color-scheme" content="dark">
-  <title>TechPulse — Multi-Domain Intelligence &amp; Grounded AI Hub</title>
+  <title>TechPulse Studio — Broadcast Console &amp; Grounded AI Hub</title>
 
   <!-- Favicon -->
   <link rel="icon" type="image/svg+xml" href="/favicon.svg">
   <link rel="alternate icon" type="image/svg+xml" href="/static/favicon.svg">
   <link rel="apple-touch-icon" href="/favicon.svg">
 
-  <!-- Asset Error Bootstrap (available before styles.css and api.js load) -->
-  <script>
-    (function () {
-      var queue = [];
-      function activateBanner(kind, name) {
-        var doc = document;
-        var banner = doc.getElementById('asset-error-banner');
-        if (!banner) return false;
-        banner.textContent = kind === 'css'
-          ? 'Local stylesheet failed to load; showing critical fallback layout. Content remains readable.'
-          : 'Local interactive script failed to load (' + (name || 'module') + '); interactive features are unavailable.';
-        banner.classList.remove('hidden');
-        return true;
-      }
-      window.__tpAssetErrorQueue = queue;
-      window.__tpAssetError = function (kind, name) {
-        var item = { kind: String(kind || 'asset'), name: String(name || '') };
-        queue.push(item);
-        activateBanner(item.kind, item.name);
-      };
-      if (document.addEventListener) {
-        document.addEventListener('DOMContentLoaded', function () {
-          if (queue.length) {
-            var last = queue[queue.length - 1];
-            activateBanner(last.kind, last.name);
-          }
-        });
-      }
-    })();
-  </script>
+  <!-- Asset Error Bootstrap (available before critical.css, styles.css, and api.js load) -->
+  <script src="/static/js/bootstrap.js"></script>
 
   <!-- Minimal Critical Fallback Styles & Theme Custom Properties -->
-  <style>
-    :root {
-      color-scheme: dark;
-      --banner-error-bg: rgba(127, 29, 29, 0.85);
-      --banner-error-border: rgba(248, 113, 113, 0.6);
-      --banner-error-fg: #fecaca;
-    }
-    :root[data-theme="tokyo-night"], :root {
-      --bg-base: #141210;
-      --bg-panel: #1B1916;
-      --bg-card: #221F1B;
-      --bg-card-hover: #2A2621;
-      --fg-primary: #F2EDE4;
-      --fg-muted: #B2A99D;
-      --border-subtle: #3A352E;
-      --border-control: #756B5F;
-      --accent-1: #E5A94C;
-      --accent-2: #C88A32;
-      --accent-3: #6BBF9F;
-      --accent-text: #E5A94C;
-      --btn-text: #141210;
-      --glow-1: transparent;
-      --glow-2: transparent;
-      --border-gradient: none;
-    }
-    :root[data-theme="cyberpunk"] {
-      --bg-base: #121113;
-      --bg-panel: #19181B;
-      --bg-card: #201E22;
-      --bg-card-hover: #29262C;
-      --fg-primary: #F2EDE4;
-      --fg-muted: #B4ACB8;
-      --border-subtle: #37333C;
-      --border-control: #716A78;
-      --accent-1: #F06A56;
-      --accent-2: #D95845;
-      --accent-3: #E5B35C;
-      --accent-text: #F58978;
-      --btn-text: #121113;
-      --glow-1: transparent;
-      --glow-2: transparent;
-      --border-gradient: none;
-    }
-    :root[data-theme="midnight"] {
-      --bg-base: #0D1118;
-      --bg-panel: #131922;
-      --bg-card: #19212D;
-      --bg-card-hover: #212B3A;
-      --fg-primary: #EDF0F2;
-      --fg-muted: #AEB6C0;
-      --border-subtle: #2B3647;
-      --border-control: #61738E;
-      --accent-1: #73B3E6;
-      --accent-2: #5292C7;
-      --accent-3: #9BB1CC;
-      --accent-text: #8CC3EE;
-      --btn-text: #0D1118;
-      --glow-1: transparent;
-      --glow-2: transparent;
-      --border-gradient: none;
-    }
-    :root[data-theme="oled"] {
-      --bg-base: #000000;
-      --bg-panel: #0C0E0D;
-      --bg-card: #131614;
-      --bg-card-hover: #1B201D;
-      --fg-primary: #EDF0F2;
-      --fg-muted: #AAB3AD;
-      --border-subtle: #29302C;
-      --border-control: #5E6B63;
-      --accent-1: #5EC29B;
-      --accent-2: #3FA37D;
-      --accent-3: #8CD6B9;
-      --accent-text: #78CFAF;
-      --btn-text: #000000;
-      --glow-1: transparent;
-      --glow-2: transparent;
-      --border-gradient: none;
-    }
-    :root[data-theme="cobalt"] {
-      --bg-base: #0E131D;
-      --bg-panel: #141B29;
-      --bg-card: #1B2435;
-      --bg-card-hover: #232F44;
-      --fg-primary: #EDF0F2;
-      --fg-muted: #AEB6C0;
-      --border-subtle: #2E3B52;
-      --border-control: #65789A;
-      --accent-1: #6CA9F0;
-      --accent-2: #528CD4;
-      --accent-3: #D9A75C;
-      --accent-text: #85B9F4;
-      --btn-text: #0E131D;
-      --glow-1: transparent;
-      --glow-2: transparent;
-      --border-gradient: none;
-    }
-    :root[data-theme="nordic"] {
-      --bg-base: #121517;
-      --bg-panel: #181C1F;
-      --bg-card: #1F2428;
-      --bg-card-hover: #282E33;
-      --fg-primary: #EDF0F2;
-      --fg-muted: #AEB6C0;
-      --border-subtle: #343B42;
-      --border-control: #68737D;
-      --accent-1: #76BAC2;
-      --accent-2: #569BA3;
-      --accent-3: #AAB4BC;
-      --accent-text: #8CC9D0;
-      --btn-text: #121517;
-      --glow-1: transparent;
-      --glow-2: transparent;
-      --border-gradient: none;
-    }
-    :root[data-theme="amber"] {
-      --bg-base: #14100C;
-      --bg-panel: #1C1711;
-      --bg-card: #241E17;
-      --bg-card-hover: #2E261D;
-      --fg-primary: #F2EDE4;
-      --fg-muted: #B8AB9B;
-      --border-subtle: #3E3429;
-      --border-control: #7A6A57;
-      --accent-1: #EBA945;
-      --accent-2: #CE8B2E;
-      --accent-3: #F2C478;
-      --accent-text: #F0B963;
-      --btn-text: #14100C;
-      --glow-1: transparent;
-      --glow-2: transparent;
-      --border-gradient: none;
-    }
-    body {
-      background-color: var(--bg-base);
-      color: var(--fg-primary);
-      font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
-      margin: 0;
-      line-height: 1.5;
-    }
-    a { color: var(--accent-text); }
-    .hidden { display: none; }
-    .tp-wrap { overflow-wrap: anywhere; word-break: normal; }
-    :focus-visible { outline: 2px solid var(--accent-1); outline-offset: 2px; }
-    #asset-error-banner {
-      background: var(--banner-error-bg);
-      border: 1px solid var(--banner-error-border);
-      color: var(--banner-error-fg);
-      padding: 0.75rem 1rem;
-      border-radius: 0.75rem;
-      margin-bottom: 1rem;
-    }
-  </style>
+  <link rel="stylesheet" href="/static/critical.css">
 
   <!-- Local Compiled Stylesheet (TP31: zero remote Tailwind CDN or Google Fonts) -->
-  <link rel="stylesheet" href="/static/styles.css" onerror="window.__tpAssetError && window.__tpAssetError('css', '/static/styles.css')">
+  <link rel="stylesheet" href="/static/styles.css" data-tp-asset-kind="css" data-tp-asset-name="/static/styles.css">
 </head>
-<body class="text-[var(--fg-primary)] min-h-screen antialiased p-2.5 sm:p-4 lg:p-6 selection:bg-[#E5A94C] selection:text-[#141210]">
+<body class="text-[var(--fg-primary)] min-h-screen antialiased">
 
-  <div class="max-w-[1320px] mx-auto space-y-4 sm:space-y-5">
+  <div class="bc-shell">
 
     <!-- Local Asset / No-JS / Transport / Diagnostic / Lifecycle Banners -->
     <noscript>
-      <div role="alert" class="rounded-xl border border-rose-500/40 bg-rose-500/15 px-4 py-3 text-xs text-rose-200 font-medium tp-wrap">
+      <div role="alert" class="mx-4 mt-2 rounded-lg border border-rose-500/40 bg-rose-500/15 px-4 py-2.5 text-xs text-rose-200 font-medium tp-wrap">
         JavaScript is disabled. Interactive features (chat, audio playback, settings, and export) are unavailable; offline chat and API actions do not operate without loaded scripts.
       </div>
     </noscript>
-    <div id="asset-error-banner" role="alert" aria-live="assertive" class="hidden rounded-xl border border-rose-500/40 bg-rose-500/15 px-4 py-3 text-xs text-rose-200 font-medium tp-wrap"></div>
-    <div id="transport-warning-banner" role="alert" class="hidden rounded-xl border border-amber-500/40 bg-amber-500/15 px-4 py-3 text-xs text-amber-200 font-medium tp-wrap"></div>
-    <div id="diagnostic-warning-banner" role="status" class="hidden rounded-xl border border-amber-500/40 bg-amber-500/10 px-4 py-2.5 text-xs text-amber-300 tp-wrap"></div>
-    <div id="lifecycle-audit-banner" role="status" class="hidden rounded-xl border px-4 py-2.5 text-xs tp-wrap"></div>
+    <div id="asset-error-banner" role="alert" aria-live="assertive" class="hidden rounded-lg border border-rose-500/40 bg-rose-500/15 px-4 py-2.5 text-xs text-rose-200 font-medium tp-wrap"></div>
+    <div id="transport-warning-banner" role="alert" class="hidden mx-4 mt-2 rounded-lg border border-amber-500/40 bg-amber-500/15 px-4 py-2 text-xs text-amber-200 font-medium tp-wrap"></div>
+    <div id="diagnostic-warning-banner" role="status" class="hidden mx-4 mt-2 rounded-lg border border-amber-500/40 bg-amber-500/10 px-4 py-2 text-xs text-amber-300 tp-wrap"></div>
+    <div id="lifecycle-audit-banner" role="status" class="hidden mx-4 mt-2 rounded-lg border px-4 py-2 text-xs tp-wrap"></div>
 
-    <!-- Top Studio Header -->
-    <header class="glass-panel rounded-xl px-3.5 sm:px-5 py-3 sm:py-3.5 flex flex-col xl:flex-row items-stretch xl:items-center justify-between gap-3 sm:gap-4">
-      <div class="flex items-center justify-between gap-2 min-w-0">
-        <div class="flex items-center space-x-3 min-w-0">
-          <div class="relative flex items-center justify-center w-9 h-9 sm:w-10 sm:h-10 rounded-lg flex-shrink-0 p-1.5 bg-[var(--bg-base)] border studio-control">
+    <!-- TOP FULL-BLEED BROADCAST STAGE -->
+    <header class="broadcast-stage studio-hero-rail">
+      <!-- Utility Top Bar -->
+      <div class="bc-stage-top">
+        <div class="flex items-center gap-2.5 min-w-0">
+          <div class="flex items-center justify-center w-6 h-6 rounded bg-[var(--bg-base)] border border-[var(--border-subtle)] flex-shrink-0 p-0.5">
             <svg class="w-full h-full" viewBox="0 0 64 64" fill="none" aria-hidden="true">
-              <rect x="12" y="27" width="3" height="10" rx="1" fill="#F2EDE4" opacity="0.45" />
-              <rect x="18" y="22" width="3" height="20" rx="1" fill="#F2EDE4" opacity="0.7" />
-              <rect x="43" y="22" width="3" height="20" rx="1" fill="#F2EDE4" opacity="0.7" />
-              <rect x="49" y="27" width="3" height="10" rx="1" fill="#F2EDE4" opacity="0.45" />
-              <path d="M12 32 H21 L25 18 L32 46 L38 24 L42 32 H52" stroke="var(--accent-1, #E5A94C)" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round" />
+              <rect x="12" y="27" width="3" height="10" rx="1" fill="var(--fg-primary)" opacity="0.45" />
+              <rect x="18" y="22" width="3" height="20" rx="1" fill="var(--fg-primary)" opacity="0.7" />
+              <rect x="43" y="22" width="3" height="20" rx="1" fill="var(--fg-primary)" opacity="0.7" />
+              <rect x="49" y="27" width="3" height="10" rx="1" fill="var(--fg-primary)" opacity="0.45" />
+              <path d="M12 32 H21 L25 18 L32 46 L38 24 L42 32 H52" stroke="var(--accent-1)" stroke-width="3.6" stroke-linecap="round" stroke-linejoin="round" />
             </svg>
           </div>
-          <div class="min-w-0">
-            <div class="flex items-center gap-2">
-              <h1 class="text-lg sm:text-xl font-serif font-semibold tracking-[-0.02em] text-[#F2EDE4]">TechPulse <span class="theme-accent-text font-sans text-sm font-bold tracking-[0.04em] align-middle">OS</span></h1>
-              <span class="px-1.5 py-0.5 rounded text-[9px] sm:text-[10px] font-mono tabular-nums font-semibold tracking-wider bg-[var(--bg-base)] text-[var(--fg-muted)] border border-[var(--border-subtle)]">LOCAL</span>
-            </div>
-            <p class="text-[11px] sm:text-xs text-[var(--fg-muted)]"><span class="hidden sm:inline">Multi-Domain Intelligence &amp; Grounded AI Hub</span><span class="sm:hidden">Grounded AI Studio</span></p>
-          </div>
+          <span class="bc-brand-word">TechPulse OS</span>
+          <span id="live-status-badge" class="bc-status-pill" data-state="checking" role="status" aria-live="polite" title="Checking server status">
+            <span class="bc-status-dot" aria-hidden="true"></span>
+            <span id="live-status-text">CHECKING</span>
+          </span>
         </div>
 
-        <!-- Mobile/Tablet Quick Actions -->
-        <div class="flex items-center gap-1.5 xl:hidden flex-shrink-0">
-          <button type="button" onclick="openAuthModal()" class="min-w-[44px] min-h-[44px] px-3 py-2 rounded-lg bg-[var(--bg-card)] hover:bg-[var(--bg-card-hover)] text-[var(--fg-primary)] border studio-control text-[11px] font-semibold flex items-center justify-center transition" title="Sole-Admin Auth &amp; MFA" aria-label="Open authentication dialog">Auth</button>
-          <button type="button" onclick="openSettingsModal()" class="min-w-[44px] min-h-[44px] p-2.5 rounded-lg bg-[var(--bg-card)] hover:bg-[var(--bg-card-hover)] text-[var(--fg-primary)] border studio-control flex items-center justify-center active:scale-95 transition" title="Settings &amp; Retention" aria-label="Open Settings">
-            <svg class="w-4 h-4 theme-accent-text" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M10.325 4.317c.426-1.756 2.924-1.756 3.35 0a1.724 1.724 0 002.573 1.066c1.543-.94 3.31.826 2.37 2.37a1.724 1.724 0 001.065 2.572c1.756.426 1.756 2.924 0 3.35a1.724 1.724 0 00-1.066 2.573c.94 1.543-.826 3.31-2.37 2.37a1.724 1.724 0 00-2.572 1.065c-.426 1.756-2.924 1.756-3.35 0a1.724 1.724 0 00-2.573-1.066c-1.543.94-3.31-.826-2.37-2.37a1.724 1.724 0 00-1.065-2.572c-1.756-.426-1.756-2.924 0-3.35a1.724 1.724 0 001.066-2.573c-.94-1.543.826-3.31 2.37-2.37.996.608 2.296.07 2.572-1.065z"/><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 12a3 3 0 11-6 0 3 3 0 016 0z"/></svg>
+        <div class="flex items-center gap-2 flex-shrink-0">
+          <!-- Compact 7-Theme Dropdown -->
+          <details id="theme-dropdown" class="theme-dropdown">
+            <summary class="bc-tbtn" aria-label="Choose color theme">
+              <span id="theme-dropdown-swatch" class="studio-swatch swatch-tokyo-night" aria-hidden="true"></span>
+              <span id="theme-dropdown-label">Tokyo Night</span>
+              <span class="opacity-75" aria-hidden="true">&#9662;</span>
+              <span class="text-[var(--fg-muted)] hidden sm:inline">(7)</span>
+            </summary>
+            <div class="theme-dropdown-menu" role="group" aria-label="Color themes">
+              <button type="button" data-theme-choice="tokyo-night" id="btn-theme-tokyo-night" class="theme-pill inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md text-[11px] whitespace-nowrap transition"><span class="studio-swatch swatch-tokyo-night" aria-hidden="true"></span>Tokyo Night</button>
+              <button type="button" data-theme-choice="cyberpunk" id="btn-theme-cyberpunk" class="theme-pill inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md text-[11px] whitespace-nowrap transition"><span class="studio-swatch swatch-cyberpunk" aria-hidden="true"></span>Cyberpunk</button>
+              <button type="button" data-theme-choice="midnight" id="btn-theme-midnight" class="theme-pill inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md text-[11px] whitespace-nowrap transition"><span class="studio-swatch swatch-midnight" aria-hidden="true"></span>Midnight</button>
+              <button type="button" data-theme-choice="oled" id="btn-theme-oled" class="theme-pill inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md text-[11px] whitespace-nowrap transition"><span class="studio-swatch swatch-oled" aria-hidden="true"></span>OLED</button>
+              <button type="button" data-theme-choice="cobalt" id="btn-theme-cobalt" class="theme-pill inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md text-[11px] whitespace-nowrap transition"><span class="studio-swatch swatch-cobalt" aria-hidden="true"></span>Cobalt</button>
+              <button type="button" data-theme-choice="nordic" id="btn-theme-nordic" class="theme-pill inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md text-[11px] whitespace-nowrap transition"><span class="studio-swatch swatch-nordic" aria-hidden="true"></span>Nordic</button>
+              <button type="button" data-theme-choice="amber" id="btn-theme-amber" class="theme-pill inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md text-[11px] whitespace-nowrap transition"><span class="studio-swatch swatch-amber" aria-hidden="true"></span>Amber</button>
+            </div>
+          </details>
+
+          <button type="button" id="auth-status-btn" data-tp-action="openAuthModal" class="bc-tbtn" title="Sole-Admin Auth &amp; MFA" aria-label="Open authentication dialog">
+            <span id="auth-status-badge">Account / Auth</span>
+          </button>
+
+          <button type="button" data-tp-action="openSettingsModal" class="bc-tbtn" title="Settings &amp; Storage Retention" aria-label="Open Settings">
+            <svg class="w-3.5 h-3.5 theme-accent-text" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M10.325 4.317c.426-1.756 2.924-1.756 3.35 0a1.724 1.724 0 002.573 1.066c1.543-.94 3.31.826 2.37 2.37a1.724 1.724 0 001.065 2.572c1.756.426 1.756 2.924 0 3.35a1.724 1.724 0 00-1.066 2.573c.94 1.543-.826 3.31-2.37 2.37a1.724 1.724 0 00-2.572 1.065c-.426 1.756-2.924 1.756-3.35 0a1.724 1.724 0 00-2.573-1.066c-1.543.94-3.31-.826-2.37-2.37a1.724 1.724 0 00-1.065-2.572c-1.756-.426-1.756-2.924 0-3.35a1.724 1.724 0 001.066-2.573c-.94-1.543.826-3.31 2.37-2.37.996.608 2.296.07 2.572-1.065z"/><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 12a3 3 0 11-6 0 3 3 0 016 0z"/></svg>
+            <span class="hidden sm:inline">Settings</span>
           </button>
         </div>
       </div>
 
-      <!-- Theme Swatch Strip, Auth & Settings -->
-      <div class="flex flex-wrap items-center justify-between xl:justify-end gap-2 min-w-0 max-w-full pb-0.5 xl:pb-0">
-        <div class="flex flex-wrap xl:flex-nowrap items-center justify-center xl:justify-start gap-0.5 p-1 rounded-lg bg-[var(--bg-base)] border studio-control text-xs w-full xl:w-auto flex-shrink-0" role="group" aria-label="Color themes">
-          <button type="button" onclick="setTheme('tokyo-night')" id="btn-theme-tokyo-night" class="theme-pill inline-flex items-center gap-1.5 px-2 sm:px-2.5 py-1 rounded-md text-[10px] sm:text-[11px] whitespace-nowrap transition"><span class="studio-swatch swatch-tokyo-night" aria-hidden="true"></span>Tokyo</button>
-          <button type="button" onclick="setTheme('cyberpunk')" id="btn-theme-cyberpunk" class="theme-pill inline-flex items-center gap-1.5 px-2 sm:px-2.5 py-1 rounded-md text-[10px] sm:text-[11px] whitespace-nowrap transition"><span class="studio-swatch swatch-cyberpunk" aria-hidden="true"></span>Cyberpunk</button>
-          <button type="button" onclick="setTheme('midnight')" id="btn-theme-midnight" class="theme-pill inline-flex items-center gap-1.5 px-2 sm:px-2.5 py-1 rounded-md text-[10px] sm:text-[11px] whitespace-nowrap transition"><span class="studio-swatch swatch-midnight" aria-hidden="true"></span>Midnight</button>
-          <button type="button" onclick="setTheme('oled')" id="btn-theme-oled" class="theme-pill inline-flex items-center gap-1.5 px-2 sm:px-2.5 py-1 rounded-md text-[10px] sm:text-[11px] whitespace-nowrap transition"><span class="studio-swatch swatch-oled" aria-hidden="true"></span>OLED</button>
-          <button type="button" onclick="setTheme('cobalt')" id="btn-theme-cobalt" class="theme-pill inline-flex items-center gap-1.5 px-2 sm:px-2.5 py-1 rounded-md text-[10px] sm:text-[11px] whitespace-nowrap transition"><span class="studio-swatch swatch-cobalt" aria-hidden="true"></span>Cobalt</button>
-          <button type="button" onclick="setTheme('nordic')" id="btn-theme-nordic" class="theme-pill inline-flex items-center gap-1.5 px-2 sm:px-2.5 py-1 rounded-md text-[10px] sm:text-[11px] whitespace-nowrap transition"><span class="studio-swatch swatch-nordic" aria-hidden="true"></span>Nordic</button>
-          <button type="button" onclick="setTheme('amber')" id="btn-theme-amber" class="theme-pill inline-flex items-center gap-1.5 px-2 sm:px-2.5 py-1 rounded-md text-[10px] sm:text-[11px] whitespace-nowrap transition"><span class="studio-swatch swatch-amber" aria-hidden="true"></span>Amber</button>
+      <!-- Broadcast Hero Transport Row -->
+      <div class="bc-stage-hero">
+        <button type="button" id="play-btn" data-tp-action="togglePlay" disabled aria-label="Play or pause main episode audio" class="bc-play-big theme-accent-btn hover:brightness-110 active:scale-95 transition disabled:opacity-45 disabled:cursor-not-allowed">
+          <svg id="play-icon" class="w-5 h-5 sm:w-6 sm:h-6 ml-0.5" fill="currentColor" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5v14l11-7z"/></svg>
+          <svg id="pause-icon" class="w-5 h-5 sm:w-6 sm:h-6 hidden" fill="currentColor" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 19h4V5H6v14zm8-14v14h4V5h-4z"/></svg>
+        </button>
+
+        <div class="bc-stage-info">
+          <div id="ep-context-bar" class="bc-stage-kicker">
+            <span id="ep-duration-badge" class="bc-ep-pill">00:00 Mins</span>
+            <span id="ep-captured-date"></span>
+            <span id="ep-captured-timezone"></span>
+            <span id="ep-captured-window" class="hidden"></span>
+            <span id="ep-effective-timezone"></span>
+            <span id="ep-hosts" class="bc-hosts-inline">Presenter metadata unavailable</span>
+          </div>
+          <h1 id="ep-title" class="bc-stage-title tp-wrap">Loading episode history&hellip;</h1>
+          <p id="ep-legacy-status" class="hidden text-[10px] font-mono text-amber-300 mt-1 tp-wrap"></p>
+          <div id="ep-generation-status" role="status" aria-live="polite" class="bc-prov-strip">
+            <p id="ep-generation-label" class="font-semibold">Generation provenance unavailable</p>
+            <p id="ep-generation-detail" class="text-[var(--fg-muted)] tp-wrap">This episode has no supported generation record.</p>
+          </div>
+          <div id="ep-lifecycle-status" role="status" class="hidden mt-1.5"></div>
         </div>
 
-        <button type="button" id="auth-status-btn" onclick="openAuthModal()" class="hidden xl:flex px-3 py-1.5 rounded-lg bg-[var(--bg-card)] hover:bg-[var(--bg-card-hover)] text-xs font-semibold text-[var(--fg-primary)] border studio-control items-center gap-1.5 transition active:scale-95 flex-shrink-0">
-          <span id="auth-status-badge">Account / Auth</span>
-        </button>
-
-        <button type="button" onclick="openSettingsModal()" class="hidden xl:flex px-3 py-1.5 rounded-lg bg-[var(--bg-card)] hover:bg-[var(--bg-card-hover)] text-xs font-semibold text-[var(--fg-primary)] border studio-control items-center gap-1.5 transition active:scale-95 flex-shrink-0" title="Settings &amp; Storage Retention">
-          <svg class="w-3.5 h-3.5 theme-accent-text" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M10.325 4.317c.426-1.756 2.924-1.756 3.35 0a1.724 1.724 0 002.573 1.066c1.543-.94 3.31.826 2.37 2.37a1.724 1.724 0 001.065 2.572c1.756.426 1.756 2.924 0 3.35a1.724 1.724 0 00-1.066 2.573c.94 1.543-.826 3.31-2.37 2.37a1.724 1.724 0 00-2.572 1.065c-.426 1.756-2.924 1.756-3.35 0a1.724 1.724 0 00-2.573-1.066c-1.543.94-3.31-.826-2.37-2.37a1.724 1.724 0 00-1.065-2.572c-1.756-.426-1.756-2.924 0-3.35a1.724 1.724 0 001.066-2.573c-.94-1.543.826-3.31 2.37-2.37.996.608 2.296.07 2.572-1.065z"/><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 12a3 3 0 11-6 0 3 3 0 016 0z"/></svg>
-          <span>Settings</span>
-        </button>
+        <div class="bc-timecode">
+          <div class="bc-tc-main">
+            <span id="current-time" class="theme-accent-text">00:00</span>
+            <span class="bc-tc-sep">/</span>
+            <span id="total-time">00:00</span>
+          </div>
+          <div class="bc-tc-controls">
+            <div class="inline-flex items-center bg-[var(--bg-base)] rounded px-0.5 py-0.5 border border-[var(--border-subtle)] font-mono tabular-nums text-[10px]">
+              <button type="button" data-playback-speed="1.0" class="speed-btn px-1.5 py-0.5 rounded text-[var(--fg-primary)] font-bold bg-white/15 text-[10px]">1.0x</button>
+              <button type="button" data-playback-speed="1.25" class="speed-btn px-1.5 py-0.5 rounded text-[var(--fg-muted)] hover:text-white text-[10px]">1.25x</button>
+              <button type="button" data-playback-speed="1.5" class="speed-btn px-1.5 py-0.5 rounded text-[var(--fg-muted)] hover:text-white text-[10px]">1.5x</button>
+            </div>
+            <details class="bc-audio-details">
+              <summary class="cursor-pointer font-mono text-[10px] text-[var(--fg-muted)] hover:text-[var(--fg-primary)] select-none whitespace-nowrap">Controls &#9662;</summary>
+              <div class="bc-audio-popover">
+                <p id="audio-voice-info" class="text-[10px] font-mono text-[var(--fg-muted)] tp-wrap mb-1.5">Presenter voice metadata unavailable</p>
+                <audio id="native-audio" controls preload="metadata" class="w-full h-8 rounded"></audio>
+              </div>
+            </details>
+          </div>
+          <div id="audio-status-msg" class="text-[10px] font-mono theme-accent-text hidden mt-0.5"></div>
+        </div>
       </div>
+
+      <!-- Thin Equalizer + Scrubber Progress Bar -->
+      <div id="audio-eq-group" class="bc-scrubber-row">
+        <div class="flex items-center gap-0.5 h-3.5 flex-shrink-0" aria-hidden="true">
+          <div class="eq-bar"></div>
+          <div class="eq-bar"></div>
+          <div class="eq-bar"></div>
+          <div class="eq-bar"></div>
+          <div class="eq-bar hidden xs:block"></div>
+        </div>
+        <div class="bc-scrub-track" data-tp-action="seekAudio" role="presentation">
+          <div id="progress-bar" class="studio-progress-fill h-full w-0 rounded-sm"></div>
+        </div>
+        <span id="chapters-cue-status" class="text-[9.5px] font-mono tabular-nums text-[var(--fg-muted)] flex-shrink-0 whitespace-nowrap">Tap timestamp</span>
+      </div>
+
+      <!-- Proportional Chapter Timeline Bar -->
+      <div id="chapters-list" class="bc-timeline" aria-label="Episode chapters timeline"></div>
     </header>
 
-    <!-- Main Two-Row Balanced Studio Grid -->
-    <main class="space-y-4 lg:space-y-5">
+    <!-- 3-COLUMN CONSOLE DESK -->
+    <main class="bc-desk">
 
-      <!-- ROW 1: Audio Studio Hero (7 Cols) | Topic Intelligence AI (5 Cols, matched height) -->
-      <div class="grid grid-cols-1 lg:grid-cols-12 gap-4 lg:gap-5 items-stretch">
+      <!-- LEFT RAIL: Tape Shelf + Health & Export -->
+      <aside class="bc-shelf" aria-label="Episode tape shelf and operations">
+        <div class="bc-kicker">
+          <span>Tape Shelf</span>
+          <span>Archive</span>
+        </div>
 
-        <!-- Zone 1: EPISODE & IN-APP MAIN AUDIO HERO -->
-        <section class="lg:col-span-7 min-w-0 glass-panel studio-hero-rail rounded-xl p-4 sm:p-5 lg:p-6 relative h-full flex flex-col">
-          <div class="relative z-10 flex flex-col flex-1 gap-4 sm:gap-5">
+        <div class="mb-2">
+          <label for="episode-select" class="sr-only">Select episode</label>
+          <select id="episode-select" disabled class="w-full bg-[var(--bg-base)] text-[var(--fg-primary)] font-mono text-[10.5px] rounded-md px-2 py-1.5 border studio-control focus:border-[var(--accent-1)] cursor-pointer transition truncate"></select>
+        </div>
 
-            <!-- Episode Switcher Bar -->
-            <div class="grid grid-cols-[auto_1fr] sm:flex sm:flex-row sm:items-center sm:justify-between gap-2 border-b border-[var(--border-subtle)] pb-3">
-              <label for="episode-select" class="text-[11px] sm:text-xs font-bold text-[var(--fg-muted)] uppercase tracking-wide font-mono flex-shrink-0 self-center">Ep:</label>
-              <span id="ep-duration-badge" class="justify-self-end sm:order-3 text-[var(--fg-primary)] bg-[var(--bg-base)] px-2.5 py-1 rounded-md border border-[var(--border-subtle)] font-mono tabular-nums font-semibold text-[11px] flex-shrink-0">00:00 Mins</span>
-              <select id="episode-select" onchange="changeEpisode(this.value)" disabled class="col-span-2 sm:col-span-1 sm:order-2 sm:flex-1 sm:min-w-0 w-full sm:w-auto bg-[var(--bg-base)] text-[var(--fg-primary)] font-semibold text-xs rounded-lg px-2.5 py-1.5 border studio-control focus:border-[var(--accent-1)] cursor-pointer transition truncate"></select>
-            </div>
+        <div id="tape-shelf-list" class="bc-tape-list"></div>
 
-            <!-- Episode Metadata & Captured Context -->
-            <div>
-              <h2 id="ep-title" class="text-xl sm:text-[26px] lg:text-[28px] font-serif font-semibold text-white tracking-[-0.02em] leading-[1.15] tp-wrap tp-balance">Loading episode history…</h2>
-              <p id="ep-hosts" class="text-[11px] sm:text-xs text-[var(--fg-muted)] mt-1.5 tp-wrap">Presenter metadata unavailable</p>
-
-              <div id="ep-context-bar" class="flex flex-wrap items-center gap-x-3 gap-y-1 text-[10px] sm:text-[11px] font-mono tabular-nums text-[var(--fg-muted)] mt-2">
-                <span id="ep-captured-date"></span>
-                <span id="ep-captured-timezone"></span>
-                <span id="ep-captured-window" class="hidden"></span>
-                <span id="ep-effective-timezone"></span>
-              </div>
-              <p id="ep-legacy-status" class="hidden text-[11px] font-mono text-amber-300 mt-1.5 tp-wrap"></p>
-
-              <div id="ep-generation-status" role="status" aria-live="polite" class="rounded-lg bg-[var(--bg-base)] border border-[var(--border-subtle)] px-3 py-2.5 mt-3 text-[var(--fg-primary)]">
-                <p id="ep-generation-label" class="text-[11px] sm:text-xs font-semibold">Generation provenance unavailable</p>
-                <p id="ep-generation-detail" class="text-[10px] sm:text-[11px] text-[var(--fg-muted)] mt-1 tp-wrap">This episode has no supported generation record.</p>
-              </div>
-              <div id="ep-lifecycle-status" role="status" class="hidden mt-2"></div>
-            </div>
-
-            <!-- In-App Main Audio Player -->
-            <div class="theme-card-bg rounded-xl p-3.5 sm:p-4 border space-y-3">
-              <div class="flex items-center gap-3 sm:gap-4">
-                <button type="button" id="play-btn" onclick="togglePlay()" disabled aria-label="Play or pause main episode audio" class="w-12 h-12 sm:w-14 sm:h-14 rounded-xl theme-accent-btn hover:brightness-110 active:scale-95 transition flex items-center justify-center flex-shrink-0 disabled:opacity-50 disabled:cursor-not-allowed">
-                  <svg id="play-icon" class="w-6 h-6 sm:w-7 sm:h-7 ml-0.5" fill="currentColor" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5v14l11-7z"/></svg>
-                  <svg id="pause-icon" class="w-6 h-6 sm:w-7 sm:h-7 hidden" fill="currentColor" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 19h4V5H6v14zm8-14v14h4V5h-4z"/></svg>
-                </button>
-
-                <div class="flex-grow space-y-2 min-w-0">
-                  <div class="flex items-center justify-between text-[11px] font-mono tabular-nums">
-                    <span id="current-time" class="theme-accent-text font-bold">00:00</span>
-                    <span id="total-time" class="text-[var(--fg-muted)]">00:00</span>
-                  </div>
-
-                  <div id="audio-eq-group" class="flex items-center gap-1 sm:gap-1.5 h-7 bg-[var(--bg-base)] rounded-lg px-2.5 sm:px-3 border border-[var(--border-subtle)]">
-                    <div class="eq-bar"></div>
-                    <div class="eq-bar"></div>
-                    <div class="eq-bar"></div>
-                    <div class="eq-bar"></div>
-                    <div class="eq-bar hidden xs:block"></div>
-                    <div class="eq-bar hidden xs:block"></div>
-
-                    <div class="flex-grow bg-white/10 h-1 rounded-sm overflow-hidden ml-1.5 sm:ml-2 cursor-pointer" onclick="seekAudio(event)">
-                      <div id="progress-bar" class="studio-progress-fill h-full w-0 rounded-sm"></div>
-                    </div>
-                  </div>
-                </div>
-              </div>
-
-              <!-- Collapsible Native HTML5 Audio Controls (direct /audio/ URL for Range 206, seek, volume/mute & cookie auth) -->
-              <details class="pt-1 text-[11px] text-[var(--fg-muted)]">
-                <summary class="cursor-pointer hover:text-[var(--fg-primary)] font-mono inline-flex items-center gap-1.5 select-none">Audio controls &amp; volume</summary>
-                <audio id="native-audio" controls preload="metadata" class="w-full h-8 rounded-lg mt-2"></audio>
-              </details>
-              <div id="audio-status-msg" class="text-[10px] font-mono theme-accent-text hidden"></div>
-
-              <!-- Speed & Presenter Voice Toolbar -->
-              <div class="flex flex-col xs:flex-row xs:items-center justify-between pt-1 text-xs gap-2">
-                <div class="flex items-center gap-1.5 text-[var(--fg-muted)] text-[10px] sm:text-[11px] min-w-0">
-                  <span id="audio-voice-info" class="tp-wrap">Presenter voice metadata unavailable</span>
-                </div>
-                <div class="flex items-center self-start xs:self-auto bg-[var(--bg-base)] rounded-lg p-0.5 border border-[var(--border-subtle)] font-mono tabular-nums text-xs flex-shrink-0">
-                  <button type="button" onclick="setSpeed(1.0)" class="speed-btn px-2 sm:px-2.5 py-1 rounded-md text-white font-bold bg-white/15 text-[11px]">1.0x</button>
-                  <button type="button" onclick="setSpeed(1.25)" class="speed-btn px-2 sm:px-2.5 py-1 rounded-md text-[var(--fg-muted)] hover:text-white text-[11px]">1.25x</button>
-                  <button type="button" onclick="setSpeed(1.5)" class="speed-btn px-2 sm:px-2.5 py-1 rounded-md text-[var(--fg-muted)] hover:text-white text-[11px]">1.5x</button>
-                </div>
-              </div>
-            </div>
-
-            <!-- Chapters & Citations Drawer -->
-            <div class="p-3.5 sm:p-4 rounded-xl bg-[var(--bg-base)] border border-[var(--border-subtle)] space-y-3">
-              <div class="flex items-center justify-between gap-2">
-                <span class="text-xs font-bold text-[var(--fg-primary)] flex items-center gap-1.5">
-                  <svg class="w-3.5 h-3.5 sm:w-4 sm:h-4 theme-accent-text flex-shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 11H5m14 0a2 2 0 012 2v6a2 2 0 01-2 2H5a2 2 0 01-2-2v-6a2 2 0 012-2m14 0V9a2 2 0 00-2-2M5 11V9a2 2 0 012-2m0 0V5a2 2 0 012-2h6a2 2 0 012 2v2M7 7h10"/></svg>
-                  <span>Chapters &amp; Citations</span>
-                </span>
-                <span id="chapters-cue-status" class="text-[10px] sm:text-[11px] text-[var(--fg-muted)] font-mono tabular-nums">Tap timestamp</span>
-              </div>
-              <div id="chapters-list" class="space-y-2 text-xs"></div>
-            </div>
-
+        <!-- Pinned Health & Export Footer -->
+        <section class="bc-shelf-ops" aria-label="Export and source health">
+          <div class="bc-kicker mb-0.5">
+            <span>Health &amp; Export</span>
           </div>
-        </section>
 
-        <!-- Zone 3: Selected-Episode Grounded AI Chat (TP39) -->
-        <section class="lg:col-span-5 min-w-0 glass-panel rounded-xl p-4 sm:p-5 flex flex-col min-h-[460px] max-h-[680px] lg:h-0 lg:min-h-full lg:max-h-none relative space-y-2.5">
-          <div class="flex items-center justify-between border-b border-[var(--border-subtle)] pb-2.5 sm:pb-3 flex-shrink-0">
-            <div class="flex items-center gap-2.5 min-w-0">
-              <div class="w-7 h-7 sm:w-8 sm:h-8 rounded-lg studio-icon-badge flex items-center justify-center flex-shrink-0">
-                <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M8 10h.01M12 10h.01M16 10h.01M9 16H5a2 2 0 01-2-2V6a2 2 0 012-2h14a2 2 0 012 2v8a2 2 0 01-2 2h-5l-5 5v-5z"/></svg>
+          <details id="source-health" class="bc-op-details">
+            <summary id="source-health-summary" class="bc-op-summary" aria-live="polite">Source health: Not yet checked</summary>
+            <div class="bc-op-body">
+              <p id="source-health-time" class="text-[10px] text-[var(--fg-muted)]">Last captured check: Not recorded</p>
+              <p id="source-health-body" class="text-[10px]">Article bodies: Not checked</p>
+              <p id="source-health-note" class="text-[10px] text-[var(--fg-muted)] tp-wrap"></p>
+              <div id="source-health-stages" class="space-y-1 font-mono text-[9.5px]"></div>
+              <div id="source-health-latest" class="text-[9.5px] font-mono text-[var(--fg-primary)] tp-wrap"></div>
+              <div id="source-health-historical" class="text-[9.5px] font-mono text-[var(--fg-muted)] tp-wrap"></div>
+              <ul id="source-health-details" class="space-y-1"></ul>
+            </div>
+          </details>
+
+          <button type="button" data-tp-action="exportEpisodeZip" id="export-zip-btn" class="bc-op-btn group">
+            <span class="truncate font-medium" data-export-label="true">Export Saved Articles (ZIP)</span>
+            <span class="font-mono text-[10px] theme-accent-text flex-shrink-0">.zip</span>
+          </button>
+          <button type="button" data-tp-action="retryEpisodeZipExport" id="export-zip-retry-btn" class="hidden w-full py-1.5 px-2.5 rounded-md bg-amber-500/20 hover:bg-amber-500/30 text-amber-300 border border-amber-500/30 text-[10.5px] font-semibold">Retry Export</button>
+          <p id="export-zip-status" role="status" class="hidden text-[10px] font-mono tp-wrap"></p>
+
+          <div id="refresh-action-container" class="flex items-center gap-1.5">
+            <button type="button" data-tp-action="triggerManualRun" id="manual-run-btn" class="bc-op-btn flex-1 group">
+              <span class="truncate font-medium">Check Readiness</span>
+              <span class="font-mono text-[10px] text-[var(--fg-muted)] group-hover:text-[var(--fg-primary)] flex-shrink-0">Run</span>
+            </button>
+            <button type="button" data-tp-action="cancelManualRun" id="cancel-run-btn" class="hidden py-1.5 px-2 rounded-md bg-rose-500/20 hover:bg-rose-500/30 text-rose-300 border border-rose-500/30 text-[10.5px] font-semibold flex-shrink-0" title="Stop &amp; Cancel Ingestion">Stop</button>
+          </div>
+          <p id="latest-check-banner" class="hidden rounded-md border border-[var(--accent-border)] bg-[var(--accent-soft)] px-2.5 py-1.5 text-[10px] theme-accent-text tp-wrap" role="status"></p>
+        </section>
+      </aside>
+
+      <!-- CENTER CONSOLE: Synced Briefing + All 8 Domains + Practice Deck + Saved Passages -->
+      <section class="bc-console" aria-label="Briefing console">
+        <div class="bc-con-tabs">
+          <nav class="bc-tabs" role="tablist" aria-label="Console views">
+            <button type="button" role="tab" aria-selected="true" id="console-tab-synced" data-console-view="synced" class="bc-console-tab">Synced Briefing</button>
+            <button type="button" role="tab" aria-selected="false" id="console-tab-domains" data-console-view="domains" class="bc-console-tab">All 8 Domains</button>
+            <button type="button" role="tab" aria-selected="false" id="console-tab-practice" data-console-view="practice" class="bc-console-tab">Practice Deck</button>
+            <button type="button" role="tab" aria-selected="false" id="console-tab-passages" data-console-view="passages" class="bc-console-tab">Saved Passages</button>
+          </nav>
+          <span id="console-ch-counter" class="font-mono text-[10px] text-[var(--fg-muted)] flex-shrink-0 tabular-nums">Ch 0 of 0</span>
+        </div>
+
+        <div class="bc-console-scroll">
+
+          <!-- VIEW 1: SYNCED BRIEFING (Default — mirrors Sample 3) -->
+          <div id="console-view-synced" class="space-y-4">
+            <article id="synced-story-card" class="bc-active-story">
+              <div class="bc-story-meta">
+                <span id="synced-story-kicker">PLAYING NOW</span>
+                <span id="synced-story-source"></span>
               </div>
+              <h2 id="synced-story-title" class="font-serif text-[22px] font-semibold leading-[1.25] text-[var(--fg-primary)] tp-wrap">Waiting for episode briefing&hellip;</h2>
+              <p id="synced-story-summary" class="text-[13px] leading-[1.6] text-[var(--fg-primary)] opacity-90 mt-2.5 tp-wrap">Select an episode from the Tape Shelf to inspect its synced briefing, key takeaways, and grounded citations.</p>
+              <div id="synced-story-points" class="bc-pts"></div>
+              <div id="synced-story-actions" class="flex flex-wrap items-center gap-2 mt-3.5"></div>
+            </article>
+
+            <div id="up-next-card" class="bc-next-story hidden">
               <div class="min-w-0">
-                <h3 class="text-xs sm:text-sm font-bold text-white flex items-center gap-1.5">
-                  <span>Topic Intelligence AI</span>
-                </h3>
-                <p class="text-[9px] sm:text-[10px] text-[var(--fg-muted)] font-mono truncate"><span id="chat-ep-badge">No episode selected</span></p>
+                <div id="up-next-kicker" class="font-mono text-[9.5px] uppercase tracking-[0.08em] text-[var(--fg-muted)]">UP NEXT</div>
+                <div id="up-next-title" class="font-serif text-[17px] text-[var(--fg-primary)] mt-0.5 truncate"></div>
               </div>
-            </div>
-
-            <div class="flex items-center gap-1.5 flex-shrink-0">
-              <button type="button" id="chat-activity-toggle" aria-expanded="false" aria-controls="chat-activity-panel" class="text-[10px] sm:text-[11px] theme-accent-text hover:text-white px-2 py-1 rounded-md bg-[var(--bg-base)] border studio-control transition">Activity</button>
-              <button type="button" id="chat-clear-btn" onclick="typeof clearChat === 'function' && clearChat()" class="text-[10px] sm:text-[11px] text-[var(--fg-muted)] hover:text-white px-2 py-1 rounded-md bg-[var(--bg-base)] border border-[var(--border-subtle)] transition">Clear</button>
+              <button type="button" id="up-next-jump-btn" class="bc-tbtn flex-shrink-0">Jump &rarr;</button>
             </div>
           </div>
 
-          <div id="chat-status-banner" role="status" aria-live="polite" class="hidden rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-[11px] text-amber-200 tp-wrap"></div>
-
-          <!-- Activity Disclosure Panel (TP39) -->
-          <div id="chat-activity-panel" class="hidden rounded-xl bg-[var(--bg-base)] border border-[var(--border-subtle)] p-3 space-y-2 text-[11px] max-h-48 overflow-y-auto">
-            <div class="space-y-1">
-              <h4 class="font-mono font-bold text-[var(--fg-primary)] text-[10px] uppercase">Request Activity Timeline</h4>
-              <ul id="chat-activity-timeline" class="space-y-1 text-[var(--fg-muted)] font-mono text-[10px]"></ul>
+          <!-- VIEW 2: ALL 8 DOMAINS -->
+          <div id="console-view-domains" class="hidden space-y-4">
+            <div class="grid grid-cols-2 sm:grid-cols-4 gap-1.5" role="tablist" aria-label="Technology domains">
+              <button type="button" role="tab" aria-selected="true" data-domain-tab="ai" id="tab-btn-ai" class="tab-btn px-2.5 py-2 rounded-md text-[11px] font-semibold transition text-center truncate">AI &amp; Agents</button>
+              <button type="button" role="tab" aria-selected="false" data-domain-tab="cloud" id="tab-btn-cloud" class="tab-btn px-2.5 py-2 rounded-md text-[11px] font-semibold transition text-center truncate">Cloud &amp; Platforms</button>
+              <button type="button" role="tab" aria-selected="false" data-domain-tab="data" id="tab-btn-data" class="tab-btn px-2.5 py-2 rounded-md text-[11px] font-semibold transition text-center truncate">Data &amp; Lakehouse</button>
+              <button type="button" role="tab" aria-selected="false" data-domain-tab="sec" id="tab-btn-sec" class="tab-btn px-2.5 py-2 rounded-md text-[11px] font-semibold transition text-center truncate">Zero Trust</button>
+              <button type="button" role="tab" aria-selected="false" data-domain-tab="devops" id="tab-btn-devops" class="tab-btn px-2.5 py-2 rounded-md text-[11px] font-semibold transition text-center truncate">SRE &amp; eBPF</button>
+              <button type="button" role="tab" aria-selected="false" data-domain-tab="arch" id="tab-btn-arch" class="tab-btn px-2.5 py-2 rounded-md text-[11px] font-semibold transition text-center truncate">Distributed</button>
+              <button type="button" role="tab" aria-selected="false" data-domain-tab="finops" id="tab-btn-finops" class="tab-btn px-2.5 py-2 rounded-md text-[11px] font-semibold transition text-center truncate">FinOps</button>
+              <button type="button" role="tab" aria-selected="false" data-domain-tab="gov" id="tab-btn-gov" class="tab-btn px-2.5 py-2 rounded-md text-[11px] font-semibold transition text-center truncate">AI Governance</button>
             </div>
-            <div class="pt-2 border-t border-[var(--border-subtle)] space-y-1">
-              <h4 class="font-mono font-bold theme-accent-text text-[10px] uppercase">Provider Summary (separate from evidence)</h4>
-              <div id="chat-provider-summary" class="text-[11px] text-[var(--fg-muted)] tp-wrap">No provider summary available.</div>
+
+            <div id="tab-content" class="space-y-4">
+              <div id="content-ai" role="tabpanel" class="space-y-4">Loading episode briefings&hellip;</div>
+              <div id="content-cloud" role="tabpanel" class="space-y-4 hidden">Loading episode briefings&hellip;</div>
+              <div id="content-data" role="tabpanel" class="space-y-4 hidden">Loading episode briefings&hellip;</div>
+              <div id="content-sec" role="tabpanel" class="space-y-4 hidden">Loading episode briefings&hellip;</div>
+              <div id="content-devops" role="tabpanel" class="space-y-4 hidden">Loading episode briefings&hellip;</div>
+              <div id="content-arch" role="tabpanel" class="space-y-4 hidden">Loading episode briefings&hellip;</div>
+              <div id="content-finops" role="tabpanel" class="space-y-4 hidden">Loading episode briefings&hellip;</div>
+              <div id="content-gov" role="tabpanel" class="space-y-4 hidden">Loading episode briefings&hellip;</div>
             </div>
           </div>
 
-          <!-- Starter Chips -->
-          <div id="chat-starter-chips" class="py-1.5 border-b border-[var(--border-subtle)] flex flex-wrap items-center gap-1.5 flex-shrink-0"></div>
-
-          <!-- Scrollable Message Thread -->
-          <div id="chat-messages" class="flex-grow min-h-0 overflow-y-auto space-y-3 py-2 pr-1 text-xs">
-            <p class="text-xs text-[var(--fg-muted)]">Loading selected-episode chat state…</p>
-          </div>
-
-          <!-- Chat Input & Stop / Retry Controls -->
-          <div class="pt-2 border-t border-[var(--border-subtle)] flex-shrink-0 space-y-2">
-            <form id="chat-form" onsubmit="if (typeof handleChatSubmit === 'function') { return handleChatSubmit(event); } return false;" class="relative flex items-center gap-1.5">
-              <label for="chat-input" class="sr-only">Ask a grounded question about this episode</label>
-              <input id="chat-input" type="text" aria-label="Ask a grounded question about this episode" placeholder="Ask a grounded question about this episode..." class="w-full bg-[var(--bg-base)] text-[var(--fg-primary)] text-[11px] sm:text-xs rounded-lg pl-3 pr-20 py-2.5 border studio-control focus:border-[var(--accent-1)] placeholder:text-slate-400 transition">
-              <div class="absolute right-1 flex items-center gap-0.5">
-                <button type="button" id="chat-mic-btn" onclick="typeof toggleChatMic === 'function' && toggleChatMic()" class="p-1.5 rounded-md bg-[var(--bg-card)] hover:bg-[var(--bg-card-hover)] text-[var(--fg-muted)] hover:text-white transition" title="Voice Input" aria-label="Voice Input">
-                  <svg class="w-3.5 h-3.5 sm:w-4 sm:h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 11a7 7 0 01-7 7m0 0a7 7 0 01-7-7m7 7v4m0 0H8m4 0h4m-4-8a3 3 0 01-3-3V5a3 3 0 116 0v6a3 3 0 01-3 3z"/></svg>
-                </button>
-                <button type="submit" id="chat-send-btn" class="p-1.5 rounded-md theme-accent-btn active:scale-95 transition flex items-center justify-center" aria-label="Send message">
-                  <svg class="w-3.5 h-3.5 sm:w-4 sm:h-4 text-[color:var(--btn-text)]" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.5" d="M14 5l7 7m0 0l-7 7m7-7H3"/></svg>
-                </button>
+          <!-- VIEW 3: PRACTICE DECK (Full-size card inside its own tab — zero cramped footer) -->
+          <section id="practice-deck-section" class="bc-deck-foot is-expanded hidden" aria-label="Interview practice deck">
+            <div class="flex items-center justify-between gap-2 pb-3 mb-4 border-b border-[var(--border-subtle)]">
+              <div class="flex items-center gap-2 flex-wrap">
+                <span id="card-index-badge" class="font-mono text-[10px] uppercase tracking-[0.08em] theme-accent-text font-semibold tabular-nums">Card 0/0</span>
+                <span id="fc-domain-badge" class="px-1.5 py-0.5 rounded bg-[var(--accent-soft)] theme-accent-text font-mono text-[9.5px] font-bold">No cards</span>
+                <span id="fc-hypothetical-badge" class="hidden px-1.5 py-0.5 rounded bg-purple-500/20 text-purple-300 border border-purple-500/30 font-mono text-[9.5px] font-bold"></span>
               </div>
-            </form>
-            <div class="flex items-center justify-end gap-2">
-              <button type="button" id="chat-stop-btn" class="hidden px-2.5 py-1 rounded-md bg-rose-500/20 hover:bg-rose-500/30 text-rose-300 border border-rose-500/30 text-[11px] font-semibold">Stop</button>
-              <button type="button" id="chat-retry-btn" class="hidden px-2.5 py-1 rounded-md bg-amber-500/20 hover:bg-amber-500/30 text-amber-300 border border-amber-500/30 text-[11px] font-semibold">Retry</button>
-            </div>
-          </div>
-        </section>
-
-      </div>
-
-      <!-- ROW 2: Domain Intelligence (7 Cols) | Interview Practice + Export & Source Health (5 Cols) -->
-      <div class="grid grid-cols-1 lg:grid-cols-12 gap-4 lg:gap-5 items-start">
-
-        <!-- Zone 2: DOMAIN INTELLIGENCE & BRIEFINGS -->
-        <section class="lg:col-span-7 min-w-0 glass-panel rounded-xl p-4 sm:p-5 lg:p-6 space-y-4 sm:space-y-5">
-          <div class="flex flex-col gap-1 border-b border-[var(--border-subtle)] pb-3">
-            <h3 class="text-lg sm:text-xl font-serif font-semibold text-white tracking-[-0.015em]">Domain Intelligence &amp; Key Takeaways</h3>
-            <p class="text-[11px] sm:text-xs text-[var(--fg-muted)]">Select a domain tab to inspect briefings, attribution, and saved passages</p>
-          </div>
-
-          <!-- 8-Domain Responsive Grid -->
-          <div class="grid grid-cols-2 sm:grid-cols-4 gap-2 pb-1" role="tablist" aria-label="Technology domains">
-            <button type="button" role="tab" aria-selected="true" onclick="switchTab('ai')" id="tab-btn-ai" class="tab-btn px-2.5 sm:px-3 py-2 rounded-lg text-[11px] sm:text-xs font-semibold transition text-center truncate">AI &amp; Agents</button>
-            <button type="button" role="tab" aria-selected="false" onclick="switchTab('cloud')" id="tab-btn-cloud" class="tab-btn px-2.5 sm:px-3 py-2 rounded-lg text-[11px] sm:text-xs font-semibold transition text-center truncate">Cloud &amp; Platforms</button>
-            <button type="button" role="tab" aria-selected="false" onclick="switchTab('data')" id="tab-btn-data" class="tab-btn px-2.5 sm:px-3 py-2 rounded-lg text-[11px] sm:text-xs font-semibold transition text-center truncate">Data &amp; Lakehouse</button>
-            <button type="button" role="tab" aria-selected="false" onclick="switchTab('sec')" id="tab-btn-sec" class="tab-btn px-2.5 sm:px-3 py-2 rounded-lg text-[11px] sm:text-xs font-semibold transition text-center truncate">Zero Trust</button>
-            <button type="button" role="tab" aria-selected="false" onclick="switchTab('devops')" id="tab-btn-devops" class="tab-btn px-2.5 sm:px-3 py-2 rounded-lg text-[11px] sm:text-xs font-semibold transition text-center truncate">SRE &amp; eBPF</button>
-            <button type="button" role="tab" aria-selected="false" onclick="switchTab('arch')" id="tab-btn-arch" class="tab-btn px-2.5 sm:px-3 py-2 rounded-lg text-[11px] sm:text-xs font-semibold transition text-center truncate">Distributed</button>
-            <button type="button" role="tab" aria-selected="false" onclick="switchTab('finops')" id="tab-btn-finops" class="tab-btn px-2.5 sm:px-3 py-2 rounded-lg text-[11px] sm:text-xs font-semibold transition text-center truncate">FinOps</button>
-            <button type="button" role="tab" aria-selected="false" onclick="switchTab('gov')" id="tab-btn-gov" class="tab-btn px-2.5 sm:px-3 py-2 rounded-lg text-[11px] sm:text-xs font-semibold transition text-center truncate">AI Governance</button>
-          </div>
-
-          <!-- 8 Domain Panels -->
-          <div id="tab-content" class="space-y-4">
-            <div id="content-ai" role="tabpanel" class="space-y-4">Loading episode briefings…</div>
-            <div id="content-cloud" role="tabpanel" class="space-y-4 hidden">Loading episode briefings…</div>
-            <div id="content-data" role="tabpanel" class="space-y-4 hidden">Loading episode briefings…</div>
-            <div id="content-sec" role="tabpanel" class="space-y-4 hidden">Loading episode briefings…</div>
-            <div id="content-devops" role="tabpanel" class="space-y-4 hidden">Loading episode briefings…</div>
-            <div id="content-arch" role="tabpanel" class="space-y-4 hidden">Loading episode briefings…</div>
-            <div id="content-finops" role="tabpanel" class="space-y-4 hidden">Loading episode briefings…</div>
-            <div id="content-gov" role="tabpanel" class="space-y-4 hidden">Loading episode briefings…</div>
-          </div>
-        </section>
-
-        <!-- Secondary Right Stack: Practice + Export & Source Health -->
-        <div class="lg:col-span-5 space-y-4 lg:space-y-5 min-w-0">
-
-          <!-- Zone 5: READ-ONLY INTERVIEW PRACTICE DECK (TP30, TP42) -->
-          <section class="glass-panel rounded-xl p-4 sm:p-5 space-y-3.5">
-            <div class="flex items-center justify-between border-b border-[var(--border-subtle)] pb-2.5 sm:pb-3">
-              <div class="flex items-center gap-1.5">
-                <h3 class="text-[11px] sm:text-xs font-bold text-white uppercase font-mono tracking-wider">Interview Practice</h3>
-              </div>
-              <div class="flex items-center gap-1.5 text-[10px] sm:text-[11px] font-mono tabular-nums">
-                <span id="card-index-badge" class="px-2 py-0.5 rounded bg-[var(--bg-base)] theme-accent-text border border-[var(--border-subtle)]">Card 0/0</span>
+              <div class="flex items-center gap-1.5 flex-shrink-0">
+                <button type="button" id="fc-prev" data-tp-action="prevFlashcard" disabled aria-label="Previous practice card" class="bc-tbtn px-2.5 py-1 disabled:opacity-35">&lsaquo;</button>
+                <button type="button" id="fc-next" data-tp-action="nextFlashcard" disabled aria-label="Next practice card" class="bc-tbtn px-2.5 py-1 disabled:opacity-35">&rsaquo;</button>
               </div>
             </div>
 
             <div id="fc-card-shell" class="flashcard-container">
               <div id="flashcard-inner" class="flashcard-inner relative">
                 <!-- Front Side -->
-                <div id="fc-front-face" class="flashcard-front theme-card-bg p-3.5 sm:p-4 border studio-control flex flex-col justify-between">
-                  <div class="flex items-center justify-between gap-2 text-[10px] text-[var(--fg-muted)] font-mono">
-                    <div class="flex items-center gap-1.5 flex-wrap">
-                      <span id="fc-domain-badge" class="px-2 py-0.5 rounded bg-indigo-500/20 text-indigo-300 font-bold">No cards</span>
-                      <span id="fc-hypothetical-badge" class="hidden px-2 py-0.5 rounded bg-purple-500/20 text-purple-300 border border-purple-500/30 font-bold"></span>
-                    </div>
-                    <button type="button" id="fc-flip" onclick="flipFlashcard()" disabled aria-disabled="true" aria-pressed="false" class="px-2 py-0.5 rounded-md bg-[var(--bg-base)] hover:bg-[var(--bg-card-hover)] theme-accent-text border studio-control flex items-center gap-1 flex-shrink-0 disabled:opacity-40 transition">Flip to Answer</button>
-                  </div>
-                  <p id="fc-question" class="text-[11px] sm:text-xs font-bold text-white leading-relaxed my-1.5 tp-wrap">No practice cards available for this episode.</p>
-                  <div class="flex items-center justify-end text-[9px] sm:text-[10px] text-[var(--fg-muted)] font-mono">
-                    <span>Use Flip to reveal talking points</span>
+                <div id="fc-front-face" class="flashcard-front flex flex-col gap-5">
+                  <p id="fc-question" class="text-[19px] font-medium text-[var(--fg-primary)] leading-snug tp-wrap">No practice cards available for this episode.</p>
+                  <div class="flex items-center justify-end pt-3 border-t border-[var(--border-subtle)]">
+                    <button type="button" id="fc-flip" data-tp-action="flipFlashcard" disabled aria-disabled="true" aria-pressed="false" class="bc-tbtn bc-tbtn-accent px-4 py-1.5 disabled:opacity-40">Flip Card</button>
                   </div>
                 </div>
 
                 <!-- Back Side -->
-                <div id="fc-back-face" aria-hidden="true" class="flashcard-back hidden bg-[#101311] p-3.5 sm:p-4 border border-emerald-500/35 flex flex-col justify-between overflow-y-auto">
-                  <div class="flex items-center justify-between text-[10px] font-mono">
-                    <span class="text-emerald-400 font-bold">Supported Talking Points</span>
-                    <button type="button" id="fc-flip-back" onclick="flipFlashcard()" tabindex="-1" class="px-2 py-0.5 rounded-md bg-white/10 hover:bg-white/20 text-slate-200 border border-white/10">Show Question</button>
+                <div id="fc-back-face" aria-hidden="true" class="flashcard-back hidden space-y-4">
+                  <div class="flex items-center justify-between gap-2 text-[10px] font-mono">
+                    <span class="bc-sage-text font-bold uppercase tracking-wider">Supported Talking Points</span>
+                    <button type="button" id="fc-flip-back" data-tp-action="flipFlashcard" tabindex="-1" class="bc-tbtn py-1 px-2.5 text-[10px]">Show Question</button>
                   </div>
-                  <p id="fc-answer" class="text-[10px] sm:text-[11px] text-slate-200 leading-relaxed my-1 tp-wrap"></p>
-                  <div class="text-[9px] sm:text-[10px] theme-accent-text font-mono flex flex-wrap items-center justify-between gap-2 border-t border-white/10 pt-1.5">
-                    <span id="fc-source-cite" class="truncate"></span>
+                  <p id="fc-answer" class="text-[13.5px] text-[var(--fg-primary)] leading-relaxed tp-wrap"></p>
+                  <div class="flex flex-wrap items-center justify-between gap-2 text-[10px] font-mono pt-3 border-t border-[var(--border-subtle)]">
+                    <span id="fc-source-cite" class="theme-accent-text truncate"></span>
                     <div class="flex items-center gap-2 flex-shrink-0">
-                      <button type="button" id="fc-inspect-passage-btn" tabindex="-1" class="hidden tp-inspect-passage px-2 py-0.5 rounded bg-cyan-500/15 text-cyan-300 border border-cyan-500/30">Passage</button>
+                      <button type="button" id="fc-inspect-passage-btn" tabindex="-1" class="hidden tp-inspect-passage px-2 py-0.5 rounded bg-[var(--accent-soft)] theme-accent-text border border-[var(--accent-border)]">Passage</button>
                       <a id="fc-publisher-link" href="#" target="_blank" rel="noopener noreferrer" tabindex="-1" class="hidden theme-accent-text hover:underline">Read</a>
                     </div>
                   </div>
                 </div>
               </div>
             </div>
-
-            <!-- Read-Only Practice Navigation -->
-            <div class="flex items-center justify-between gap-2 pt-1">
-              <div class="flex items-center gap-1">
-                <button type="button" id="fc-prev" onclick="prevFlashcard(event)" disabled class="px-2.5 py-1 rounded-md bg-[var(--bg-base)] hover:bg-[var(--bg-card-hover)] text-[var(--fg-primary)] border studio-control text-xs font-mono transition disabled:opacity-40">&lsaquo; Prev</button>
-                <button type="button" id="fc-next" onclick="nextFlashcard(event)" disabled class="px-2.5 py-1 rounded-md bg-[var(--bg-base)] hover:bg-[var(--bg-card-hover)] text-[var(--fg-primary)] border studio-control text-xs font-mono transition disabled:opacity-40">Next &rsaquo;</button>
-              </div>
-              <span class="text-[10px] font-mono text-[var(--fg-muted)]">Source-grounded practice</span>
-            </div>
           </section>
 
-          <!-- Zone 4: SAVED FULL-ARTICLE ZIP EXPORT & SOURCE HEALTH -->
-          <section class="glass-panel rounded-xl p-4 sm:p-5 space-y-3">
-            <h3 class="text-[10px] sm:text-xs font-bold text-[var(--fg-muted)] uppercase tracking-wider font-mono">EXPORT &amp; SOURCE HEALTH</h3>
-            <div class="space-y-2 text-xs">
-              <button type="button" onclick="exportEpisodeZip()" id="export-zip-btn" class="tap-target w-full py-2.5 sm:py-3 px-3.5 sm:px-4 rounded-lg theme-card-bg border studio-control text-[var(--fg-primary)] hover:text-white flex items-center justify-between transition group active:scale-95">
-                <span class="flex items-center gap-2 font-medium text-xs" data-export-label="true">Export Saved Articles (ZIP)</span>
-                <span class="font-mono text-[10px] sm:text-[11px] text-[var(--fg-muted)] group-hover:text-white">.zip</span>
-              </button>
-              <button type="button" onclick="retryEpisodeZipExport()" id="export-zip-retry-btn" class="hidden tap-target w-full py-2 px-3 rounded-lg bg-amber-500/20 hover:bg-amber-500/30 text-amber-300 border border-amber-500/30 text-xs font-semibold">Retry Export</button>
-              <p id="export-zip-status" role="status" class="hidden text-[11px] font-mono tp-wrap"></p>
-
-              <div id="refresh-action-container" class="flex items-center gap-2">
-                <button type="button" onclick="typeof triggerManualRun === 'function' && triggerManualRun()" id="manual-run-btn" class="tap-target flex-1 py-2.5 sm:py-3 px-3.5 sm:px-4 rounded-lg theme-card-bg border studio-control text-[var(--fg-primary)] hover:text-white flex items-center justify-between transition group active:scale-95">
-                  <span class="flex items-center gap-2 font-medium text-xs">
-                    <svg class="w-3.5 h-3.5 sm:w-4 sm:h-4 theme-accent-text flex-shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15"/></svg>
-                    <span>Check Source Readiness</span>
-                  </span>
-                  <span class="font-mono text-[10px] sm:text-[11px] text-amber-400 font-bold group-hover:text-amber-300">Run</span>
-                </button>
-                <button type="button" onclick="typeof cancelManualRun === 'function' && cancelManualRun()" id="cancel-run-btn" class="hidden tap-target py-2.5 sm:py-3 px-3 rounded-lg bg-rose-500/20 hover:bg-rose-500/30 text-rose-300 border border-rose-500/30 flex items-center gap-1.5 text-xs font-semibold active:scale-95 transition flex-shrink-0" title="Stop &amp; Cancel Ingestion">
-                  <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12"/></svg>
-                  <span>Stop</span>
-                </button>
-              </div>
-
-              <details id="source-health" class="rounded-lg theme-card-bg border p-3 text-[11px] text-[var(--fg-primary)] space-y-2">
-                <summary id="source-health-summary" class="cursor-pointer font-medium" aria-live="polite">Source health: Not yet checked</summary>
-                <p id="source-health-time" class="mt-2 text-[var(--fg-muted)]">Last captured check: Not recorded</p>
-                <p id="source-health-body" class="mt-1">Article bodies: Not checked</p>
-                <p id="source-health-note" class="mt-1 tp-wrap"></p>
-                <div id="source-health-stages" class="mt-2 space-y-1 font-mono text-[10px]"></div>
-                <div id="source-health-latest" class="mt-1 text-[10px] font-mono text-[var(--fg-primary)]"></div>
-                <div id="source-health-historical" class="mt-1 text-[10px] font-mono text-[var(--fg-muted)]"></div>
-                <ul id="source-health-details" class="mt-2 space-y-1"></ul>
-              </details>
-              <p id="latest-check-banner" class="hidden rounded-lg border border-cyan-500/30 p-3 text-[11px] text-cyan-300 tp-wrap" role="status"></p>
+          <!-- VIEW 4: SAVED PASSAGES -->
+          <div id="console-view-passages" class="hidden space-y-3">
+            <div class="flex items-center justify-between">
+              <h2 class="font-serif text-lg font-semibold text-[var(--fg-primary)]">Saved Supporting Passages</h2>
+              <span id="saved-passages-count" class="font-mono text-[10px] text-[var(--fg-muted)]">0 units</span>
             </div>
-          </section>
+            <div id="saved-passages-list" class="space-y-2.5">
+              <p class="text-xs text-[var(--fg-muted)]">No saved supporting passages available for this episode.</p>
+            </div>
+          </div>
 
         </div>
+      </section>
 
-      </div>
+      <!-- RIGHT RAIL: Producer AI (Selected-Episode Grounded Chat, TP39) -->
+      <aside class="bc-producer" aria-label="Producer AI grounded chat">
+        <div class="bc-p-head">
+          <div class="min-w-0">
+            <h3 class="font-serif text-[17px] font-semibold text-[var(--fg-primary)] leading-tight">Producer AI</h3>
+            <p class="text-[9.5px] font-mono text-[var(--fg-muted)] truncate"><span id="chat-ep-badge">No episode selected</span></p>
+          </div>
+          <div class="flex items-center gap-1.5 font-mono text-[10px] text-[var(--fg-muted)] flex-shrink-0">
+            <button type="button" id="chat-activity-toggle" aria-expanded="false" aria-controls="chat-activity-panel" class="hover:text-[var(--fg-primary)] transition">Activity</button>
+            <span aria-hidden="true">&middot;</span>
+            <button type="button" id="chat-clear-btn" data-tp-action="clearChat" class="hover:text-[var(--fg-primary)] transition">Clear</button>
+          </div>
+        </div>
+
+        <div id="chat-status-banner" role="status" aria-live="polite" class="hidden rounded-md border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-[11px] text-amber-200 tp-wrap mb-2"></div>
+
+        <!-- Activity Disclosure Panel (TP39) -->
+        <div id="chat-activity-panel" class="hidden rounded-lg bg-[var(--bg-base)] border border-[var(--border-subtle)] p-2.5 space-y-2 text-[10.5px] max-h-44 overflow-y-auto mb-2">
+          <div class="space-y-1">
+            <h4 class="font-mono font-bold text-[var(--fg-primary)] text-[9.5px] uppercase">Request Activity Timeline</h4>
+            <ul id="chat-activity-timeline" class="space-y-1 text-[var(--fg-muted)] font-mono text-[10px]"></ul>
+          </div>
+          <div class="pt-2 border-t border-[var(--border-subtle)] space-y-1">
+            <h4 class="font-mono font-bold theme-accent-text text-[9.5px] uppercase">Provider Summary (separate from evidence)</h4>
+            <div id="chat-provider-summary" class="text-[10.5px] text-[var(--fg-muted)] tp-wrap">No provider summary available.</div>
+          </div>
+        </div>
+
+        <!-- Starter Chips -->
+        <div id="chat-starter-chips" class="flex flex-wrap items-center gap-1 pb-2 flex-shrink-0"></div>
+
+        <!-- Scrollable Message Thread -->
+        <div id="chat-messages" class="bc-msgs flex-grow min-h-0 overflow-y-auto pr-1 text-xs">
+          <p class="text-xs text-[var(--fg-muted)]">Loading selected-episode chat state&hellip;</p>
+        </div>
+
+        <!-- Chat Input & Stop / Retry Controls -->
+        <div class="pt-2.5 flex-shrink-0 space-y-1.5">
+          <form id="chat-form" class="bc-p-inp">
+            <label for="chat-input" class="sr-only">Ask a grounded question about this episode</label>
+            <input id="chat-input" type="text" aria-label="Ask a grounded question about this episode" placeholder="Ask about this episode..." class="bc-chat-input placeholder:text-slate-400">
+            <div class="flex items-center gap-1 flex-shrink-0">
+              <button type="button" id="chat-mic-btn" data-tp-action="toggleChatMic" class="p-1.5 rounded bg-transparent hover:bg-[var(--bg-card-hover)] text-[var(--fg-muted)] hover:text-[var(--fg-primary)] transition" title="Voice Input" aria-label="Voice Input">
+                <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 11a7 7 0 01-7 7m0 0a7 7 0 01-7-7m7 7v4m0 0H8m4 0h4m-4-8a3 3 0 01-3-3V5a3 3 0 116 0v6a3 3 0 01-3 3z"/></svg>
+              </button>
+              <button type="submit" id="chat-send-btn" class="bc-send-btn theme-accent-btn active:scale-95 transition" aria-label="Send message">Send</button>
+            </div>
+          </form>
+          <div class="flex items-center justify-end gap-2">
+            <button type="button" id="chat-stop-btn" class="hidden px-2.5 py-1 rounded bg-rose-500/20 hover:bg-rose-500/30 text-rose-300 border border-rose-500/30 text-[10.5px] font-semibold">Stop</button>
+            <button type="button" id="chat-retry-btn" class="hidden px-2.5 py-1 rounded bg-amber-500/20 hover:bg-amber-500/30 text-amber-300 border border-amber-500/30 text-[10.5px] font-semibold">Retry</button>
+          </div>
+        </div>
+      </aside>
 
     </main>
 
@@ -582,10 +391,10 @@
     <div class="glass-panel rounded-xl border studio-control bg-[var(--bg-panel)] max-w-2xl w-full p-5 sm:p-6 space-y-4 shadow-2xl relative animate-fade-in max-h-[90vh] overflow-y-auto">
       <div class="flex items-start justify-between gap-3 border-b border-[var(--border-subtle)] pb-3">
         <div class="min-w-0">
-          <h3 id="passage-modal-title" class="text-sm sm:text-base font-bold text-white tp-wrap">Saved Supporting Passage</h3>
+          <h3 id="passage-modal-title" class="text-sm sm:text-base font-bold text-[var(--fg-primary)] tp-wrap">Saved Supporting Passage</h3>
           <p id="passage-modal-publisher" class="text-[11px] theme-accent-text font-mono mt-0.5"></p>
         </div>
-        <button type="button" id="passage-modal-close" onclick="closePassageModal()" aria-label="Close saved passage viewer" class="text-[var(--fg-muted)] hover:text-white text-lg font-bold px-2 py-0.5">&times;</button>
+        <button type="button" id="passage-modal-close" data-tp-action="closePassageModal" aria-label="Close saved passage viewer" class="text-[var(--fg-muted)] hover:text-white text-lg font-bold px-2 py-0.5">&times;</button>
       </div>
       <div class="space-y-3 text-xs">
         <div class="rounded-lg bg-[var(--bg-base)] border border-[var(--border-subtle)] p-3 space-y-1 font-mono text-[10px] text-[var(--fg-primary)]">
@@ -602,8 +411,8 @@
           <pre id="passage-modal-context" class="rounded-lg bg-[var(--bg-base)] border border-[var(--border-subtle)] p-3 text-[11px] text-[var(--fg-muted)] whitespace-pre-wrap tp-wrap font-sans"></pre>
         </div>
         <div class="flex items-center justify-end gap-2 pt-2 border-t border-[var(--border-subtle)]">
-          <a id="passage-modal-publisher-link" href="#" target="_blank" rel="noopener noreferrer" class="hidden px-3 py-1.5 rounded-lg bg-cyan-500/20 hover:bg-cyan-500/30 text-cyan-300 border border-cyan-500/30 text-xs font-semibold">Read original at publisher</a>
-          <button type="button" onclick="closePassageModal()" class="px-3 py-1.5 rounded-lg bg-[var(--bg-card)] hover:bg-[var(--bg-card-hover)] border studio-control text-[var(--fg-primary)] text-xs font-semibold">Close</button>
+          <a id="passage-modal-publisher-link" href="#" target="_blank" rel="noopener noreferrer" class="hidden px-3 py-1.5 rounded-lg bg-[var(--accent-soft)] hover:brightness-110 theme-accent-text border border-[var(--accent-border)] text-xs font-semibold">Read original at publisher</a>
+          <button type="button" data-tp-action="closePassageModal" class="px-3 py-1.5 rounded-lg bg-[var(--bg-card)] hover:bg-[var(--bg-card-hover)] border studio-control text-[var(--fg-primary)] text-xs font-semibold">Close</button>
         </div>
       </div>
     </div>
@@ -614,10 +423,10 @@
     <div class="glass-panel rounded-xl border studio-control bg-[var(--bg-panel)] max-w-lg w-full p-5 sm:p-6 space-y-4 shadow-2xl relative animate-fade-in max-h-[90vh] overflow-y-auto no-scrollbar">
       <div class="flex items-center justify-between border-b border-[var(--border-subtle)] pb-3">
         <div>
-          <h3 id="auth-modal-title" class="text-sm sm:text-base font-bold text-white">Sole-Admin Authentication &amp; MFA</h3>
+          <h3 id="auth-modal-title" class="text-sm sm:text-base font-bold text-[var(--fg-primary)]">Sole-Admin Authentication &amp; MFA</h3>
           <p class="text-[11px] text-[var(--fg-muted)]">Cookie-backed admin session (no secret browser storage)</p>
         </div>
-        <button type="button" id="auth-modal-close" onclick="typeof closeAuthModal === 'function' && closeAuthModal()" aria-label="Close auth modal" class="text-[var(--fg-muted)] hover:text-white text-lg font-bold p-1">&times;</button>
+        <button type="button" id="auth-modal-close" data-tp-action="closeAuthModal" aria-label="Close auth modal" class="text-[var(--fg-muted)] hover:text-white text-lg font-bold p-1">&times;</button>
       </div>
 
       <div id="auth-acceptance-notice" class="hidden rounded-lg border border-amber-500/40 bg-amber-500/10 p-3 text-[11px] text-amber-200 tp-wrap"></div>
@@ -625,7 +434,7 @@
 
       <!-- Fresh Bootstrap Setup Form -->
       <form id="auth-setup-panel" class="hidden space-y-3 text-xs">
-        <h4 class="font-bold text-white">Initial Sole-Admin Setup</h4>
+        <h4 class="font-bold text-[var(--fg-primary)]">Initial Sole-Admin Setup</h4>
         <div class="space-y-1">
           <label for="auth-setup-username" class="text-[var(--fg-primary)]">Admin username</label>
           <input id="auth-setup-username" type="text" autocomplete="username" class="w-full bg-[var(--bg-base)] text-[var(--fg-primary)] rounded-lg px-3 py-2 border studio-control focus:border-[var(--accent-1)]">
@@ -644,7 +453,7 @@
 
       <!-- Admin Login Form -->
       <form id="auth-login-panel" class="hidden space-y-3 text-xs">
-        <h4 class="font-bold text-white">Admin Sign In</h4>
+        <h4 class="font-bold text-[var(--fg-primary)]">Admin Sign In</h4>
         <div class="space-y-1">
           <label for="auth-login-username" class="text-[var(--fg-primary)]">Username</label>
           <input id="auth-login-username" type="text" autocomplete="username" class="w-full bg-[var(--bg-base)] text-[var(--fg-primary)] rounded-lg px-3 py-2 border studio-control focus:border-[var(--accent-1)]">
@@ -670,14 +479,14 @@
       <!-- Active Session & MFA Enrollment Panel -->
       <div id="auth-session-panel" class="hidden space-y-3 text-xs">
         <div class="rounded-lg bg-[var(--bg-base)] border border-[var(--border-subtle)] p-3 space-y-1">
-          <p id="auth-session-user" class="font-bold text-white"></p>
+          <p id="auth-session-user" class="font-bold text-[var(--fg-primary)]"></p>
           <p id="auth-session-expiry" class="text-[11px] font-mono text-[var(--fg-muted)]"></p>
           <button type="button" id="auth-logout-btn" class="mt-2 px-3 py-1.5 rounded-md bg-rose-500/20 text-rose-300 border border-rose-500/30 text-[11px] font-semibold">Sign Out</button>
         </div>
 
         <div class="rounded-lg bg-[var(--bg-base)] border border-[var(--border-subtle)] p-3 space-y-2">
           <div class="flex items-center justify-between">
-            <h4 class="font-bold text-white">Authenticator MFA (TOTP)</h4>
+            <h4 class="font-bold text-[var(--fg-primary)]">Authenticator MFA (TOTP)</h4>
             <span id="auth-mfa-status-text" class="font-mono text-[11px] theme-accent-text"></span>
           </div>
           <p id="auth-mfa-recovery-remaining" class="text-[11px] font-mono text-[var(--fg-muted)]"></p>
@@ -690,7 +499,7 @@
           </div>
           <div id="auth-mfa-pending-panel" class="hidden space-y-2 pt-2 border-t border-[var(--border-subtle)]">
             <p class="text-[11px] text-amber-300">Purpose-bound enrollment secret (never stored in browser storage):</p>
-            <p id="auth-mfa-secret" class="font-mono text-[11px] text-white break-all"></p>
+            <p id="auth-mfa-secret" class="font-mono text-[11px] text-[var(--fg-primary)] break-all"></p>
             <p id="auth-mfa-uri" class="font-mono text-[10px] text-[var(--fg-muted)] break-all"></p>
             <label for="auth-mfa-verify-code" class="sr-only">Authenticator 6-digit verification code</label>
             <input id="auth-mfa-verify-code" type="text" inputmode="numeric" aria-label="Authenticator 6-digit verification code" placeholder="Enter 6-digit TOTP to activate" class="w-full bg-[var(--bg-card)] text-[var(--fg-primary)] font-mono rounded-lg px-3 py-2 border studio-control focus:border-[var(--accent-1)] placeholder:text-slate-400">
@@ -723,11 +532,11 @@
             <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M10.325 4.317c.426-1.756 2.924-1.756 3.35 0a1.724 1.724 0 002.573 1.066c1.543-.94 3.31.826 2.37 2.37a1.724 1.724 0 001.065 2.572c1.756.426 1.756 2.924 0 3.35a1.724 1.724 0 00-1.066 2.573c.94 1.543-.826 3.31-2.37 2.37a1.724 1.724 0 00-2.572 1.065c-.426 1.756-2.924 1.756-3.35 0a1.724 1.724 0 00-2.573-1.066c-1.543.94-3.31-.826-2.37-2.37a1.724 1.724 0 00-1.065-2.572c-1.756-.426-1.756-2.924 0-3.35a1.724 1.724 0 001.066-2.573c-.94-1.543.826-3.31 2.37-2.37.996.608 2.296.07 2.572-1.065z"/><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 12a3 3 0 11-6 0 3 3 0 016 0z"/></svg>
           </div>
           <div>
-            <h3 id="settings-modal-title" class="text-sm sm:text-base font-bold text-white">Settings, Providers &amp; Retention</h3>
+            <h3 id="settings-modal-title" class="text-sm sm:text-base font-bold text-[var(--fg-primary)]">Settings, Providers &amp; Retention</h3>
             <p class="text-[11px] text-[var(--fg-muted)]">Configure retention, schedule/zone, and provider credential sources</p>
           </div>
         </div>
-        <button type="button" onclick="typeof closeSettingsModal === 'function' && closeSettingsModal()" aria-label="Close settings modal" class="text-[var(--fg-muted)] hover:text-white text-lg font-bold p-1">&times;</button>
+        <button type="button" data-tp-action="closeSettingsModal" aria-label="Close settings modal" class="text-[var(--fg-muted)] hover:text-white text-lg font-bold p-1">&times;</button>
       </div>
 
       <div class="space-y-4 text-xs">
@@ -742,7 +551,7 @@
           <div id="storage-bytes-by-class" class="text-[10px] font-mono text-[var(--fg-muted)] tp-wrap"></div>
           <div id="settings-lifecycle-status" class="text-[10px] font-mono text-amber-300 tp-wrap"></div>
           <div class="pt-1 flex justify-end">
-            <button type="button" onclick="typeof runStorageCleanup === 'function' && runStorageCleanup()" id="btn-purge-storage" class="px-3 py-1.5 rounded-md bg-rose-500/20 hover:bg-rose-500/30 text-rose-300 border border-rose-500/30 text-[11px] font-semibold transition active:scale-95 flex items-center gap-1.5">
+            <button type="button" data-tp-action="runStorageCleanup" id="btn-purge-storage" class="px-3 py-1.5 rounded-md bg-rose-500/20 hover:bg-rose-500/30 text-rose-300 border border-rose-500/30 text-[11px] font-semibold transition active:scale-95 flex items-center gap-1.5">
               <span>Purge Excess Episodes</span>
             </button>
           </div>
@@ -803,7 +612,7 @@
         <!-- Settings -> Providers (TP40: Gemini / OpenRouter + Key Rotation, zero secret readback) -->
         <div id="settings-providers-section" class="p-3.5 rounded-lg bg-[var(--bg-base)] border border-[var(--border-subtle)] space-y-3">
           <div class="flex items-center justify-between">
-            <h4 class="font-bold text-white text-xs">Settings &rarr; Providers</h4>
+            <h4 class="font-bold text-[var(--fg-primary)] text-xs">Settings &rarr; Providers</h4>
             <span class="text-[10px] font-mono text-[var(--fg-muted)]">Encrypted server-side; never read back</span>
           </div>
 
@@ -848,10 +657,10 @@
 
         <!-- Action Buttons -->
         <div class="pt-3 border-t border-[var(--border-subtle)] flex flex-wrap items-center justify-between gap-2">
-          <button type="button" onclick="typeof resetPipelineState === 'function' && resetPipelineState()" id="btn-reset-pipeline" class="px-3 py-1.5 rounded-lg bg-[var(--bg-card)] hover:bg-[var(--bg-card-hover)] text-[var(--fg-muted)] hover:text-white border studio-control text-[11px] font-semibold transition active:scale-95">Reset Ingestion Lock</button>
+          <button type="button" data-tp-action="resetPipelineState" id="btn-reset-pipeline" class="px-3 py-1.5 rounded-lg bg-[var(--bg-card)] hover:bg-[var(--bg-card-hover)] text-[var(--fg-muted)] hover:text-white border studio-control text-[11px] font-semibold transition active:scale-95">Reset Ingestion Lock</button>
           <div class="flex items-center gap-2">
             <span id="settings-status-msg" class="text-[11px] font-mono text-emerald-400 tp-wrap"></span>
-            <button type="button" onclick="typeof saveSettings === 'function' && saveSettings()" id="btn-save-settings" class="px-4 py-2 rounded-lg theme-accent-btn font-bold text-xs active:scale-95 transition">Save Settings</button>
+            <button type="button" data-tp-action="saveSettings" id="btn-save-settings" class="px-4 py-2 rounded-lg theme-accent-btn font-bold text-xs active:scale-95 transition">Save Settings</button>
           </div>
         </div>
       </div>
@@ -859,15 +668,16 @@
   </div>
 
   <!-- Local Modular JS (TP30, TP31, TP39, TP40) -->
-  <script src="/static/js/api.js" onerror="window.__tpAssetError && window.__tpAssetError('js', 'api.js')"></script>
-  <script src="/static/js/episodes.js" onerror="window.__tpAssetError && window.__tpAssetError('js', 'episodes.js')"></script>
-  <script src="/static/js/audio.js" onerror="window.__tpAssetError && window.__tpAssetError('js', 'audio.js')"></script>
-  <script src="/static/js/briefings.js" onerror="window.__tpAssetError && window.__tpAssetError('js', 'briefings.js')"></script>
-  <script src="/static/js/practice.js" onerror="window.__tpAssetError && window.__tpAssetError('js', 'practice.js')"></script>
-  <script src="/static/js/export.js" onerror="window.__tpAssetError && window.__tpAssetError('js', 'export.js')"></script>
-  <script src="/static/js/chat.js" onerror="window.__tpAssetError && window.__tpAssetError('js', 'chat.js')"></script>
-  <script src="/static/js/auth.js" onerror="window.__tpAssetError && window.__tpAssetError('js', 'auth.js')"></script>
-  <script src="/static/js/settings.js" onerror="window.__tpAssetError && window.__tpAssetError('js', 'settings.js')"></script>
-  <script src="/static/js/health.js" onerror="window.__tpAssetError && window.__tpAssetError('js', 'health.js')"></script>
+  <script src="/static/js/api.js" data-tp-asset-kind="js" data-tp-asset-name="api.js"></script>
+  <script src="/static/js/episodes.js" data-tp-asset-kind="js" data-tp-asset-name="episodes.js"></script>
+  <script src="/static/js/audio.js" data-tp-asset-kind="js" data-tp-asset-name="audio.js"></script>
+  <script src="/static/js/briefings.js" data-tp-asset-kind="js" data-tp-asset-name="briefings.js"></script>
+  <script src="/static/js/practice.js" data-tp-asset-kind="js" data-tp-asset-name="practice.js"></script>
+  <script src="/static/js/export.js" data-tp-asset-kind="js" data-tp-asset-name="export.js"></script>
+  <script src="/static/js/chat.js" data-tp-asset-kind="js" data-tp-asset-name="chat.js"></script>
+  <script src="/static/js/auth.js" data-tp-asset-kind="js" data-tp-asset-name="auth.js"></script>
+  <script src="/static/js/settings.js" data-tp-asset-kind="js" data-tp-asset-name="settings.js"></script>
+  <script src="/static/js/health.js" data-tp-asset-kind="js" data-tp-asset-name="health.js"></script>
+  <script src="/static/js/ui-bindings.js" data-tp-asset-kind="js" data-tp-asset-name="ui-bindings.js"></script>
 </body>
 </html>

@@ -5,65 +5,78 @@
   "title": "Full Technical Paper Readout: Multi-Agent Swarms, Azure Multi-Region Resiliency, Fabric Direct Lake & SPIFFE Zero Trust",
   "summary": "Complete unabridged full-text technical readouts covering Anthropic's Deterministic Main-as-Router Pattern, Azure Multi-Region Kubernetes Failover Architecture, Microsoft Fabric Direct Lake Memory Paging, and CNCF SPIFFE Workload Identity in Banking Perimeters.",
   "hosts": "Host A (Enterprise Cloud Architect) & Host B (Principal SRE & Governance Lead)",
-  "duration": "12:00",
-  "total_seconds": 720,
+  "duration": "08:46",
+  "total_seconds": 526,
   "audio_url": "/audio/ep-142.mp3",
+  "audio_availability": {
+    "podcast": {
+      "status": "available"
+    }
+  },
   "chapters": [
     {
       "time": "00:00",
       "seconds": 0,
       "title": "1. 🤖 AI & Multi-Agent Deterministic Routing",
       "source_name": "Anthropic Research",
-      "source_url": "https://www.anthropic.com/research/building-effective-agents"
+      "source_url": "https://www.anthropic.com/research/building-effective-agents",
+      "domain": "ai"
     },
     {
       "time": "01:15",
       "seconds": 75,
       "title": "2. ☁️ Multi-Region Resiliency & Azure Landing Zones",
       "source_name": "Azure Architecture",
-      "source_url": "https://learn.microsoft.com/azure/architecture/"
+      "source_url": "https://learn.microsoft.com/azure/architecture/",
+      "domain": "cloud"
     },
     {
       "time": "02:25",
       "seconds": 145,
       "title": "3. 📊 Microsoft Fabric Direct Lake vs Snowflake Iceberg",
       "source_name": "MS Fabric Blog",
-      "source_url": "https://blog.fabric.microsoft.com/"
+      "source_url": "https://blog.fabric.microsoft.com/",
+      "domain": "data"
     },
     {
       "time": "03:40",
       "seconds": 220,
       "title": "4. 🛡️ Zero-Trust SPIFFE Workload Tokens & Attestation",
       "source_name": "SPIFFE Foundation",
-      "source_url": "https://spiffe.io/docs/latest/spiffe-about/overview/"
+      "source_url": "https://spiffe.io/docs/latest/spiffe-about/overview/",
+      "domain": "sec"
     },
     {
       "time": "04:55",
       "seconds": 295,
       "title": "5. ⚙️ SRE Kernel eBPF Observability & Tracing",
       "source_name": "eBPF.io",
-      "source_url": "https://ebpf.io/what-is-ebpf/"
+      "source_url": "https://ebpf.io/what-is-ebpf/",
+      "domain": "devops"
     },
     {
       "time": "06:10",
       "seconds": 370,
       "title": "6. ⚡ Distributed Systems Architecture & Outbox CDC",
       "source_name": "Debezium Community",
-      "source_url": "https://debezium.io/"
+      "source_url": "https://debezium.io/",
+      "domain": "arch"
     },
     {
       "time": "07:25",
       "seconds": 445,
       "title": "7. 💰 Spot GPU Orchestration & LLM Token FinOps",
       "source_name": "FinOps Foundation",
-      "source_url": "https://www.finops.org/"
+      "source_url": "https://www.finops.org/",
+      "domain": "finops"
     },
     {
       "time": "08:35",
       "seconds": 515,
       "title": "8. ⚖️ NIST AI Risk Management & ISO 42001 Governance",
       "source_name": "NIST AI & Cybersecurity",
-      "source_url": "https://www.nist.gov/itl/ai-risk-management-framework"
+      "source_url": "https://www.nist.gov/itl/ai-risk-management-framework",
+      "domain": "gov"
     }
   ],
   "takeaways": {
@@ -230,7 +243,7 @@
   },
   "flashcards": [
     {
-      "domain": "\ud83e\udd16 AI & Agent Systems",
+      "domain": "🤖 AI & Agent Systems",
       "question": "In an enterprise interview, explain why the Deterministic Main-as-Router pattern is preferred over recursive monolithic swarms.",
       "answer": "Decouples stateful planning from tool execution. It enforces strict dry-run approval gates, caps step retry loops to 3, and produces immutable audit trails required by enterprise production standards (NIST AI RMF & ISO 42001).",
       "cite": "Source: Anthropic Research 2026",

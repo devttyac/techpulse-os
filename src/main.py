@@ -138,13 +138,16 @@ run_coordinator = RunCoordinator(STORAGE_DIR)
 # default is fail-closed because no source profile or model adapter is approved.
 publication_stages = default_stages()
 scheduler_status = {"status": "not_started", "bound_revision": None}
+_last_scheduler_warning: Optional[tuple[str, str]] = None
 
 
 def _scheduled_tick():
     """APScheduler wakes the owned ledger; it never invokes generation."""
+    global _last_scheduler_warning
     result = run_coordinator.tick(live_tick=True)
     scheduler_status["status"] = result["status"]
     if result["status"] in ("ready", "busy", "started"):
+        _last_scheduler_warning = None
         try:
             scheduler_status["bound_revision"] = SettingsService(STORAGE_DIR).read()["revision"]
         except SettingsIntegrityError:
@@ -152,7 +155,13 @@ def _scheduled_tick():
     else:
         scheduler_status["bound_revision"] = None
     if result["status"] == "blocked":
-        logger.warning("Scheduler blocked (%s)", result.get("reason", "unknown"))
+        reason = result.get("reason", "unknown")
+        warning_key = (result["status"], reason)
+        if _last_scheduler_warning != warning_key:
+            _last_scheduler_warning = warning_key
+            logger.warning("Scheduler blocked (%s)", reason)
+    else:
+        _last_scheduler_warning = None
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
@@ -171,21 +180,27 @@ async def lifespan(app: FastAPI):
             logger.warning("Run reconciliation blocked (%s)", reconciled.get("reason", "unknown"))
     except Exception as exc:
         logger.error("Run reconciliation unavailable (%s)", type(exc).__name__)
-    # The first scan classifies provable downtime misses. Subsequent wakeups
-    # admit an on-time slot only after the bound durable ledger records it.
-    initial = run_coordinator.tick(live_tick=False)
-    scheduler_status["status"] = initial["status"]
-    scheduler_status["bound_revision"] = None
-    scheduler.add_job(_scheduled_tick, "interval", seconds=1, max_instances=1,
-                      coalesce=False, misfire_grace_time=1)
-    scheduler.start()
-
     # Historical records are never migrated, deduplicated or retired at startup.
-    # TP26 owns reference-aware retirement after its separate acceptance gate.
+    # On a genuinely empty volume, initialize StateStore and Settings before the
+    # first scheduler tick so fresh boots never trigger migration 409 or spam.
     try:
         init_seed_data()
     except Exception as e:
         logger.error(f"Error in fresh-install seed initialization: {e}")
+    # The first scan classifies provable downtime misses. Subsequent wakeups
+    # admit an on-time slot only after the bound durable ledger records it.
+    initial = run_coordinator.tick(live_tick=False)
+    scheduler_status["status"] = initial["status"]
+    if initial["status"] in ("ready", "busy", "started"):
+        try:
+            scheduler_status["bound_revision"] = SettingsService(STORAGE_DIR).read()["revision"]
+        except SettingsIntegrityError:
+            scheduler_status["bound_revision"] = None
+    else:
+        scheduler_status["bound_revision"] = None
+    scheduler.add_job(_scheduled_tick, "interval", seconds=1, max_instances=1,
+                      coalesce=False, misfire_grace_time=1)
+    scheduler.start()
 
     yield
 
@@ -199,18 +214,61 @@ app = FastAPI(
     lifespan=lifespan
 )
 
+def _resolve_cors_origins() -> List[str]:
+    """Return the single strictly validated HOST_URL origin for CORS, or [] (never wildcard '*')."""
+    try:
+        base_url = resolve_configured_app_base(os.environ)
+    except (DeploymentConfigError, ValueError):
+        return []
+    parsed = urlparse(base_url)
+    if (
+        parsed.scheme in ("http", "https")
+        and parsed.netloc
+        and parsed.username is None
+        and parsed.password is None
+    ):
+        return [f"{parsed.scheme}://{parsed.netloc}"]
+    return []
+
+
+_SPA_SECURITY_HEADERS = {
+    "Content-Security-Policy": (
+        "default-src 'self'; "
+        "script-src 'self'; "
+        "style-src 'self'; "
+        "img-src 'self' data:; "
+        "media-src 'self' blob:; "
+        "connect-src 'self'; "
+        "object-src 'none'; "
+        "base-uri 'self'; "
+        "frame-ancestors 'none'; "
+        "form-action 'self'"
+    ),
+    "X-Content-Type-Options": "nosniff",
+    "X-Frame-Options": "DENY",
+    "Referrer-Policy": "no-referrer",
+}
+
+
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
+    allow_origins=_resolve_cors_origins(),
     allow_credentials=False,
-    allow_methods=["*"],
-    allow_headers=["*"],
+    allow_methods=["GET", "POST", "PUT", "DELETE", "OPTIONS"],
+    allow_headers=["Content-Type", "X-API-Key", "X-CSRF-Token", "Range"],
 )
 
 
 @app.middleware("http")
 async def _auth_security_headers_middleware(request: Request, call_next):
     response = await call_next(request)
+    response.headers.setdefault("X-Content-Type-Options", "nosniff")
+    content_type = (response.headers.get("content-type") or "").lower()
+    if request.url.path in ("/", "/index.html", "/static/index.html") or content_type.startswith("text/html"):
+        for key, value in _SPA_SECURITY_HEADERS.items():
+            response.headers[key] = value
+    elif content_type.startswith("image/svg+xml") or request.url.path in ("/favicon.svg", "/favicon.ico", "/static/favicon.svg"):
+        response.headers["Content-Security-Policy"] = "default-src 'none'; sandbox"
     if request.url.path.startswith("/auth/"):
         for header_name in (
             "access-control-allow-origin",
@@ -382,6 +440,9 @@ def init_seed_data():
     """Install bundled examples only in a storage root without retained records.
 
     Never invoked by a run, a read, or a repair path: lifespan startup only.
+    On a genuinely empty install (no state/, no config.json, no retained files),
+    initializes StateStore and Settings first so bundled seed episodes are not
+    misclassified as retained legacy user data requiring explicit migration.
     """
     if any(re.fullmatch(r"ep-[0-9]+\.json", name) for name in os.listdir(EPISODES_DIR)):
         return
@@ -389,10 +450,32 @@ def init_seed_data():
     if os.path.exists(state_root):
         try:
             with StateStore.open(state_root) as store:
-                if store.has_retained_records():
+                if (store.has_retained_records()
+                        or store.read_control("settings_public", "settings_snapshot") is not None):
                     return
         except (StoreIntegrityError, OSError):
             return  # unknown retained state is never seeded over
+    else:
+        settings_service = SettingsService(STORAGE_DIR)
+        if (os.path.exists(os.path.join(STORAGE_DIR, "config.json"))
+                or settings_service.initialization_kind() != "fresh"):
+            return  # genuine retained data without state/ requires explicit migration
+        defaults = SettingsService.fresh_defaults()
+        cron_schedule = (os.getenv("CRON_SCHEDULE") or "").strip() or "0 6 * * *"
+        timezone_id = (os.getenv("TZ") or "").strip() or defaults["timezone_id"]
+        fresh_config = {
+            "max_episodes_retained": defaults["max_episodes_retained"],
+            "cron_schedule": cron_schedule,
+            "timezone_id": timezone_id,
+            "chat_provider": "gemini",
+            "chat_model": "gemini-3.6-flash",
+        }
+        try:
+            settings_service.save(fresh_config, expected_revision=0, initialization="fresh")
+            logger.info("Initialized fresh StateStore and Settings in %s", state_root)
+        except (SettingsValidationError, SettingsIntegrityError, StoreIntegrityError, OSError) as exc:
+            logger.error("Failed to initialize fresh Settings store (%s)", type(exc).__name__)
+            return
     seed_dir = os.path.join(os.path.dirname(__file__), "..", "seed_data")
     if os.path.exists(seed_dir):
         for root, dirs, files in os.walk(seed_dir):
@@ -1320,7 +1403,8 @@ async def podcast_rss(request: Request):
         try:
             resolve_configured_app_base(os.environ)
         except DeploymentConfigError as exc:
-            raise HTTPException(status_code=503, detail=exc.reason) from exc
+            if exc.reason != "private_http_opt_in_required":
+                raise HTTPException(status_code=503, detail=exc.reason) from exc
     raise HTTPException(status_code=410, detail="Podcast RSS retired; use in-app playback")
 
 
@@ -1821,7 +1905,8 @@ async def serve_root():
             headers={
                 "Cache-Control": "no-cache, no-store, must-revalidate",
                 "Pragma": "no-cache",
-                "Expires": "0"
+                "Expires": "0",
+                **_SPA_SECURITY_HEADERS,
             }
         )
     raise HTTPException(status_code=404, detail="Frontend index.html not found")

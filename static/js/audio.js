@@ -223,6 +223,74 @@
     }
   }
 
+  let renderedChapters = [];
+  let activeChapterIndex = 0;
+  let lastSyncedRenderKey = '';
+
+  function safeEscapeHtml(value) {
+    const tp = global.TechPulse || {};
+    if (tp.api && typeof tp.api.escapeHtml === 'function') {
+      return tp.api.escapeHtml(value);
+    }
+    return String(value == null ? '' : value)
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#39;');
+  }
+
+  function syncActiveChapter(currentSeconds, notifyBriefing = true) {
+    const doc = global.document;
+    if (!renderedChapters.length) {
+      activeChapterIndex = 0;
+      if (doc) {
+        const chCounter = doc.getElementById('console-ch-counter');
+        if (chCounter) chCounter.textContent = 'Ch 0 of 0';
+      }
+      return;
+    }
+    let idx = 0;
+    const hasTimedChapters = renderedChapters.some(
+      (c) => c && typeof c._seconds === 'number' && Number.isFinite(c._seconds)
+    );
+    if (hasTimedChapters && typeof currentSeconds === 'number' && Number.isFinite(currentSeconds)) {
+      for (let i = 0; i < renderedChapters.length; i++) {
+        const start = renderedChapters[i]._seconds;
+        if (typeof start === 'number' && Number.isFinite(start) && currentSeconds >= start) {
+          idx = i;
+        }
+      }
+    } else {
+      idx = Math.min(Math.max(activeChapterIndex, 0), renderedChapters.length - 1);
+    }
+    activeChapterIndex = idx;
+    if (doc) {
+      const chCounter = doc.getElementById('console-ch-counter');
+      if (chCounter) chCounter.textContent = 'Ch ' + (idx + 1) + ' of ' + renderedChapters.length;
+      const list = doc.getElementById('chapters-list');
+      if (list && typeof list.querySelectorAll === 'function') {
+        const segs = list.querySelectorAll('.bc-seg');
+        segs.forEach((seg, segIdx) => {
+          if (!seg || !seg.classList) return;
+          seg.classList.remove('active', 'done');
+          if (segIdx < idx) seg.classList.add('done');
+          else if (segIdx === idx) seg.classList.add('active');
+        });
+      }
+    }
+    if (notifyBriefing) {
+      const tp = global.TechPulse || {};
+      const epId = tp.state && typeof tp.state.getCurrentEpisodeId === 'function' ? tp.state.getCurrentEpisodeId() : '';
+      const ep = tp.state && typeof tp.state.getEpisode === 'function' ? tp.state.getEpisode(epId) : null;
+      const renderKey = epId + ':' + idx;
+      if (ep && renderKey !== lastSyncedRenderKey && tp.briefings && typeof tp.briefings.renderSyncedBriefing === 'function') {
+        lastSyncedRenderKey = renderKey;
+        tp.briefings.renderSyncedBriefing(ep, idx, renderedChapters);
+      }
+    }
+  }
+
   function renderChapters(ep) {
     const doc = global.document;
     if (!doc) return;
@@ -230,8 +298,8 @@
     if (!container) return;
     const cueStatusEl = doc.getElementById('chapters-cue-status');
     const tp = global.TechPulse || {};
-    const esc = tp.api ? tp.api.escapeHtml : (s) => String(s || '');
-    const safe = tp.api ? tp.api.safeUrl : () => '#';
+    const esc = safeEscapeHtml;
+    const safe = tp.api && typeof tp.api.safeUrl === 'function' ? tp.api.safeUrl : () => '#';
     const isManaged = tp.episodes && typeof tp.episodes.isManagedEpisode === 'function'
       ? tp.episodes.isManagedEpisode(ep)
       : ep && ep.schema === 'techpulse-managed-episode-v1';
@@ -240,8 +308,15 @@
       : { state: 'absent', byId: new Map() };
 
     if (!isManaged && display.state === 'invalid') {
+      renderedChapters = [];
+      activeChapterIndex = 0;
+      lastSyncedRenderKey = '';
       container.textContent = 'Chapter evidence unavailable: invalid story display contract.';
       if (cueStatusEl) cueStatusEl.textContent = 'Timing unavailable';
+      if (tp.briefings && typeof tp.briefings.renderSyncedBriefing === 'function') {
+        tp.briefings.renderSyncedBriefing(ep, 0, []);
+      }
+      syncActiveChapter(null, true);
       return;
     }
 
@@ -273,11 +348,19 @@
     }
 
     if (!chapters.length) {
+      renderedChapters = [];
+      activeChapterIndex = 0;
+      lastSyncedRenderKey = '';
       container.textContent = 'No chapters recorded for this episode.';
+      if (tp.briefings && typeof tp.briefings.renderSyncedBriefing === 'function') {
+        tp.briefings.renderSyncedBriefing(ep, 0, []);
+      }
+      syncActiveChapter(null, true);
       return;
     }
 
-    container.innerHTML = chapters.map((c) => {
+    const enriched = [];
+    container.innerHTML = chapters.map((c, idx) => {
       const title = c.chapter_title || c.title || 'Chapter';
       const sourceName = c.source_name || c.sourceName || c.publisher || 'Source';
       const sourceUrl = c.source_url || c.sourceUrl || (Array.isArray(c.publisher_urls) && c.publisher_urls[0]) || '#';
@@ -293,50 +376,88 @@
           if (parts.length === 2 || parts[1] < 60) seconds = parts.reduce((total, part) => total * 60 + part, 0);
         }
       }
-      const seekable = aligned && audioPlayable && seconds !== null;
+      const totalSeconds = typeof ep.total_seconds === 'number' && Number.isFinite(ep.total_seconds) && ep.total_seconds > 0
+        ? ep.total_seconds
+        : null;
+      const seekable = aligned && audioPlayable && seconds !== null && (totalSeconds === null || seconds < totalSeconds);
       const jumpTime = seekable
         ? String(Math.floor(seconds / 60)).padStart(2, '0') + ':' + String(Math.floor(seconds % 60)).padStart(2, '0')
         : (audioPlayable && !aligned ? 'Timing unestablished' : 'Unavailable');
 
+      enriched.push({ ...c, _seconds: seconds, _seekable: seekable, _jumpTime: jumpTime, _title: title, _sourceName: sourceName, _sourceUrl: sourceUrl });
+
       const citations = Array.isArray(c.citations) ? c.citations : [];
       const extraLinks = Array.isArray(c.publisher_urls) && c.publisher_urls.length > 1
-        ? c.publisher_urls.slice(1).map((u, idx) => {
+        ? c.publisher_urls.slice(1).map((u, linkIdx) => {
           const safeHref = safe(u);
           return safeHref !== '#'
-            ? '<a href="' + esc(safeHref) + '" target="_blank" rel="noopener noreferrer" class="inline-flex items-center gap-0.5 text-cyan-400 hover:underline font-mono text-[10px]">Read #' + (idx + 2) + '</a>'
+            ? '<a href="' + esc(safeHref) + '" target="_blank" rel="noopener noreferrer" class="theme-accent-text hover:underline">Read #' + (linkIdx + 2) + '</a>'
             : '';
         }).join('')
         : '';
 
-      const inspectBtns = citations.filter((cit) => cit && cit.article_id && cit.version_id && cit.passage_id).slice(0, 3).map((cit) =>
-        '<button type="button" data-passage-article="' + esc(cit.article_id) + '" data-passage-version="' + esc(cit.version_id) + '" data-passage-id="' + esc(cit.passage_id) + '" class="tp-inspect-passage px-1.5 py-0.5 rounded bg-cyan-500/15 hover:bg-cyan-500/25 text-cyan-300 border border-cyan-500/30 font-mono text-[10px]">Passage</button>'
+      const inspectBtns = citations.filter((cit) => cit && cit.article_id && cit.version_id && cit.passage_id).slice(0, 2).map((cit) =>
+        '<button type="button" data-passage-article="' + esc(cit.article_id) + '" data-passage-version="' + esc(cit.version_id) + '" data-passage-id="' + esc(cit.passage_id) + '" class="tp-inspect-passage theme-accent-text hover:underline">Passage</button>'
       ).join('');
 
       const safeMainHref = safe(sourceUrl);
       const readLinkHtml = safeMainHref !== '#'
-        ? '<a href="' + esc(safeMainHref) + '" target="_blank" rel="noopener noreferrer" class="inline-flex items-center gap-0.5 text-cyan-400 hover:underline font-mono text-[10px] sm:text-[11px]"><span>Read</span></a>'
+        ? '<a href="' + esc(safeMainHref) + '" target="_blank" rel="noopener noreferrer" class="theme-accent-text hover:underline">Read</a>'
         : '';
 
-      return '<div ' + (c.story_id ? 'data-story-id="' + esc(c.story_id) + '"' : '') +
-        ' class="p-2.5 rounded-xl bg-white/[0.04] hover:bg-white/[0.08] border border-white/10 flex flex-col sm:flex-row sm:items-center justify-between gap-1.5 sm:gap-2 transition">' +
-        '<div class="flex items-center gap-2 min-w-0">' +
-        '<button type="button" ' + (seekable ? 'onclick="jumpTo(' + seconds + ', \'' + esc(jumpTime) + '\')"' : 'disabled aria-disabled="true"') +
-        ' class="px-2 py-0.5 rounded bg-black/70 font-mono text-cyan-400 font-bold hover:bg-cyan-500/20 border border-white/10 text-[11px] transition flex-shrink-0 disabled:opacity-50 disabled:cursor-not-allowed">' +
-        esc(jumpTime) + '</button>' +
-        '<span class="text-slate-200 font-medium text-xs leading-snug tp-wrap">' + esc(title) + '</span>' +
+      const chapterLabel = /^\d+\.\s/.test(String(title).trim())
+        ? String(title)
+        : (idx + 1) + '. ' + String(title);
+
+      return '<div ' + (c.story_id ? 'data-story-id="' + esc(c.story_id) + '" ' : '') +
+        'data-chapter-index="' + idx + '" class="bc-seg' + (idx === 0 ? ' active' : '') + '">' +
+        '<div class="bc-seg-head">' +
+        '<button type="button" ' + (seekable ? 'data-seek-seconds="' + String(seconds) + '" data-seek-label="' + esc(jumpTime) + '"' : 'disabled aria-disabled="true"') +
+        ' class="bc-seg-t">' + esc(jumpTime) + '</button>' +
+        '<span class="text-[9px] font-mono text-[var(--fg-dim)] truncate">' + esc(sourceName) + '</span>' +
         '</div>' +
-        '<div class="flex flex-wrap items-center justify-between sm:justify-end gap-2 pl-7 sm:pl-0 flex-shrink-0">' +
-        '<span class="px-1.5 py-0.5 rounded text-[9px] sm:text-[10px] font-mono bg-white/5 text-slate-300 border border-white/10 font-medium">' + esc(sourceName) + '</span>' +
-        inspectBtns + readLinkHtml + extraLinks +
-        '</div></div>';
+        '<div class="bc-seg-lbl" title="' + esc(title) + '">' + esc(chapterLabel) + '</div>' +
+        (inspectBtns || readLinkHtml || extraLinks
+          ? '<div class="bc-seg-meta">' + inspectBtns + readLinkHtml + extraLinks + '</div>'
+          : '') +
+        '</div>';
     }).join('');
+
+    renderedChapters = enriched;
+    activeChapterIndex = 0;
+    lastSyncedRenderKey = '';
+    syncActiveChapter(null, true);
   }
 
   function bindAudioEvents() {
     const audio = getAudio();
+    const doc = global.document;
+    const chList = doc ? doc.getElementById('chapters-list') : null;
+    if (chList && typeof chList.addEventListener === 'function') {
+      chList.addEventListener('click', (event) => {
+        const seekBtn = event.target && typeof event.target.closest === 'function'
+          ? event.target.closest('button[data-seek-seconds]')
+          : null;
+        if (seekBtn && !seekBtn.disabled) {
+          const sec = Number(seekBtn.getAttribute('data-seek-seconds'));
+          const label = seekBtn.getAttribute('data-seek-label') || '';
+          if (Number.isFinite(sec) && sec >= 0 && typeof jumpTo === 'function') {
+            jumpTo(sec, label);
+          }
+          return;
+        }
+        if (event.target && typeof event.target.closest === 'function' && event.target.closest('a, button')) return;
+        const seg = event.target && typeof event.target.closest === 'function' ? event.target.closest('[data-chapter-index]') : null;
+        if (!seg) return;
+        const idx = Number(seg.getAttribute('data-chapter-index'));
+        if (Number.isInteger(idx) && idx >= 0 && idx < renderedChapters.length) {
+          activeChapterIndex = idx;
+          syncActiveChapter(null, true);
+        }
+      });
+    }
     if (!audio || typeof audio.addEventListener !== 'function') return;
     const tp = global.TechPulse || {};
-    const doc = global.document;
 
     audio.addEventListener('play', () => {
       isPlaying = true;
@@ -375,6 +496,7 @@
         const pct = (audio.currentTime / audio.duration) * 100;
         const prog = doc.getElementById('progress-bar');
         if (prog) prog.style.width = pct + '%';
+        syncActiveChapter(audio.currentTime, true);
       }
     });
 
@@ -405,6 +527,7 @@
     jumpTo,
     seekAudio,
     renderChapters,
+    syncActiveChapter,
     bindAudioEvents,
     isPlaying: () => isPlaying,
   };

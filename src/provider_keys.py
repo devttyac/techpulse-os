@@ -383,21 +383,30 @@ def _resolve_keygate_credential(
         )
 
     raw_token_path = env.get(KEYGATE_CALLER_TOKEN_FILE_ENV_VAR)
-    caller_token: Optional[str] = None
-    if raw_token_path is not None and raw_token_path != "":
-        try:
-            caller_token = read_keygate_caller_token(raw_token_path)
-        except ValueError as exc:
-            return ResolvedProviderCredential(
-                provider=provider,
-                source="keygate",
-                status="unreadable",
-                available=False,
-                credential_revision=f"{provider}:keygate:unreadable:{rev_tag}",
-                key_version=None,
-                reason=str(exc),
-                api_key=None,
-            )
+    if not isinstance(raw_token_path, str) or not raw_token_path.strip():
+        return ResolvedProviderCredential(
+            provider=provider,
+            source="keygate",
+            status="unreadable",
+            available=False,
+            credential_revision=f"{provider}:keygate:unreadable:{rev_tag}",
+            key_version=None,
+            reason="keygate_caller_token_required",
+            api_key=None,
+        )
+    try:
+        caller_token = read_keygate_caller_token(raw_token_path)
+    except ValueError as exc:
+        return ResolvedProviderCredential(
+            provider=provider,
+            source="keygate",
+            status="unreadable",
+            available=False,
+            credential_revision=f"{provider}:keygate:unreadable:{rev_tag}",
+            key_version=None,
+            reason=str(exc),
+            api_key=None,
+        )
 
     raw_env_key = env.get(PROVIDER_ENV_VARS[provider], "")
     if type(raw_env_key) is str and raw_env_key.strip():
@@ -412,7 +421,18 @@ def _resolve_keygate_credential(
             api_key=None,
         )
 
-    token_marker = "none" if caller_token is None else hashlib.sha256(caller_token.encode("ascii")).hexdigest()
+    if caller_token is None or not caller_token.strip():
+        return ResolvedProviderCredential(
+            provider=provider,
+            source="keygate",
+            status="blocked",
+            available=False,
+            credential_revision=f"{provider}:keygate:missing-token:{rev_tag}",
+            key_version=None,
+            reason="keygate_caller_token_required",
+            api_key=None,
+        )
+    token_marker = hashlib.sha256(caller_token.encode("ascii")).hexdigest()
     binding_digest = hashlib.sha256(f"{validated_url}|{token_marker}".encode("utf-8")).hexdigest()[:12]
     return ResolvedProviderCredential(
         provider=provider,

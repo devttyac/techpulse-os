@@ -982,6 +982,7 @@ COMPOSE_ENV_ALLOWLIST = (
     "TECHPULSE_LISTEN_PORT",
     "TRUSTED_PROXIES",
     "TECHPULSE_PRIVATE_HTTP_OPT_IN",
+    "TECHPULSE_AUTH_SECURITY_ACCEPTED",
     "CRON_SCHEDULE",
     "STORAGE_DIR",
     *KEYGATE_ENV_NAMES,
@@ -1294,8 +1295,10 @@ def validate_deployment_config(
             reason="invalid_keygate_flag",
         ) from exc
     if keygate_enabled:
+        any_keygate_url = False
         raw_tok_path = env.get(KEYGATE_CALLER_TOKEN_FILE_ENV_VAR)
-        if raw_tok_path is not None and raw_tok_path != "":
+        has_tok_path = isinstance(raw_tok_path, str) and bool(raw_tok_path.strip())
+        if has_tok_path:
             try:
                 caller_token = read_keygate_caller_token(raw_tok_path)
             except ValueError as exc:
@@ -1325,6 +1328,7 @@ def validate_deployment_config(
                         reason="keygate_url_missing",
                     )
                 continue
+            any_keygate_url = True
             try:
                 validate_keygate_url(raw_kg_url, provider=provider)
             except ValueError as exc:
@@ -1337,6 +1341,11 @@ def validate_deployment_config(
                     f"{PROVIDER_ENV_VARS[provider]} must be blank when {url_env_var} is enabled in keygate mode",
                     reason="raw_key_forbidden_in_keygate_mode",
                 )
+        if any_keygate_url and not has_tok_path:
+            raise DeploymentConfigError(
+                f"{KEYGATE_CALLER_TOKEN_FILE_ENV_VAR} is required when a keygate URL is configured",
+                reason="keygate_caller_token_required",
+            )
     policy = _resolve_validated_transport_policy(env)
     storage_dir = validate_storage_dir(env.get("STORAGE_DIR"), environ=env)
     data_dir = validate_data_dir(env.get("TECHPULSE_DATA_DIR"))

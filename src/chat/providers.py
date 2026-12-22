@@ -237,11 +237,12 @@ def _credential_refusal(credential: object, snapshot: object) -> str:
             validate_keygate_url(credential.endpoint_override, provider=credential.provider)
         except ValueError:
             return "credential_endpoint_invalid"
-        if credential.caller_token is not None:
-            try:
-                validate_keygate_caller_token(credential.caller_token)
-            except ValueError:
-                return "credential_caller_token_invalid"
+        if credential.caller_token is None:
+            return "credential_caller_token_required"
+        try:
+            validate_keygate_caller_token(credential.caller_token)
+        except ValueError:
+            return "credential_caller_token_invalid"
         return ""
     if not _text(credential.api_key):
         return "credential_key_missing"
@@ -405,8 +406,9 @@ class _GeminiAdapter:
             "accept": "text/event-stream",
         }
         if keygate:
-            if caller_token is not None:
-                headers["authorization"] = f"Bearer {caller_token}"
+            if not caller_token:
+                raise ValueError("credential_caller_token_required")
+            headers["authorization"] = f"Bearer {caller_token}"
         else:
             headers["x-goog-api-key"] = api_key
         body = {
@@ -466,8 +468,9 @@ class _OpenRouterAdapter:
             "accept": "text/event-stream",
         }
         if keygate:
-            if caller_token is not None:
-                headers["authorization"] = f"Bearer {caller_token}"
+            if not caller_token:
+                raise ValueError("credential_caller_token_required")
+            headers["authorization"] = f"Bearer {caller_token}"
         else:
             headers["authorization"] = f"Bearer {api_key}"
         body = {
@@ -644,11 +647,12 @@ class _CallRunner:
                 return "request", "plan_not_dispatchable"
             if plan.endpoint != validated_ep:
                 return "request", "plan_not_dispatchable"
-            if credential.caller_token is not None:
-                try:
-                    validate_keygate_caller_token(credential.caller_token)
-                except ValueError:
-                    return "credential", "credential_unavailable"
+            if credential.caller_token is None:
+                return "credential", "credential_caller_token_required"
+            try:
+                validate_keygate_caller_token(credential.caller_token)
+            except ValueError:
+                return "credential", "credential_unavailable"
         else:
             if plan.endpoint != canonical_endpoint(plan.provider, plan.model):
                 return "request", "plan_not_dispatchable"

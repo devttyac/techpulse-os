@@ -232,3 +232,137 @@ test('TP29/TP40: manual run trigger and cancel handle 503 blocked and stopped_re
   assert.equal(r.elements.get('manual-run-btn').disabled, false);
   assert.equal(r.elements.get('cancel-run-btn').classList.contains('hidden'), true);
 });
+
+test('Live status badge updates safely via textContent across READY/SYNCING/BLOCKED/OFFLINE without LOCAL wording', async () => {
+  assert.doesNotMatch(html, /LOCAL\s*(?:&middot;|·)\s*1-PRESENTER/i);
+  assert.match(html, /id="live-status-badge"/);
+  assert.match(html, /id="live-status-text">CHECKING<\/span>/);
+
+  let mode = 'ready';
+  const r = createDomRuntime(async (url) => {
+    if (url === '/api/refresh/status') {
+      if (mode === 'offline') return jsonReply(503, {});
+      if (mode === 'syncing') return jsonReply(200, { running: true, stage: 'acquisition', message: 'Syncing feeds' });
+      if (mode === 'blocked') return jsonReply(200, { running: false, stage: 'blocked', error: 'retained_run_state_unavailable' });
+      return jsonReply(200, { running: false, stage: 'idle', message: 'Ready' });
+    }
+    if (url === '/healthz') {
+      if (mode === 'healthz_blocked') return jsonReply(200, { status: 'healthy', scheduler_status: { status: 'blocked' } });
+      if (mode === 'offline') return jsonReply(503, {});
+      return jsonReply(200, { status: 'healthy', scheduler_status: { status: 'ok' }, pipeline_status: { running: false, stage: 'idle' } });
+    }
+    return jsonReply(200, {});
+  });
+
+  await r.context.pollRefreshStatus();
+  assert.equal(r.elements.get('live-status-text').textContent, 'READY');
+  assert.equal(r.elements.get('live-status-badge').getAttribute('data-state'), 'ready');
+
+  mode = 'syncing';
+  await r.context.pollRefreshStatus();
+  assert.equal(r.elements.get('live-status-text').textContent, 'SYNCING');
+  assert.equal(r.elements.get('live-status-badge').getAttribute('data-state'), 'syncing');
+
+  mode = 'blocked';
+  await r.context.pollRefreshStatus();
+  assert.equal(r.elements.get('live-status-text').textContent, 'BLOCKED');
+  assert.equal(r.elements.get('live-status-badge').getAttribute('data-state'), 'blocked');
+  assert.equal(r.elements.get('live-status-badge').innerHTML, '');
+
+  mode = 'offline';
+  await r.context.pollRefreshStatus();
+  assert.equal(r.elements.get('live-status-text').textContent, 'OFFLINE');
+  assert.equal(r.elements.get('live-status-badge').getAttribute('data-state'), 'offline');
+
+  // Recover to ready via pollRefreshStatus + healthz
+  mode = 'ready';
+  await r.context.pollRefreshStatus();
+  await r.context.TechPulse.health.checkServerHealthz();
+  assert.equal(r.elements.get('live-status-text').textContent, 'READY');
+  const rAuth = createDomRuntime(async (url) => {
+    if (url === '/api/refresh/status') return jsonReply(401, { detail: 'Unauthorized' });
+    if (url === '/healthz') return jsonReply(200, { status: 'healthy', scheduler_status: { status: 'ready' }, pipeline_status: { running: false, stage: 'idle' } });
+    return jsonReply(200, {});
+  });
+  await rAuth.context.TechPulse.health.checkServerHealthz();
+  await rAuth.context.pollRefreshStatus();
+  assert.equal(rAuth.elements.get('live-status-text').textContent, 'READY');
+
+  // BLOCKED scheduler in /healthz must beat READY refresh status (fixed precedence, CR-006)
+  const rPrec = createDomRuntime(async (url) => {
+    if (url === '/api/refresh/status') return jsonReply(200, { running: false, stage: 'idle', message: 'Ready' });
+    if (url === '/healthz') return jsonReply(200, { status: 'healthy', scheduler_status: { status: 'blocked' }, pipeline_status: { running: false, stage: 'idle' } });
+    return jsonReply(200, {});
+  });
+  await rPrec.context.TechPulse.health.checkServerHealthz();
+  assert.equal(rPrec.elements.get('live-status-text').textContent, 'BLOCKED');
+  await rPrec.context.pollRefreshStatus();
+  assert.equal(rPrec.elements.get('live-status-text').textContent, 'BLOCKED');
+
+  mode = 'healthz_blocked';
+  await r.context.TechPulse.health.checkServerHealthz();
+  assert.equal(r.elements.get('live-status-text').textContent, 'BLOCKED');
+
+  // CR-002: syncing -> ready and offline -> ready recover via pollRefreshStatus() alone
+  let hzState = 'syncing';
+  let rfState = 'ready';
+  const rRec = createDomRuntime(async (url) => {
+    if (url === '/healthz') {
+      if (hzState === 'offline') return jsonReply(503, {});
+      if (hzState === 'syncing') return jsonReply(200, { status: 'healthy', pipeline_status: { running: true, stage: 'acquisition' } });
+      return jsonReply(200, { status: 'healthy', scheduler_status: { status: 'ready' }, pipeline_status: { running: false, stage: 'idle' } });
+    }
+    if (url === '/api/refresh/status') {
+      if (rfState === 'ready') return jsonReply(200, { running: false, stage: 'idle', message: 'Ready' });
+      return jsonReply(200, { running: true, stage: 'acquisition' });
+    }
+    return jsonReply(200, {});
+  });
+  await rRec.context.TechPulse.health.checkServerHealthz();
+  assert.equal(rRec.elements.get('live-status-text').textContent, 'SYNCING');
+  hzState = 'ready';
+  await rRec.context.pollRefreshStatus();
+  assert.equal(rRec.elements.get('live-status-text').textContent, 'READY');
+
+  hzState = 'offline';
+  await rRec.context.TechPulse.health.checkServerHealthz();
+  assert.equal(rRec.elements.get('live-status-text').textContent, 'OFFLINE');
+  hzState = 'ready';
+  await rRec.context.pollRefreshStatus();
+  assert.equal(rRec.elements.get('live-status-text').textContent, 'READY');
+
+  // Re-review 2 CR-001: stale /healthz running=true must NOT pin badge to SYNCING when /api/refresh/status reports running=false
+  hzState = 'syncing';
+  rfState = 'ready';
+  const rStale = createDomRuntime(async (url) => {
+    if (url === '/healthz') return jsonReply(200, { status: 'healthy', pipeline_status: { running: true, stage: 'acquisition' } });
+    if (url === '/api/refresh/status') return jsonReply(200, { running: false, stage: 'idle', message: 'Ready' });
+    return jsonReply(200, {});
+  });
+  await rStale.context.TechPulse.health.checkServerHealthz();
+  assert.equal(rStale.elements.get('live-status-text').textContent, 'SYNCING');
+  await rStale.context.pollRefreshStatus();
+  assert.equal(rStale.elements.get('live-status-text').textContent, 'READY');
+
+  // CR-003: failed poll schedules bounded retry timer and recovers to READY
+  const timers = [];
+  let failOnce = true;
+  const rRetry = createDomRuntime(async (url) => {
+    if (url === '/api/refresh/status') {
+      if (failOnce) {
+        failOnce = false;
+        return jsonReply(503, {});
+      }
+      return jsonReply(200, { running: false, stage: 'idle', message: 'Ready' });
+    }
+    if (url === '/healthz') return jsonReply(200, { status: 'healthy', scheduler_status: { status: 'ready' }, pipeline_status: { running: false, stage: 'idle' } });
+    return jsonReply(200, {});
+  });
+  rRetry.context.setTimeout = (fn) => { timers.push(fn); return timers.length; };
+  rRetry.context.clearTimeout = () => {};
+  await rRetry.context.pollRefreshStatus();
+  assert.equal(rRetry.elements.get('live-status-text').textContent, 'OFFLINE');
+  assert.equal(timers.length, 1);
+  await timers[0]();
+  assert.equal(rRetry.elements.get('live-status-text').textContent, 'READY');
+});
