@@ -57,7 +57,7 @@ from src.settings import (
 )
 from src.provider_keys import ProviderKeyCryptoError, ProviderKeyError
 from src.run_coordinator import RunCoordinator, execute_coordinated_run
-from src.publication_pipeline import default_stages
+from src.generation.runtime import build_runtime_publication_stages
 from src.article_export import ArticleExportError, prepare_episode_export
 from src.audio_contracts import validate_main_audio_store_metadata
 from src.tts_engine import verify_decoded_audio_bytes
@@ -135,9 +135,9 @@ def save_config(cfg: Dict[str, Any]) -> None:
 
 scheduler = AsyncIOScheduler()
 run_coordinator = RunCoordinator(STORAGE_DIR)
-# Phase 2-4 adapters. Tests and later approved adapters replace this value; the
-# default is fail-closed because no source profile or model adapter is approved.
-publication_stages = default_stages()
+# Phase 2-4 adapters wired fail-closed to TP12/TP16/TP17/TP21 runtime stages.
+# Unadmitted stores still return source_not_admitted; missing T57/TTS pin receipts fail closed.
+publication_stages = build_runtime_publication_stages()
 scheduler_status = {"status": "not_started", "bound_revision": None}
 _last_scheduler_warning: Optional[tuple[str, str]] = None
 
