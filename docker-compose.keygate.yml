@@ -1,0 +1,37 @@
+# Optional Linux Docker Compose override for routing TechPulse OS chat calls
+# through host-local devttyac/llm-keygate (127.0.0.1:4195).
+#
+# Usage (from repository root on Linux):
+#   docker compose -f docker-compose.yml -f docker-compose.keygate.yml up -d --build
+#
+# Security defaults & trade-offs:
+# - Uses network_mode: host because llm-keygate binds strictly to host loopback
+#   (127.0.0.1:4195) and rejects non-loopback Host headers.
+# - Resets inherited port mappings with `ports: !reset []` (Compose v2.24.4+).
+# - Binds uvicorn strictly to TECHPULSE_LISTEN_HOST=127.0.0.1 by default so
+#   only a local reverse proxy/tunnel reaches TECHPULSE_LISTEN_PORT (default 8000).
+# - Enables llm-keygate v1.4.0 per-caller Bearer auth by default via a read-only
+#   regular token file (enforced st_mode & 0o027 == 0, e.g. 0400/0440/0600/0640;
+#   group-writable or world-accessible files fail closed). Provision it on the
+#   host with scripts/enroll-caller.sh. For local
+#   development without caller auth, override TECHPULSE_LLM_KEYGATE_CALLER_TOKEN_FILE="",
+#   remove the volume mount below, and remove "caller_token_file" from both routes
+#   in /etc/llm-keygate/routes.json before reloading llm-keygate.
+# - Leave GEMINI_API_KEY and OPENROUTER_API_KEY empty in the container environment
+#   so raw provider keys never enter the container. (Legacy google-genai synthesis
+#   in src/synthesizer.py has no Gemini credential while GEMINI_API_KEY is blank.)
+
+services:
+  techpulse-os:
+    network_mode: host
+    ports: !reset []
+    environment:
+      - GEMINI_API_KEY=
+      - OPENROUTER_API_KEY=
+      - TECHPULSE_LISTEN_HOST=${TECHPULSE_LISTEN_HOST:-127.0.0.1}
+      - TECHPULSE_LLM_KEYGATE_ENABLED=${TECHPULSE_LLM_KEYGATE_ENABLED:-1}
+      - TECHPULSE_LLM_KEYGATE_GEMINI_URL=${TECHPULSE_LLM_KEYGATE_GEMINI_URL:-http://127.0.0.1:4195/v1/techpulse/gemini-stream?alt=sse}
+      - TECHPULSE_LLM_KEYGATE_OPENROUTER_URL=${TECHPULSE_LLM_KEYGATE_OPENROUTER_URL:-http://127.0.0.1:4195/v1/techpulse/openrouter}
+      - TECHPULSE_LLM_KEYGATE_CALLER_TOKEN_FILE=${TECHPULSE_LLM_KEYGATE_CALLER_TOKEN_FILE-/run/secrets/llm_keygate_caller.token}
+    volumes:
+      - ${TECHPULSE_LLM_KEYGATE_CALLER_TOKEN_HOST_PATH:-/etc/llm-keygate/callers/techpulse.token}:/run/secrets/llm_keygate_caller.token:ro

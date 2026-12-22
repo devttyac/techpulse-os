@@ -46,7 +46,11 @@ from src.chat.provider_contracts import (
     ProviderUsage,
 )
 from src.chat.requests import _evaluate_dispatch_gate, compute_request_digest
-from src.provider_keys import ResolvedProviderCredential
+from src.provider_keys import (
+    ResolvedProviderCredential,
+    validate_keygate_caller_token,
+    validate_keygate_url,
+)
 
 
 logger = logging.getLogger("techpulse.chat.providers")
@@ -64,7 +68,7 @@ DEFAULT_TOTAL_TIMEOUT_SECONDS = 120.0
 
 _NORMAL_FINISH = {"gemini": frozenset({"STOP"}), "openrouter": frozenset({"stop"})}
 _CAP_FINISH = {"gemini": frozenset({"MAX_TOKENS"}), "openrouter": frozenset({"length"})}
-_CREDENTIAL_SOURCES = ("managed", "environment")
+_CREDENTIAL_SOURCES = ("managed", "environment", "keygate")
 _CREDENTIAL_STATUSES = ("configured", "present_unverified")
 _OUTCOME_CATEGORY = {
     "output_cap_reached": "budget",
@@ -226,6 +230,19 @@ def _credential_refusal(credential: object, snapshot: object) -> str:
         return "credential_source_changed"
     if credential.credential_revision != snapshot.credential_revision:
         return "credential_revision_changed"
+    if credential.source == "keygate":
+        if credential.api_key is not None:
+            return "credential_key_forbidden_for_keygate"
+        try:
+            validate_keygate_url(credential.endpoint_override, provider=credential.provider)
+        except ValueError:
+            return "credential_endpoint_invalid"
+        if credential.caller_token is not None:
+            try:
+                validate_keygate_caller_token(credential.caller_token)
+            except ValueError:
+                return "credential_caller_token_invalid"
+        return ""
     if not _text(credential.api_key):
         return "credential_key_missing"
     return ""
@@ -319,6 +336,11 @@ def plan_provider_call(
     if worst > Decimal(str(MAX_CHAT_USD)):
         return refuse("budget", "worst_case_cost_exceeds_cap")
 
+    endpoint = (
+        credential.endpoint_override
+        if credential.source == "keygate"
+        else canonical_endpoint(provider, model)
+    )
     plan = ProviderCallPlan(
         schema_version=PROVIDER_CONTRACT_VERSION,
         allowed=True,
@@ -326,7 +348,7 @@ def plan_provider_call(
         refusal_reason="",
         provider=provider,
         model=model,
-        endpoint=canonical_endpoint(provider, model),
+        endpoint=endpoint,
         adapter_revision=ADAPTER_REVISIONS[provider],
         price_revision=price.price_revision,
         credential_revision=snapshot.credential_revision,
@@ -377,12 +399,16 @@ def _error_code(error: object) -> int:
 
 class _GeminiAdapter:
     @staticmethod
-    def build(plan: ProviderCallPlan, api_key: str):
+    def build(plan: ProviderCallPlan, api_key: str | None, *, keygate: bool = False, caller_token: str | None = None):
         headers = {
-            "x-goog-api-key": api_key,
             "content-type": "application/json",
             "accept": "text/event-stream",
         }
+        if keygate:
+            if caller_token is not None:
+                headers["authorization"] = f"Bearer {caller_token}"
+        else:
+            headers["x-goog-api-key"] = api_key
         body = {
             "systemInstruction": {"parts": [{"text": plan.system_prompt}]},
             "contents": [{"role": "user", "parts": [{"text": plan.user_prompt}]}],
@@ -434,12 +460,16 @@ class _GeminiAdapter:
 
 class _OpenRouterAdapter:
     @staticmethod
-    def build(plan: ProviderCallPlan, api_key: str):
+    def build(plan: ProviderCallPlan, api_key: str | None, *, keygate: bool = False, caller_token: str | None = None):
         headers = {
-            "authorization": f"Bearer {api_key}",
             "content-type": "application/json",
             "accept": "text/event-stream",
         }
+        if keygate:
+            if caller_token is not None:
+                headers["authorization"] = f"Bearer {caller_token}"
+        else:
+            headers["authorization"] = f"Bearer {api_key}"
         body = {
             "model": plan.model,
             "messages": [
@@ -590,7 +620,6 @@ class _CallRunner:
             or plan.plan_digest != compute_plan_digest(plan)
             or plan.provider not in _ADAPTERS
             or plan.max_calls != MAX_CHAT_CALLS
-            or plan.endpoint != canonical_endpoint(plan.provider, plan.model)
             or not is_supported_model(plan.provider, plan.model)
             or not _plan_bounds_ok(plan)
         ):
@@ -602,9 +631,29 @@ class _CallRunner:
             or credential.available is not True
             or credential.source not in _CREDENTIAL_SOURCES
             or credential.status not in _CREDENTIAL_STATUSES
-            or not _text(credential.api_key)
         ):
             return "credential", "credential_unavailable"
+        if credential.source == "keygate":
+            if credential.api_key is not None:
+                return "credential", "credential_unavailable"
+            try:
+                validated_ep = validate_keygate_url(
+                    credential.endpoint_override, provider=credential.provider
+                )
+            except ValueError:
+                return "request", "plan_not_dispatchable"
+            if plan.endpoint != validated_ep:
+                return "request", "plan_not_dispatchable"
+            if credential.caller_token is not None:
+                try:
+                    validate_keygate_caller_token(credential.caller_token)
+                except ValueError:
+                    return "credential", "credential_unavailable"
+        else:
+            if plan.endpoint != canonical_endpoint(plan.provider, plan.model):
+                return "request", "plan_not_dispatchable"
+            if not _text(credential.api_key):
+                return "credential", "credential_unavailable"
         if credential.credential_revision != plan.credential_revision:
             return "credential", "credential_revision_changed"
         return "", ""
@@ -625,7 +674,15 @@ class _CallRunner:
             self._finalize()
             yield self._event("error", error_category=self.failure_category)
             return
-        url, headers, body = adapter.build(plan, self.credential.api_key)
+        if self.credential.source == "keygate":
+            url, headers, body = adapter.build(
+                plan,
+                None,
+                keygate=True,
+                caller_token=self.credential.caller_token,
+            )
+        else:
+            url, headers, body = adapter.build(plan, self.credential.api_key)
         deadline = time.monotonic() + self.total_timeout_seconds
         try:
             async with httpx.AsyncClient(
