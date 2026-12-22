@@ -215,11 +215,12 @@ app = FastAPI(
 )
 
 def _resolve_cors_origins() -> List[str]:
-    """Return the single validated HOST_URL origin for CORS, or [] (never wildcard '*')."""
-    raw = os.environ.get("HOST_URL", "").strip()
-    if not raw:
+    """Return the single strictly validated HOST_URL origin for CORS, or [] (never wildcard '*')."""
+    try:
+        base_url = resolve_configured_app_base(os.environ)
+    except (DeploymentConfigError, ValueError):
         return []
-    parsed = urlparse(raw)
+    parsed = urlparse(base_url)
     if (
         parsed.scheme in ("http", "https")
         and parsed.netloc
@@ -262,9 +263,12 @@ app.add_middleware(
 async def _auth_security_headers_middleware(request: Request, call_next):
     response = await call_next(request)
     response.headers.setdefault("X-Content-Type-Options", "nosniff")
-    if request.url.path in ("/", "/index.html"):
+    content_type = (response.headers.get("content-type") or "").lower()
+    if request.url.path in ("/", "/index.html", "/static/index.html") or content_type.startswith("text/html"):
         for key, value in _SPA_SECURITY_HEADERS.items():
             response.headers[key] = value
+    elif content_type.startswith("image/svg+xml") or request.url.path in ("/favicon.svg", "/favicon.ico", "/static/favicon.svg"):
+        response.headers["Content-Security-Policy"] = "default-src 'none'; sandbox"
     if request.url.path.startswith("/auth/"):
         for header_name in (
             "access-control-allow-origin",

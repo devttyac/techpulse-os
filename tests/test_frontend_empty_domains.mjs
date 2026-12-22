@@ -701,3 +701,29 @@ test('D1-PI-01: synced briefing never falls back to untrusted headline equality 
   assert.match(summary, /No matched briefing summary recorded/);
   assert.doesNotMatch(actions, /art-other-111|p-wrong/);
 });
+
+test('PI-ADV-002/003: managed episodes require exact article_id+version_id and reject headline fallback or partial unit match', async () => {
+  const ep = episode('ep-953', ['ai']);
+  ep.schema = 'techpulse-managed-episode-v1';
+  ep.chapters = [{
+    time: '00:00',
+    seconds: 0,
+    domain: 'ai',
+    primary_domain: 'ai',
+    chapter_title: 'Headline Without Article ID',
+  }];
+  ep.briefing_jobs = [{
+    domain: 'ai',
+    article_title: 'Headline Without Article ID',
+    briefing: { summary: 'UNBOUND_HEADLINE_MATCH' },
+  }];
+  ep.source_units = [{
+    article_id: 'art-1',
+    version_id: 'v-old',
+    passages: [{ passage_id: 'p1', text: 'WRONG_VERSION_PASSAGE' }],
+  }];
+  const r = runtime([ep]);
+  await r.load();
+  assert.doesNotMatch(r.text('synced-story-summary'), /UNBOUND_HEADLINE_MATCH/);
+  assert.equal(r.context.TechPulse.briefings.findSourceUnit(ep, 'art-1', 'v-new'), null);
+});

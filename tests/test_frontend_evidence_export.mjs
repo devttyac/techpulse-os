@@ -534,7 +534,7 @@ test('Explicit missing passageId does not silently fall back to unit.passages[0]
   await r.context.loadEpisodesFromBackend();
   r.context.TechPulse.briefings.openPassageModal({
     articleId: 'art-1',
-    versionId: 'v-1',
+    versionId: ep.source_units[0].version_id,
     passageId: 'nonexistent-passage',
   });
   assert.equal(r.elements.get('passage-viewer-modal').classList.contains('hidden'), false);

@@ -90,6 +90,10 @@
     const ch = chapters[idx] || null;
     const nextCh = idx + 1 < chapters.length ? chapters[idx + 1] : null;
 
+    const isManaged = tp.episodes && typeof tp.episodes.isManagedEpisode === 'function'
+      ? tp.episodes.isManagedEpisode(ep)
+      : ep.schema === 'techpulse-managed-episode-v1';
+
     const rawDomain = ch ? (ch.primary_domain || ch.domain || '') : '';
     const domainKey = typeof rawDomain === 'string' && rawDomain.trim() ? rawDomain.trim() : '';
     let job = null;
@@ -97,9 +101,17 @@
       const domainJobs = getManagedJobsForDomain(ep, domainKey);
       if (domainJobs.length) {
         const hasArticleId = typeof ch.article_id === 'string' && ch.article_id.trim().length > 0;
+        const hasVersionId = typeof ch.version_id === 'string' && ch.version_id.trim().length > 0;
         if (hasArticleId) {
-          job = domainJobs.find((j) => j && j.briefing && j.article_id === ch.article_id && (!ch.version_id || !j.version_id || j.version_id === ch.version_id)) || null;
-        } else if (ch.chapter_title) {
+          job = domainJobs.find((j) => {
+            if (!j || !j.briefing || j.article_id !== ch.article_id) return false;
+            const jobVersionId = typeof j.version_id === 'string' && j.version_id.trim().length > 0 ? j.version_id : '';
+            if (isManaged) {
+              return hasVersionId && jobVersionId === ch.version_id;
+            }
+            return (!hasVersionId && !jobVersionId) || (hasVersionId && jobVersionId === ch.version_id);
+          }) || null;
+        } else if (!isManaged && ch.chapter_title) {
           job = domainJobs.find((j) => j && j.briefing && !j.article_id && j.article_title === ch.chapter_title) || null;
         }
       }
@@ -118,9 +130,6 @@
       kickerEl.textContent = [prefix, range, domLabel].filter(Boolean).join(' \u00b7 ');
     }
 
-    const isManaged = tp.episodes && typeof tp.episodes.isManagedEpisode === 'function'
-      ? tp.episodes.isManagedEpisode(ep)
-      : ep.schema === 'techpulse-managed-episode-v1';
     const display = !isManaged && tp.episodes && typeof tp.episodes.readStoryDisplay === 'function'
       ? tp.episodes.readStoryDisplay(ep)
       : { state: 'absent', byId: new Map() };
@@ -266,8 +275,7 @@
     const units = collectSourceUnits(ep);
     if (!units.length) return null;
     if (versionId && articleId) {
-      const exact = units.find((u) => u.article_id === articleId && u.version_id === versionId);
-      if (exact) return exact;
+      return units.find((u) => u.article_id === articleId && u.version_id === versionId) || null;
     }
     if (versionId) {
       const byVer = units.find((u) => u.version_id === versionId);

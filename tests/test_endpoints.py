@@ -447,8 +447,8 @@ async def run_asgi_tests():
         assert "TechPulse" in r_root.text
         assert "Podcast RSS Feed" not in r_root.text
         assert "podcast-rss-modal" not in r_root.text
-        # D2-PI-01: Strict CSP and security headers on / and /index.html
-        for spa_path in ("/", "/index.html"):
+        # D2-PI-01 / PI-ADV-001: Strict CSP and security headers on /, /index.html, /static/index.html, and SVG favicons
+        for spa_path in ("/", "/index.html", "/static/index.html"):
             r_spa = await client.get(spa_path)
             assert r_spa.status_code == 200, f"{spa_path} failed: {r_spa.status_code}"
             csp = r_spa.headers.get("content-security-policy", "")
@@ -459,6 +459,11 @@ async def run_asgi_tests():
             assert r_spa.headers.get("x-content-type-options") == "nosniff"
             assert r_spa.headers.get("x-frame-options") == "DENY"
             assert r_spa.headers.get("referrer-policy") == "no-referrer"
+        for svg_path in ("/favicon.svg", "/static/favicon.svg"):
+            r_svg = await client.get(svg_path)
+            if r_svg.status_code == 200:
+                svg_csp = r_svg.headers.get("content-security-policy", "")
+                assert "default-src 'none'" in svg_csp and "sandbox" in svg_csp, f"Missing SVG sandbox CSP on {svg_path}: {svg_csp}"
         # D2-PI-02: No wildcard or untrusted-origin CORS reflection across /api/*, /healthz, /audio/*
         for cors_path in ("/api/episodes", "/healthz", "/audio/ep-142.mp3"):
             r_cors = await client.get(cors_path, headers={"Origin": "https://evil.example"})

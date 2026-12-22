@@ -1,32 +1,69 @@
 /**
  * TechPulse OS — Strict-CSP DOM Event Bindings
  * Replaces all inline onclick/onchange/onsubmit attributes in static/index.html.
+ * Uses a static null-prototype dispatch table (no dynamic global[name] lookup).
  */
 (function (global) {
   'use strict';
 
-  var ACTIONS_WITH_EVENT = new Set(['seekAudio', 'prevFlashcard', 'nextFlashcard']);
-  var ALLOWED_ACTIONS = new Set([
-    'openAuthModal',
-    'openSettingsModal',
-    'togglePlay',
-    'seekAudio',
-    'exportEpisodeZip',
-    'retryEpisodeZipExport',
-    'triggerManualRun',
-    'cancelManualRun',
-    'prevFlashcard',
-    'nextFlashcard',
-    'flipFlashcard',
-    'clearChat',
-    'toggleChatMic',
-    'closePassageModal',
-    'closeAuthModal',
-    'closeSettingsModal',
-    'runStorageCleanup',
-    'resetPipelineState',
-    'saveSettings',
-  ]);
+  var ACTION_HANDLERS = Object.create(null);
+  ACTION_HANDLERS.openAuthModal = function () {
+    if (typeof global.openAuthModal === 'function') global.openAuthModal();
+  };
+  ACTION_HANDLERS.openSettingsModal = function () {
+    if (typeof global.openSettingsModal === 'function') global.openSettingsModal();
+  };
+  ACTION_HANDLERS.togglePlay = function () {
+    if (typeof global.togglePlay === 'function') global.togglePlay();
+  };
+  ACTION_HANDLERS.seekAudio = function (event) {
+    if (typeof global.seekAudio === 'function') global.seekAudio(event);
+  };
+  ACTION_HANDLERS.exportEpisodeZip = function () {
+    if (typeof global.exportEpisodeZip === 'function') global.exportEpisodeZip();
+  };
+  ACTION_HANDLERS.retryEpisodeZipExport = function () {
+    if (typeof global.retryEpisodeZipExport === 'function') global.retryEpisodeZipExport();
+  };
+  ACTION_HANDLERS.triggerManualRun = function () {
+    if (typeof global.triggerManualRun === 'function') global.triggerManualRun();
+  };
+  ACTION_HANDLERS.cancelManualRun = function () {
+    if (typeof global.cancelManualRun === 'function') global.cancelManualRun();
+  };
+  ACTION_HANDLERS.prevFlashcard = function (event) {
+    if (typeof global.prevFlashcard === 'function') global.prevFlashcard(event);
+  };
+  ACTION_HANDLERS.nextFlashcard = function (event) {
+    if (typeof global.nextFlashcard === 'function') global.nextFlashcard(event);
+  };
+  ACTION_HANDLERS.flipFlashcard = function () {
+    if (typeof global.flipFlashcard === 'function') global.flipFlashcard();
+  };
+  ACTION_HANDLERS.clearChat = function () {
+    if (typeof global.clearChat === 'function') global.clearChat();
+  };
+  ACTION_HANDLERS.toggleChatMic = function () {
+    if (typeof global.toggleChatMic === 'function') global.toggleChatMic();
+  };
+  ACTION_HANDLERS.closePassageModal = function () {
+    if (typeof global.closePassageModal === 'function') global.closePassageModal();
+  };
+  ACTION_HANDLERS.closeAuthModal = function () {
+    if (typeof global.closeAuthModal === 'function') global.closeAuthModal();
+  };
+  ACTION_HANDLERS.closeSettingsModal = function () {
+    if (typeof global.closeSettingsModal === 'function') global.closeSettingsModal();
+  };
+  ACTION_HANDLERS.runStorageCleanup = function () {
+    if (typeof global.runStorageCleanup === 'function') global.runStorageCleanup();
+  };
+  ACTION_HANDLERS.resetPipelineState = function () {
+    if (typeof global.resetPipelineState === 'function') global.resetPipelineState();
+  };
+  ACTION_HANDLERS.saveSettings = function () {
+    if (typeof global.saveSettings === 'function') global.saveSettings();
+  };
 
   function bindUi() {
     var doc = global.document;
@@ -63,14 +100,8 @@
     doc.querySelectorAll('[data-tp-action]').forEach(function (el) {
       el.addEventListener('click', function (event) {
         var action = el.getAttribute('data-tp-action');
-        if (!action || !ALLOWED_ACTIONS.has(action)) return;
-        var fn = global[action];
-        if (typeof fn !== 'function') return;
-        if (ACTIONS_WITH_EVENT.has(action)) {
-          fn(event);
-        } else {
-          fn();
-        }
+        if (!action || !Object.prototype.hasOwnProperty.call(ACTION_HANDLERS, action)) return;
+        ACTION_HANDLERS[action](event);
       });
     });
 
