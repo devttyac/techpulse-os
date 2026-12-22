@@ -42,7 +42,8 @@ def fixture():
 class RunProvenanceTests(unittest.IsolatedAsyncioTestCase):
     async def test_disabled_discovery_records_reason_without_article_content(self):
         stats = {}
-        corpus = await ingestion.ingest_all_domains(diagnostics=stats)
+        with patch.dict(os.environ, {"TECHPULSE_TLDR_DISCOVERY": "disabled"}):
+            corpus = await ingestion.ingest_all_domains(diagnostics=stats)
         self.assertTrue(all(not rows for rows in corpus.values()))
         self.assertEqual(stats["discovery"]["status"], "disabled")
         self.assertEqual(stats["discovery"]["reason"], "tldr_interface_and_discovery_use_unverified")
@@ -146,7 +147,9 @@ class RunProvenanceTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_runtime_discovery_never_starts_an_http_client(self):
         stats = {}
-        with patch("httpx.AsyncClient", side_effect=AssertionError("No newsletter request")):
+        with patch.dict(os.environ, {"TECHPULSE_TLDR_DISCOVERY": "disabled"}), patch(
+            "httpx.AsyncClient", side_effect=AssertionError("No newsletter request")
+        ):
             await ingestion.ingest_all_domains(diagnostics=stats)
         self.assertEqual(stats["discovery"]["status"], "disabled")
         self.assertNotIn("feeds", stats)
