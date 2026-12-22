@@ -1080,7 +1080,10 @@
   flex: none;
   margin-top: 0;
   padding: 24px 26px;
-  display: block;
+}
+
+.bc-deck-foot.is-expanded.hidden {
+  display: none;
 }
 
 .bc-deck-foot.is-expanded .flashcard-front {
