@@ -550,11 +550,18 @@ class AsgiAuthRoutesTests(unittest.TestCase):
                     self.assertFalse(dis_ok.json()["mfa_enabled"])
                     self.assertNotEqual(dis_ok.json()["csrf_token"], login_csrf)
 
-                    # Existing programmatic /api/* require_auth remains intact.
-                    api_unauth = await c.get("/api/episodes")
-                    self.assertEqual(api_unauth.status_code, 401)
-                    api_ok = await c.get("/api/episodes", headers={"X-API-Key": "programmatic-api-key-fixture"})
-                    self.assertEqual(api_ok.status_code, 200)
+                    # PR A cutover: valid sole-admin session cookie authorizes safe /api/* reads;
+                    # unauthenticated requests stay 401 and programmatic X-API-Key remains intact.
+                    async with httpx.AsyncClient(
+                        transport=httpx.ASGITransport(app=app_main.app),
+                        base_url=HTTPS_ORIGIN,
+                    ) as anon:
+                        api_unauth = await anon.get("/api/episodes")
+                        self.assertEqual(api_unauth.status_code, 401)
+                        api_ok = await anon.get("/api/episodes", headers={"X-API-Key": "programmatic-api-key-fixture"})
+                        self.assertEqual(api_ok.status_code, 200)
+                    api_session = await c.get("/api/episodes")
+                    self.assertEqual(api_session.status_code, 200)
 
         self._run(go())
         joined_logs = "\n".join(log_handler.records)
