@@ -15,6 +15,8 @@
     offline: 'OFFLINE',
   };
   let pollTimer = null;
+  let pollRetryCount = 0;
+  const MAX_POLL_RETRIES = 5;
   let lastLiveState = 'checking';
   let lastHealthz = { state: 'checking', detail: 'Checking server health' };
   let lastRefresh = { state: null, detail: '' };
@@ -349,7 +351,7 @@
       pollTimer = null;
     }
     if (running && typeof global.setTimeout === 'function') {
-      pollTimer = global.setTimeout(() => { pollRefreshStatus(); }, 2500);
+      pollTimer = global.setTimeout(() => pollRefreshStatus(), 2500);
     }
   }
 
@@ -378,6 +380,7 @@
       const res = await fetchApi('/api/refresh/status', { suppressErrorBanner: true });
       if (!res.ok) {
         if (res.status === 401 || res.status === 403) {
+          pollRetryCount = 0;
           lastRefresh = { state: null, detail: '' };
           if (lastHealthz.state !== 'checking') {
             recomputeLiveStatusBadge();
@@ -386,8 +389,13 @@
         }
         lastRefresh = { state: 'offline', detail: 'Refresh status unavailable (HTTP ' + res.status + ')' };
         recomputeLiveStatusBadge();
+        if (pollRetryCount < MAX_POLL_RETRIES) {
+          pollRetryCount += 1;
+          scheduleNextPoll(true);
+        }
         return null;
       }
+      pollRetryCount = 0;
       const data = await res.json();
       const nowRunning = Boolean(data && data.running);
       const stoppedFromRunning = lastRefreshRunning && !nowRunning;
@@ -408,6 +416,10 @@
     } catch (e) {
       lastRefresh = { state: 'offline', detail: 'Server unreachable' };
       recomputeLiveStatusBadge();
+      if (pollRetryCount < MAX_POLL_RETRIES) {
+        pollRetryCount += 1;
+        scheduleNextPoll(true);
+      }
       return null;
     }
   }

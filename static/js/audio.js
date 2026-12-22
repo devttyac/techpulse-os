@@ -251,7 +251,10 @@
       return;
     }
     let idx = 0;
-    if (typeof currentSeconds === 'number' && Number.isFinite(currentSeconds)) {
+    const hasTimedChapters = renderedChapters.some(
+      (c) => c && typeof c._seconds === 'number' && Number.isFinite(c._seconds)
+    );
+    if (hasTimedChapters && typeof currentSeconds === 'number' && Number.isFinite(currentSeconds)) {
       for (let i = 0; i < renderedChapters.length; i++) {
         const start = renderedChapters[i]._seconds;
         if (typeof start === 'number' && Number.isFinite(start) && currentSeconds >= start) {
@@ -259,7 +262,7 @@
         }
       }
     } else {
-      idx = Math.min(activeChapterIndex, renderedChapters.length - 1);
+      idx = Math.min(Math.max(activeChapterIndex, 0), renderedChapters.length - 1);
     }
     activeChapterIndex = idx;
     if (doc) {

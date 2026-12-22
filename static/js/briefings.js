@@ -106,12 +106,25 @@
     const domLabel = domainKey ? (((styles[domainKey] && styles[domainKey].label) || domainKey).toUpperCase()) : '';
     const chTime = (ch && (ch._jumpTime || ch.time)) || '';
     const nextTime = (nextCh && (nextCh._jumpTime || nextCh.time)) || '';
+    const timingKnown = Boolean(chTime && chTime !== 'Unavailable' && chTime !== 'Timing unestablished');
     if (kickerEl) {
-      const range = chTime && nextTime && chTime !== 'Unavailable' && nextTime !== 'Unavailable'
+      const nextKnown = Boolean(nextTime && nextTime !== 'Unavailable' && nextTime !== 'Timing unestablished');
+      const range = timingKnown && nextKnown
         ? chTime + ' \u2013 ' + nextTime
-        : (chTime && chTime !== 'Unavailable' ? chTime : '');
-      kickerEl.textContent = ['PLAYING NOW', range, domLabel].filter(Boolean).join(' \u00b7 ');
+        : (timingKnown ? chTime : '');
+      const prefix = timingKnown ? 'PLAYING NOW' : 'CHAPTER';
+      kickerEl.textContent = [prefix, range, domLabel].filter(Boolean).join(' \u00b7 ');
     }
+
+    const isManaged = tp.episodes && typeof tp.episodes.isManagedEpisode === 'function'
+      ? tp.episodes.isManagedEpisode(ep)
+      : ep.schema === 'techpulse-managed-episode-v1';
+    const display = !isManaged && tp.episodes && typeof tp.episodes.readStoryDisplay === 'function'
+      ? tp.episodes.readStoryDisplay(ep)
+      : { state: 'absent', byId: new Map() };
+    const manifestStory = display.state === 'valid' && ch && ch.story_id
+      ? display.byId.get(ch.story_id) || null
+      : null;
 
     const briefing = job && job.briefing ? job.briefing : null;
     const storyTitle = (ch && (ch._title || ch.chapter_title || ch.title)) ||
@@ -130,8 +143,8 @@
 
     if (briefing && briefing.summary) {
       summaryEl.textContent = briefing.summary;
-    } else if (domainKey && ep.takeaways && ep.takeaways[domainKey] && Array.isArray(ep.takeaways[domainKey].bullets) && ep.takeaways[domainKey].bullets.length) {
-      summaryEl.textContent = ep.takeaways[domainKey].bullets[0];
+    } else if (manifestStory && (manifestStory.summary || manifestStory.excerpt)) {
+      summaryEl.textContent = manifestStory.summary || manifestStory.excerpt;
     } else {
       summaryEl.textContent = 'No matched briefing summary recorded for this chapter. Open All 8 Domains or Saved Passages for available evidence.';
     }
@@ -146,8 +159,6 @@
         cards.push({ head: 'Interview Framing', body: briefing.interview_angle.question });
       } else if (briefing && briefing.practical_implication && briefing.practical_implication.text) {
         cards.push({ head: 'Practical Implication', body: briefing.practical_implication.text });
-      } else if (domainKey && ep.takeaways && ep.takeaways[domainKey] && ep.takeaways[domainKey].interview_framing) {
-        cards.push({ head: 'Interview Framing', body: ep.takeaways[domainKey].interview_framing });
       }
       ptsEl.innerHTML = cards.slice(0, 2).map((pt) =>
         '<div class="bc-pt"><strong>' + esc(pt.head) + '</strong>' + esc(pt.body) + '</div>'
