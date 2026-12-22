@@ -8,6 +8,58 @@
   'use strict';
 
   let isPlaying = false;
+  let audioInitSeq = 0;
+  let audioSessionKey = '';
+  let audioSessionAt = 0;
+  let audioSessionInflight = null;
+  const AUDIO_SESSION_REFRESH_MS = 45 * 60 * 1000;
+
+  function readStoredKey() {
+    const tp = global.TechPulse || {};
+    if (tp.api && typeof tp.api.readStoredApiKey === 'function') {
+      return String(tp.api.readStoredApiKey() || '').trim();
+    }
+    return '';
+  }
+
+  function ensureAudioSession() {
+    const key = readStoredKey();
+    if (!key) return Promise.resolve(false);
+    const now = Date.now();
+    if (audioSessionKey === key && audioSessionAt > 0 && (now - audioSessionAt) < AUDIO_SESSION_REFRESH_MS) {
+      return Promise.resolve(true);
+    }
+    if (audioSessionInflight && audioSessionKey === key) {
+      return audioSessionInflight;
+    }
+    if (typeof global.fetch !== 'function') return Promise.resolve(false);
+    audioSessionKey = key;
+    audioSessionInflight = Promise.resolve()
+      .then(() => global.fetch('/api/audio-session', {
+        method: 'POST',
+        headers: { 'X-API-Key': key },
+        credentials: 'same-origin',
+      }))
+      .then((res) => {
+        if (res && res.ok) {
+          if (audioSessionKey === key) {
+            audioSessionAt = Date.now();
+            return true;
+          }
+          return false;
+        }
+        if (audioSessionKey === key) audioSessionAt = 0;
+        return false;
+      })
+      .catch(() => {
+        if (audioSessionKey === key) audioSessionAt = 0;
+        return false;
+      })
+      .finally(() => {
+        if (audioSessionKey === key) audioSessionInflight = null;
+      });
+    return audioSessionInflight;
+  }
 
   function getAudio() {
     return global.document ? global.document.getElementById('native-audio') : null;
@@ -119,6 +171,7 @@
 
   function initAudioSource(epId) {
     clearAudio();
+    const seq = ++audioInitSeq;
     const tp = global.TechPulse || {};
     const ep = tp.state && typeof tp.state.getEpisode === 'function' ? tp.state.getEpisode(epId) : null;
     const audio = getAudio();
@@ -143,9 +196,17 @@
     }
 
     if (audio && url) {
-      audio.src = url;
-      if (typeof audio.load === 'function') audio.load();
-      showAudioStatus('Ready: ' + epId + ' — Main episode briefing', false);
+      const attach = () => {
+        if (seq !== audioInitSeq) return;
+        audio.src = url;
+        if (typeof audio.load === 'function') audio.load();
+        showAudioStatus('Ready: ' + epId + ' — Main episode briefing', false);
+      };
+      if (readStoredKey()) {
+        ensureAudioSession().then(attach);
+      } else {
+        attach();
+      }
     } else {
       const reason = ep && ep.audio_availability && ep.audio_availability.podcast && ep.audio_availability.podcast.reason;
       showAudioStatus(reason ? ('Episode audio unavailable: ' + reason) : 'Episode audio unavailable.', true);
@@ -157,13 +218,28 @@
     const epId = tp.state && typeof tp.state.getCurrentEpisodeId === 'function' ? tp.state.getCurrentEpisodeId() : '';
     const ep = tp.state && typeof tp.state.getEpisode === 'function' ? tp.state.getEpisode(epId) : null;
     const audio = getAudio();
-    if (!audio || !audio.src || !epId || !episodeAudioUrl(ep)) return;
+    const url = episodeAudioUrl(ep);
+    if (!audio || !epId || !url) return;
+    if (!readStoredKey() && !audio.src) return;
     if (audio.paused) {
       const selected = epId;
-      Promise.resolve(audio.play()).catch(() => {
+      const playNow = () => {
         const nowId = tp.state && typeof tp.state.getCurrentEpisodeId === 'function' ? tp.state.getCurrentEpisodeId() : '';
-        if (selected === nowId) showAudioStatus('Episode audio unavailable.', true);
-      });
+        if (selected !== nowId) return;
+        if (!audio.src) {
+          audio.src = url;
+          if (typeof audio.load === 'function') audio.load();
+        }
+        Promise.resolve(audio.play()).catch(() => {
+          const curId = tp.state && typeof tp.state.getCurrentEpisodeId === 'function' ? tp.state.getCurrentEpisodeId() : '';
+          if (selected === curId) showAudioStatus('Episode audio unavailable.', true);
+        });
+      };
+      if (readStoredKey()) {
+        ensureAudioSession().then(playNow);
+      } else {
+        playNow();
+      }
     } else {
       audio.pause();
       isPlaying = false;
@@ -192,17 +268,26 @@
     const a = getAudio();
     const url = episodeAudioUrl(ep);
     if (!a || !url || !isSeekAlignedForEpisode(ep) || typeof seconds !== 'number' || !Number.isFinite(seconds) || seconds < 0) return;
-    if (!a.src || !a.src.endsWith(url)) {
-      a.pause();
-      a.src = url;
-      if (typeof a.load === 'function') a.load();
-    }
-    const doc = global.document;
-    const curTime = doc ? doc.getElementById('current-time') : null;
-    if (curTime) curTime.textContent = label;
-    a.currentTime = seconds;
-    if (a.paused) {
-      Promise.resolve(a.play()).catch(() => showAudioStatus('Episode audio unavailable.', true));
+    const runJump = () => {
+      const nowId = tp.state && typeof tp.state.getCurrentEpisodeId === 'function' ? tp.state.getCurrentEpisodeId() : '';
+      if (nowId !== epId) return;
+      if (!a.src || !a.src.endsWith(url)) {
+        a.pause();
+        a.src = url;
+        if (typeof a.load === 'function') a.load();
+      }
+      const doc = global.document;
+      const curTime = doc ? doc.getElementById('current-time') : null;
+      if (curTime) curTime.textContent = label;
+      a.currentTime = seconds;
+      if (a.paused) {
+        Promise.resolve(a.play()).catch(() => showAudioStatus('Episode audio unavailable.', true));
+      }
+    };
+    if (readStoredKey()) {
+      ensureAudioSession().then(runJump);
+    } else {
+      runJump();
     }
   }
 
@@ -519,6 +604,7 @@
     clearAudio,
     mediaUrl,
     episodeAudioUrl,
+    ensureAudioSession,
     getCueAlignmentStatus,
     isSeekAlignedForEpisode,
     initAudioSource,
