@@ -794,7 +794,7 @@ async def run_daily_pipeline(*, run_record=None):
         discovery_status = discovery.get("status") if isinstance(discovery, dict) and isinstance(discovery.get("status"), str) else None
         # Publication needs a durable run claim (frozen context). Disabled or
         # failed discovery, or a direct call without a claim, admits nothing.
-        if discovery_status == "disabled":
+        if discovery_status in ("disabled", "partial", "fixture_only", "failed"):
             _publish_source_check(run)
         frozen_context = run.data.get("frozen_run_context")
         if discovery_status in ("disabled", "failed") or not isinstance(frozen_context, dict):
@@ -804,6 +804,8 @@ async def run_daily_pipeline(*, run_record=None):
                               "source_not_admitted")
             run.stage_updates = [("discovery", "unready", "source_not_ready")] if discovery_status == "disabled" else \
                 [("discovery", "unavailable", None)] if discovery_status == "failed" else \
+                [("discovery", "partial" if discovery_status == "partial" else "healthy", None),
+                 ("admission", "unready", "unready_profile")] if discovery_status in ("partial", "fixture_only") else \
                 [("admission", "unready", "unready_profile")]
             message = ("TLDR discovery is disabled pending interface and use-rights verification." if discovery_status == "disabled" else
                        "TLDR discovery failed; no publisher articles were admitted." if discovery_status == "failed" else
@@ -828,7 +830,10 @@ async def run_daily_pipeline(*, run_record=None):
                 STORAGE_DIR, run.data["run_id"], stages=publication_stages,
                 diagnostics=run.data["ingestion"], post_publication=_post_publication_cleanup)
         updates = _stage_health_updates(outcome.stage_states)
-        if any(stage == "admission" and state != "unready" for stage, state, _ in updates) and not any(
+        if discovery_status in ("partial", "fixture_only") and not any(
+                stage == "discovery" for stage, _, _ in updates):
+            updates.insert(0, ("discovery", "partial" if discovery_status == "partial" else "healthy", None))
+        elif any(stage == "admission" and state != "unready" for stage, state, _ in updates) and not any(
                 stage == "discovery" for stage, _, _ in updates):
             updates.insert(0, ("discovery", "healthy", None))
         run.stage_updates = updates

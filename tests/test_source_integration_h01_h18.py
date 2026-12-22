@@ -899,8 +899,9 @@ class SourceIntegrationH01H18Tests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(discovered["candidates"]), 6)
         self.assertTrue(all(c["evidence_status"] == "discovery_only" and not c["sponsor"] for c in discovered["candidates"]))
 
-        # Adverse: live discovery remains disabled; deferred/unselected editions reject; valid_empty != parse_error
-        live = await discover_live(client=None)
+        # Adverse: live discovery remains disabled when kill-switch set; deferred/unselected editions reject; valid_empty != parse_error
+        with patch.dict(os.environ, {"TECHPULSE_TLDR_DISCOVERY": "disabled"}):
+            live = await discover_live(client=None)
         self.assertEqual((live["status"], live["reason"]), ("disabled", "tldr_interface_and_discovery_use_unverified"))
         for bad_ed in ("tech", "fintech", "unknown_edition"):
             with self.assertRaises(ValueError):
