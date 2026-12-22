@@ -1,0 +1,223 @@
+:root {
+  color-scheme: dark;
+  --banner-error-bg: rgba(127, 29, 29, 0.85);
+  --banner-error-border: rgba(248, 113, 113, 0.6);
+  --banner-error-fg: #fecaca;
+}
+/* Real Tokyo Night (default) — deep indigo/navy-slate & electric blue */
+:root[data-theme="tokyo-night"], :root {
+  color-scheme: dark;
+  --bg-base: #1a1b26;
+  --bg-panel: #24283b;
+  --bg-card: #1f2335;
+  --bg-card-hover: #2f3549;
+  --stage-top: #1f2335;
+  --stage-bottom: #1a1b26;
+  --fg-primary: #c0caf5;
+  --fg-muted: #9aa5ce;
+  --fg-dim: #7982a9;
+  --border-subtle: #343b58;
+  --border-control: #6d78a6;
+  --accent-1: #7aa2f7;
+  --accent-2: #5b87e5;
+  --accent-3: #7dcfff;
+  --accent-purple: #bb9af7;
+  --accent-text: #7aa2f7;
+  --sage: #73daca;
+  --btn-text: #1a1b26;
+  --accent-soft: rgba(122, 162, 247, 0.14);
+  --accent-border: rgba(122, 162, 247, 0.44);
+  --sage-soft: rgba(115, 218, 202, 0.14);
+  --sage-border: rgba(115, 218, 202, 0.38);
+  --glow-1: transparent;
+  --glow-2: transparent;
+  --border-gradient: none;
+}
+:root[data-theme="cyberpunk"] {
+  color-scheme: dark;
+  --bg-base: #121113;
+  --bg-panel: #19181B;
+  --bg-card: #201E22;
+  --bg-card-hover: #29262C;
+  --stage-top: #1B191E;
+  --stage-bottom: #121113;
+  --fg-primary: #F2EDE4;
+  --fg-muted: #B4ACB8;
+  --fg-dim: #8A8191;
+  --border-subtle: #37333C;
+  --border-control: #716A78;
+  --accent-1: #F06A56;
+  --accent-2: #D95845;
+  --accent-3: #E5B35C;
+  --accent-purple: #C792EA;
+  --accent-text: #F58978;
+  --sage: #6BBF9F;
+  --btn-text: #121113;
+  --accent-soft: rgba(240, 106, 86, 0.14);
+  --accent-border: rgba(240, 106, 86, 0.44);
+  --sage-soft: rgba(107, 191, 159, 0.14);
+  --sage-border: rgba(107, 191, 159, 0.38);
+  --glow-1: transparent;
+  --glow-2: transparent;
+  --border-gradient: none;
+}
+:root[data-theme="midnight"] {
+  color-scheme: dark;
+  --bg-base: #0D1118;
+  --bg-panel: #131922;
+  --bg-card: #19212D;
+  --bg-card-hover: #212B3A;
+  --stage-top: #141B26;
+  --stage-bottom: #0D1118;
+  --fg-primary: #EDF0F2;
+  --fg-muted: #AEB6C0;
+  --fg-dim: #7F8A99;
+  --border-subtle: #2B3647;
+  --border-control: #61738E;
+  --accent-1: #73B3E6;
+  --accent-2: #5292C7;
+  --accent-3: #9BB1CC;
+  --accent-purple: #A99AE6;
+  --accent-text: #8CC3EE;
+  --sage: #6CC4A1;
+  --btn-text: #0D1118;
+  --accent-soft: rgba(115, 179, 230, 0.14);
+  --accent-border: rgba(115, 179, 230, 0.44);
+  --sage-soft: rgba(108, 196, 161, 0.14);
+  --sage-border: rgba(108, 196, 161, 0.38);
+  --glow-1: transparent;
+  --glow-2: transparent;
+  --border-gradient: none;
+}
+:root[data-theme="oled"] {
+  color-scheme: dark;
+  --bg-base: #000000;
+  --bg-panel: #0C0E0D;
+  --bg-card: #131614;
+  --bg-card-hover: #1B201D;
+  --stage-top: #0C0E0D;
+  --stage-bottom: #000000;
+  --fg-primary: #EDF0F2;
+  --fg-muted: #AAB3AD;
+  --fg-dim: #7C8780;
+  --border-subtle: #29302C;
+  --border-control: #5E6B63;
+  --accent-1: #5EC29B;
+  --accent-2: #3FA37D;
+  --accent-3: #8CD6B9;
+  --accent-purple: #8AC4E8;
+  --accent-text: #78CFAF;
+  --sage: #5EC29B;
+  --btn-text: #000000;
+  --accent-soft: rgba(94, 194, 155, 0.14);
+  --accent-border: rgba(94, 194, 155, 0.44);
+  --sage-soft: rgba(94, 194, 155, 0.14);
+  --sage-border: rgba(94, 194, 155, 0.38);
+  --glow-1: transparent;
+  --glow-2: transparent;
+  --border-gradient: none;
+}
+:root[data-theme="cobalt"] {
+  color-scheme: dark;
+  --bg-base: #0E131D;
+  --bg-panel: #141B29;
+  --bg-card: #1B2435;
+  --bg-card-hover: #232F44;
+  --stage-top: #151D2C;
+  --stage-bottom: #0E131D;
+  --fg-primary: #EDF0F2;
+  --fg-muted: #AEB6C0;
+  --fg-dim: #808DA3;
+  --border-subtle: #2E3B52;
+  --border-control: #65789A;
+  --accent-1: #6CA9F0;
+  --accent-2: #528CD4;
+  --accent-3: #90C2F7;
+  --accent-purple: #B09CF0;
+  --accent-text: #85B9F4;
+  --sage: #6AC4A4;
+  --btn-text: #0E131D;
+  --accent-soft: rgba(108, 169, 240, 0.14);
+  --accent-border: rgba(108, 169, 240, 0.44);
+  --sage-soft: rgba(106, 196, 164, 0.14);
+  --sage-border: rgba(106, 196, 164, 0.38);
+  --glow-1: transparent;
+  --glow-2: transparent;
+  --border-gradient: none;
+}
+:root[data-theme="nordic"] {
+  color-scheme: dark;
+  --bg-base: #121517;
+  --bg-panel: #181C1F;
+  --bg-card: #1F2428;
+  --bg-card-hover: #282E33;
+  --stage-top: #191E22;
+  --stage-bottom: #121517;
+  --fg-primary: #EDF0F2;
+  --fg-muted: #AEB6C0;
+  --fg-dim: #818B94;
+  --border-subtle: #343B42;
+  --border-control: #68737D;
+  --accent-1: #76BAC2;
+  --accent-2: #569BA3;
+  --accent-3: #A3D5DB;
+  --accent-purple: #9FB0C8;
+  --accent-text: #8CC9D0;
+  --sage: #73C2A3;
+  --btn-text: #121517;
+  --accent-soft: rgba(118, 186, 194, 0.14);
+  --accent-border: rgba(118, 186, 194, 0.44);
+  --sage-soft: rgba(115, 194, 163, 0.14);
+  --sage-border: rgba(115, 194, 163, 0.38);
+  --glow-1: transparent;
+  --glow-2: transparent;
+  --border-gradient: none;
+}
+/* Warm Charcoal + Broadcast Amber (moved from Tokyo Night) */
+:root[data-theme="amber"] {
+  color-scheme: dark;
+  --bg-base: #141210;
+  --bg-panel: #1C1917;
+  --bg-card: #221F1B;
+  --bg-card-hover: #2A2621;
+  --stage-top: #1E1A17;
+  --stage-bottom: #171412;
+  --fg-primary: #F5F1EB;
+  --fg-muted: #ADA499;
+  --fg-dim: #8A8075;
+  --border-subtle: #312B27;
+  --border-control: #756B5F;
+  --accent-1: #E5A94C;
+  --accent-2: #C88A32;
+  --accent-3: #F2C478;
+  --accent-purple: #D69E72;
+  --accent-text: #E5A94C;
+  --sage: #6BBF9F;
+  --btn-text: #141210;
+  --accent-soft: rgba(229, 169, 76, 0.14);
+  --accent-border: rgba(229, 169, 76, 0.42);
+  --sage-soft: rgba(107, 191, 159, 0.14);
+  --sage-border: rgba(107, 191, 159, 0.36);
+  --glow-1: transparent;
+  --glow-2: transparent;
+  --border-gradient: none;
+}
+body {
+  background-color: var(--bg-base);
+  color: var(--fg-primary);
+  font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  margin: 0;
+  line-height: 1.45;
+}
+a { color: var(--accent-text); }
+.hidden { display: none; }
+.tp-wrap { overflow-wrap: anywhere; word-break: normal; }
+:focus-visible { outline: 2px solid var(--accent-1); outline-offset: 2px; }
+#asset-error-banner {
+  background: var(--banner-error-bg);
+  border: 1px solid var(--banner-error-border);
+  color: var(--banner-error-fg);
+  padding: 0.75rem 1rem;
+  border-radius: 0.5rem;
+  margin: 0.5rem 1rem 0;
+}

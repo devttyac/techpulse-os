@@ -447,13 +447,36 @@ async def run_asgi_tests():
         assert "TechPulse" in r_root.text
         assert "Podcast RSS Feed" not in r_root.text
         assert "podcast-rss-modal" not in r_root.text
+        # D2-PI-01: Strict CSP and security headers on / and /index.html
+        for spa_path in ("/", "/index.html"):
+            r_spa = await client.get(spa_path)
+            assert r_spa.status_code == 200, f"{spa_path} failed: {r_spa.status_code}"
+            csp = r_spa.headers.get("content-security-policy", "")
+            assert "script-src 'self'" in csp, f"Missing strict script-src on {spa_path}: {csp}"
+            assert "object-src 'none'" in csp, f"Missing object-src 'none' on {spa_path}: {csp}"
+            assert "frame-ancestors 'none'" in csp, f"Missing frame-ancestors 'none' on {spa_path}: {csp}"
+            assert "'unsafe-inline'" not in csp, f"CSP must not allow unsafe-inline on {spa_path}: {csp}"
+            assert r_spa.headers.get("x-content-type-options") == "nosniff"
+            assert r_spa.headers.get("x-frame-options") == "DENY"
+            assert r_spa.headers.get("referrer-policy") == "no-referrer"
+        # D2-PI-02: No wildcard or untrusted-origin CORS reflection across /api/*, /healthz, /audio/*
+        for cors_path in ("/api/episodes", "/healthz", "/audio/ep-142.mp3"):
+            r_cors = await client.get(cors_path, headers={"Origin": "https://evil.example"})
+            acao = r_cors.headers.get("access-control-allow-origin")
+            assert acao is None, f"Unexpected CORS ACAO={acao!r} on {cors_path}"
         r_css = await client.get("/static/styles.css")
         assert r_css.status_code == 200, f"/static/styles.css failed: {r_css.status_code}"
+        r_crit = await client.get("/static/critical.css")
+        assert r_crit.status_code == 200, f"/static/critical.css failed: {r_crit.status_code}"
+        r_boot = await client.get("/static/js/bootstrap.js")
+        assert r_boot.status_code == 200, f"/static/js/bootstrap.js failed: {r_boot.status_code}"
+        r_bind = await client.get("/static/js/ui-bindings.js")
+        assert r_bind.status_code == 200, f"/static/js/ui-bindings.js failed: {r_bind.status_code}"
         r_js = await client.get("/static/js/api.js")
         assert r_js.status_code == 200, f"/static/js/api.js failed: {r_js.status_code}"
         r_eps_js = await client.get("/static/js/episodes.js")
         assert r_eps_js.status_code == 200, f"/static/js/episodes.js failed: {r_eps_js.status_code}"
-        print(f"✓ GET / returned SPA HTML without retired podcast modal and served /static/* assets ({len(r_root.text)} bytes)")
+        print(f"✓ GET / returned SPA HTML with strict CSP, no wildcard CORS, and served /static/* assets ({len(r_root.text)} bytes)")
 
     print("\n=======================================================")
     print("ALL ASGI FASTAPI ENDPOINTS VERIFIED 100%")

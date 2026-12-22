@@ -666,3 +666,38 @@ test('TP45 retirement: offline keyword chat responder and Host A/B defaults are 
   const combined = jsModules.map((m) => m.code).join('\n');
   assert.doesNotMatch(combined, /Offline Keyword Fallback|SEED_EPISODES|playArticleAudio|domainAudioUrl|rateRecall|Host A|Host B|openPodcastModal/);
 });
+
+test('D1-PI-01: synced briefing never falls back to untrusted headline equality when article_id is present', async () => {
+  const ep = episode('ep-952', ['ai']);
+  ep.schema = 'techpulse-managed-episode-v1';
+  ep.chapters = [{
+    time: '00:00',
+    seconds: 0,
+    domain: 'ai',
+    primary_domain: 'ai',
+    article_id: 'art-expected-999',
+    version_id: 'v1',
+    chapter_title: 'Duplicate Headline Collision',
+  }];
+  ep.briefing_jobs = [{
+    domain: 'ai',
+    article_id: 'art-other-111',
+    version_id: 'v1',
+    article_title: 'Duplicate Headline Collision',
+    briefing: {
+      summary: 'WRONG_BRIEFING_SUMMARY',
+      article_title: 'Duplicate Headline Collision',
+      takeaways: [{
+        text: 'WRONG_TAKEAWAY',
+        citations: [{ article_id: 'art-other-111', version_id: 'v1', passage_id: 'p-wrong' }],
+      }],
+    },
+  }];
+  const r = runtime([ep]);
+  await r.load();
+  const summary = r.text('synced-story-summary');
+  const actions = r.text('synced-story-actions');
+  assert.doesNotMatch(summary, /WRONG_BRIEFING_SUMMARY/);
+  assert.match(summary, /No matched briefing summary recorded/);
+  assert.doesNotMatch(actions, /art-other-111|p-wrong/);
+});

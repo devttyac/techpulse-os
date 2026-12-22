@@ -214,18 +214,57 @@ app = FastAPI(
     lifespan=lifespan
 )
 
+def _resolve_cors_origins() -> List[str]:
+    """Return the single validated HOST_URL origin for CORS, or [] (never wildcard '*')."""
+    raw = os.environ.get("HOST_URL", "").strip()
+    if not raw:
+        return []
+    parsed = urlparse(raw)
+    if (
+        parsed.scheme in ("http", "https")
+        and parsed.netloc
+        and parsed.username is None
+        and parsed.password is None
+    ):
+        return [f"{parsed.scheme}://{parsed.netloc}"]
+    return []
+
+
+_SPA_SECURITY_HEADERS = {
+    "Content-Security-Policy": (
+        "default-src 'self'; "
+        "script-src 'self'; "
+        "style-src 'self'; "
+        "img-src 'self' data:; "
+        "media-src 'self' blob:; "
+        "connect-src 'self'; "
+        "object-src 'none'; "
+        "base-uri 'self'; "
+        "frame-ancestors 'none'; "
+        "form-action 'self'"
+    ),
+    "X-Content-Type-Options": "nosniff",
+    "X-Frame-Options": "DENY",
+    "Referrer-Policy": "no-referrer",
+}
+
+
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
+    allow_origins=_resolve_cors_origins(),
     allow_credentials=False,
-    allow_methods=["*"],
-    allow_headers=["*"],
+    allow_methods=["GET", "POST", "PUT", "DELETE", "OPTIONS"],
+    allow_headers=["Content-Type", "X-API-Key", "X-CSRF-Token", "Range"],
 )
 
 
 @app.middleware("http")
 async def _auth_security_headers_middleware(request: Request, call_next):
     response = await call_next(request)
+    response.headers.setdefault("X-Content-Type-Options", "nosniff")
+    if request.url.path in ("/", "/index.html"):
+        for key, value in _SPA_SECURITY_HEADERS.items():
+            response.headers[key] = value
     if request.url.path.startswith("/auth/"):
         for header_name in (
             "access-control-allow-origin",
@@ -1862,7 +1901,8 @@ async def serve_root():
             headers={
                 "Cache-Control": "no-cache, no-store, must-revalidate",
                 "Pragma": "no-cache",
-                "Expires": "0"
+                "Expires": "0",
+                **_SPA_SECURITY_HEADERS,
             }
         )
     raise HTTPException(status_code=404, detail="Frontend index.html not found")
