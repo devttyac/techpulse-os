@@ -24,7 +24,7 @@
       if (c) c.classList.add('hidden');
       const btn = doc.getElementById('tab-btn-' + t);
       if (btn) {
-        btn.className = 'tab-btn px-2.5 sm:px-3 py-2 rounded-xl text-[11px] sm:text-xs font-semibold bg-black/40 text-slate-400 hover:text-white border border-white/5 transition text-center truncate';
+        btn.className = 'tab-btn px-2.5 sm:px-3 py-2 rounded-lg text-[11px] sm:text-xs font-semibold transition text-center truncate';
         btn.setAttribute('aria-selected', 'false');
       }
     });
@@ -32,7 +32,7 @@
     if (activeContent) activeContent.classList.remove('hidden');
     const activeBtn = doc.getElementById('tab-btn-' + tabId);
     if (activeBtn) {
-      activeBtn.className = 'tab-btn px-2.5 sm:px-3 py-2 rounded-xl text-[11px] sm:text-xs font-bold bg-white/15 text-white border border-white/20 shadow-sm transition text-center truncate';
+      activeBtn.className = 'tab-btn px-2.5 sm:px-3 py-2 rounded-lg text-[11px] sm:text-xs font-semibold transition text-center truncate';
       activeBtn.setAttribute('aria-selected', 'true');
     }
   }
@@ -282,7 +282,7 @@
 
     if (!jobs.length) {
       if (ep && ep.detail_pending === true) {
-        container.innerHTML = '<div class="p-5 rounded-2xl theme-card-bg border space-y-2">' +
+        container.innerHTML = '<div class="p-5 rounded-xl theme-card-bg border space-y-2">' +
           '<h4 class="text-sm font-semibold text-slate-200">' + esc(dom.toUpperCase()) + ' coverage</h4>' +
           '<p class="text-xs text-slate-400 tp-wrap">Loading episode briefings\u2026</p></div>';
         return;
@@ -291,7 +291,7 @@
       const reason = (cov && cov.reason) || (ep.domain_explanations && ep.domain_explanations[dom]) ||
         (cov && cov.status === 'source_unavailable' ? 'Checked sources unavailable; coverage could not be established.' :
           'No qualified articles selected for this domain.');
-      container.innerHTML = '<div class="p-5 rounded-2xl theme-card-bg border space-y-2">' +
+      container.innerHTML = '<div class="p-5 rounded-xl theme-card-bg border space-y-2">' +
         '<h4 class="text-sm font-semibold text-slate-200">' + esc(dom.toUpperCase()) + ' coverage</h4>' +
         '<p class="text-xs text-slate-400 tp-wrap">' + esc(reason) + '</p></div>';
       return;
@@ -310,7 +310,7 @@
       if (job.status !== 'available' || !b) {
         const unit = findSourceUnit(ep, job.article_id, job.version_id);
         const firstPassage = unit && Array.isArray(unit.passages) && unit.passages[0] ? unit.passages[0] : null;
-        return '<article data-article-id="' + esc(job.article_id) + '" data-version-id="' + esc(job.version_id) + '" data-job-id="' + esc(job.job_id) + '" class="p-4 sm:p-5 rounded-2xl theme-card-bg border border-amber-500/30 space-y-3 shadow-lg">' +
+        return '<article data-article-id="' + esc(job.article_id) + '" data-version-id="' + esc(job.version_id) + '" data-job-id="' + esc(job.job_id) + '" class="p-4 sm:p-5 rounded-xl theme-card-bg border border-amber-500/30 space-y-3">' +
           '<div class="flex flex-wrap items-center justify-between gap-2">' +
           '<span class="px-2.5 py-1 rounded-md text-[10px] font-mono font-bold bg-amber-500/20 text-amber-300 border border-amber-500/30">Briefing unavailable</span>' +
           '<span class="text-[10px] font-mono text-slate-400">' + esc(sourceKind) + (unitScope ? ' · ' + esc(unitScope) : '') + '</span>' +
@@ -319,7 +319,7 @@
           '<p class="text-xs text-slate-400 tp-wrap">Failure reason: ' + esc(job.failure_reason || 'briefing_generation_failed') + '</p>' +
           '<div class="flex flex-wrap items-center gap-2 pt-2 border-t border-white/10">' +
           '<span class="text-[11px] font-mono text-slate-300">' + esc(publisherName) + '</span>' +
-          (safeHref !== '#' ? '<a href="' + esc(safeHref) + '" target="_blank" rel="noopener noreferrer" class="px-2.5 py-1 rounded-lg bg-black/40 text-cyan-400 hover:text-cyan-300 border border-white/10 text-[11px]">Read at publisher</a>' : '') +
+          (safeHref !== '#' ? '<a href="' + esc(safeHref) + '" target="_blank" rel="noopener noreferrer" class="px-2.5 py-1 rounded-lg bg-black/40 theme-accent-text hover:underline border border-white/10 text-[11px]">Read at publisher</a>' : '') +
           (firstPassage ? '<button type="button" data-passage-article="' + esc(job.article_id) + '" data-passage-version="' + esc(job.version_id) + '" data-passage-id="' + esc(firstPassage.passage_id) + '" data-passage-title="' + esc(articleTitle) + '" data-passage-pub="' + esc(publisherName) + '" data-passage-url="' + esc(publisherUrl) + '" class="tp-inspect-passage px-2.5 py-1 rounded-lg bg-cyan-500/15 text-cyan-300 border border-cyan-500/30 text-[11px] font-mono">Inspect saved evidence</button>' : '') +
           (job.manual_retry_allowed !== false ? '<button type="button" data-retry-episode="' + esc(ep.id) + '" data-retry-job="' + esc(job.job_id) + '" data-retry-article="' + esc(job.article_id) + '" data-retry-version="' + esc(job.version_id) + '" class="tp-retry-briefing px-2.5 py-1 rounded-lg bg-amber-500/20 hover:bg-amber-500/30 text-amber-300 border border-amber-500/30 text-[11px] font-semibold">Retry Briefing</button>' : '') +
           '</div>' +
@@ -363,7 +363,7 @@
         renderCitationsHtml(angle.citations, jobMeta) +
         '</div>' : '';
 
-      return '<article data-article-id="' + esc(job.article_id) + '" data-version-id="' + esc(job.version_id) + '" data-job-id="' + esc(job.job_id) + '" class="p-4 sm:p-5 rounded-2xl theme-card-bg border space-y-4 shadow-lg">' +
+      return '<article data-article-id="' + esc(job.article_id) + '" data-version-id="' + esc(job.version_id) + '" data-job-id="' + esc(job.job_id) + '" class="p-4 sm:p-5 rounded-xl theme-card-bg border space-y-4">' +
         '<div class="flex flex-wrap items-center justify-between gap-2">' +
         '<span class="px-2.5 py-1 rounded-md text-[10px] sm:text-[11px] font-mono font-bold ' + style.badgeBg + '">' + esc(dom.toUpperCase()) + ' · ' + esc(sourceKind) + '</span>' +
         (unitScope ? '<span class="text-[10px] font-mono text-slate-400">Scope: ' + esc(unitScope) + '</span>' : '') +
@@ -377,7 +377,7 @@
         angleHtml +
         '<div class="pt-3 border-t border-white/5 flex flex-wrap items-center justify-between gap-2 text-xs">' +
         '<span class="text-slate-400 font-mono text-[11px]">' + esc(publisherName) + ' · ' + esc(job.version_id.slice(0, 12)) + '</span>' +
-        (safeHref !== '#' ? '<a href="' + esc(safeHref) + '" target="_blank" rel="noopener noreferrer" class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-black/40 hover:bg-black/60 text-cyan-400 hover:text-cyan-300 border border-white/10 transition text-[11px]">Read at publisher</a>' : '') +
+        (safeHref !== '#' ? '<a href="' + esc(safeHref) + '" target="_blank" rel="noopener noreferrer" class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-black/40 hover:bg-black/60 theme-accent-text hover:underline border border-white/10 transition text-[11px]">Read at publisher</a>' : '') +
         '</div>' +
         '</article>';
     }).join('') + '</div>';
@@ -386,6 +386,7 @@
   function renderStoryDomain(container, ep, dom, display) {
     const tp = global.TechPulse || {};
     const esc = tp.api ? tp.api.escapeHtml : (s) => String(s || '');
+    const safe = tp.api ? tp.api.safeUrl : () => '#';
     const styles = tp.DOMAIN_STYLES || {};
     const coverageState = tp.episodes && typeof tp.episodes.coverageState === 'function'
       ? tp.episodes.coverageState
@@ -397,19 +398,25 @@
         : state && state.status === 'source_unavailable' ? 'Checked sources unavailable; coverage could not be established.'
           : state && state.status === 'no_received_candidates' ? 'No articles available from checked sources'
             : 'No selected article evidence available for this domain.';
-      container.innerHTML = '<div class="p-5 rounded-2xl theme-card-bg border"><h4 class="text-sm font-semibold text-slate-200">' + esc(dom.toUpperCase()) + ' coverage</h4><p class="text-xs text-slate-400 tp-wrap">' + esc(explanation) + '</p></div>';
+      container.innerHTML = '<div class="p-5 rounded-xl theme-card-bg border"><h4 class="text-sm font-semibold text-slate-200">' + esc(dom.toUpperCase()) + ' coverage</h4><p class="text-xs text-slate-400 tp-wrap">' + esc(explanation) + '</p></div>';
       return;
     }
     const style = styles[dom] || styles.ai || { badgeBg: 'bg-white/10 text-cyan-300', dot: 'bg-cyan-400' };
-    container.innerHTML = '<div class="p-4 sm:p-5 rounded-2xl theme-card-bg border space-y-4 shadow-lg">' +
+    container.innerHTML = '<div class="p-4 sm:p-5 rounded-xl theme-card-bg border space-y-4">' +
       '<div class="flex items-center justify-between gap-2"><span class="px-2.5 py-1 rounded-md text-[11px] font-mono ' + style.badgeBg + '">' + esc(dom.toUpperCase()) + '</span></div>' +
-      stories.map((story) => '<article data-story-id="' + esc(story.story_id) + '" class="space-y-2">' +
-        '<h4 class="text-sm font-bold text-white tp-wrap">' + esc(story.source_title) + '</h4>' +
-        (story.summary.length
-          ? '<ul class="text-xs text-slate-300 space-y-2">' + story.summary.map((text) => '<li class="tp-wrap">' + esc(text) + '</li>').join('') + '</ul><p class="text-[10px] text-slate-400">Received RSS excerpts; article bodies were not acquired.</p>'
-          : '<p class="text-xs text-slate-400">Headline-only evidence; no accepted summary excerpt. Article bodies were not acquired.</p>') +
-        '<a href="' + esc(story.source_url) + '" target="_blank" rel="noopener noreferrer" class="text-xs text-cyan-400 hover:underline">' + esc(story.source_name) + ' \u00b7 Read source</a>' +
-        '</article>').join('') + '</div>';
+      stories.map((story) => {
+        const href = safe(story.source_url);
+        const sourceEl = href !== '#'
+          ? '<a href="' + esc(href) + '" target="_blank" rel="noopener noreferrer" class="text-xs theme-accent-text hover:underline">' + esc(story.source_name) + ' \u00b7 Read source</a>'
+          : '<span class="text-xs text-slate-400">' + esc(story.source_name) + '</span>';
+        return '<article data-story-id="' + esc(story.story_id) + '" class="space-y-2">' +
+          '<h4 class="text-sm font-bold text-white tp-wrap">' + esc(story.source_title) + '</h4>' +
+          (story.summary.length
+            ? '<ul class="text-xs text-slate-300 space-y-2">' + story.summary.map((text) => '<li class="tp-wrap">' + esc(text) + '</li>').join('') + '</ul><p class="text-[10px] text-slate-400">Received RSS excerpts; article bodies were not acquired.</p>'
+            : '<p class="text-xs text-slate-400">Headline-only evidence; no accepted summary excerpt. Article bodies were not acquired.</p>') +
+          sourceEl +
+          '</article>';
+      }).join('') + '</div>';
   }
 
   function updateAllDomainContent(ep) {
@@ -469,7 +476,7 @@
             return '<span class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-black/40 text-slate-300 border border-white/10 text-[11px]">' +
               '<span>' + esc(s && s.title) + '</span></span>';
           }
-          return '<a href="' + esc(href) + '" target="_blank" rel="noopener noreferrer" class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-black/40 hover:bg-black/60 text-cyan-400 hover:text-cyan-300 border border-white/10 transition group text-[11px]">' +
+          return '<a href="' + esc(href) + '" target="_blank" rel="noopener noreferrer" class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-black/40 hover:bg-black/60 theme-accent-text hover:underline border border-white/10 transition group text-[11px]">' +
             '<span>' + esc(s && s.title) + '</span></a>';
         }).join('');
 
@@ -477,7 +484,7 @@
           ? '<p class="text-[10px] font-mono text-slate-400">' + esc(ep.legacy_compatibility.label) + (ep.legacy_compatibility.reason ? ' — ' + esc(ep.legacy_compatibility.reason) : '') + '</p>'
           : '';
 
-        container.innerHTML = '<div class="p-4 sm:p-5 rounded-2xl theme-card-bg border space-y-4 shadow-lg">' +
+        container.innerHTML = '<div class="p-4 sm:p-5 rounded-xl theme-card-bg border space-y-4">' +
           '<div class="flex flex-wrap items-center justify-between gap-2">' +
           '<span class="px-2.5 py-1 rounded-md text-[10px] sm:text-[11px] font-mono font-bold ' + style.badgeBg + '">' + esc(data.badge || dom.toUpperCase()) + '</span>' +
           '<span class="text-[11px] sm:text-xs text-slate-400 font-mono">Released: ' + esc(data.release_date || ep.date || 'Date unavailable') + '</span>' +
@@ -501,7 +508,7 @@
             ? 'No articles available from checked sources'
             : coverageState ? 'No takeaway summary passages recorded for this available domain.'
               : 'Domain coverage not recorded for this historical episode.';
-        container.innerHTML = '<div class="p-5 rounded-2xl theme-card-bg border space-y-2"><h4 class="text-sm font-semibold text-slate-200">' + esc(dom.toUpperCase()) + ' coverage</h4><p class="text-xs text-slate-400 tp-wrap">' + esc(explanation) + '</p></div>';
+        container.innerHTML = '<div class="p-5 rounded-xl theme-card-bg border space-y-2"><h4 class="text-sm font-semibold text-slate-200">' + esc(dom.toUpperCase()) + ' coverage</h4><p class="text-xs text-slate-400 tp-wrap">' + esc(explanation) + '</p></div>';
       }
     });
   }
