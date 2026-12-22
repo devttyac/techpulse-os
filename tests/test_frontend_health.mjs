@@ -232,3 +232,49 @@ test('TP29/TP40: manual run trigger and cancel handle 503 blocked and stopped_re
   assert.equal(r.elements.get('manual-run-btn').disabled, false);
   assert.equal(r.elements.get('cancel-run-btn').classList.contains('hidden'), true);
 });
+
+test('Live status badge updates safely via textContent across READY/SYNCING/BLOCKED/OFFLINE without LOCAL wording', async () => {
+  assert.doesNotMatch(html, /LOCAL\s*(?:&middot;|·)\s*1-PRESENTER/i);
+  assert.match(html, /id="live-status-badge"/);
+  assert.match(html, /id="live-status-text">CHECKING<\/span>/);
+
+  let mode = 'ready';
+  const r = createDomRuntime(async (url) => {
+    if (url === '/api/refresh/status') {
+      if (mode === 'offline') return jsonReply(503, {});
+      if (mode === 'syncing') return jsonReply(200, { running: true, stage: 'acquisition', message: 'Syncing feeds' });
+      if (mode === 'blocked') return jsonReply(200, { running: false, stage: 'blocked', error: 'retained_run_state_unavailable' });
+      return jsonReply(200, { running: false, stage: 'idle', message: 'Ready' });
+    }
+    if (url === '/healthz') {
+      if (mode === 'healthz_blocked') return jsonReply(200, { status: 'healthy', scheduler_status: { status: 'blocked' } });
+      if (mode === 'offline') return jsonReply(503, {});
+      return jsonReply(200, { status: 'healthy', scheduler_status: { status: 'ok' }, pipeline_status: { running: false, stage: 'idle' } });
+    }
+    return jsonReply(200, {});
+  });
+
+  await r.context.pollRefreshStatus();
+  assert.equal(r.elements.get('live-status-text').textContent, 'READY');
+  assert.equal(r.elements.get('live-status-badge').getAttribute('data-state'), 'ready');
+
+  mode = 'syncing';
+  await r.context.pollRefreshStatus();
+  assert.equal(r.elements.get('live-status-text').textContent, 'SYNCING');
+  assert.equal(r.elements.get('live-status-badge').getAttribute('data-state'), 'syncing');
+
+  mode = 'blocked';
+  await r.context.pollRefreshStatus();
+  assert.equal(r.elements.get('live-status-text').textContent, 'BLOCKED');
+  assert.equal(r.elements.get('live-status-badge').getAttribute('data-state'), 'blocked');
+  assert.equal(r.elements.get('live-status-badge').innerHTML, '');
+
+  mode = 'offline';
+  await r.context.pollRefreshStatus();
+  assert.equal(r.elements.get('live-status-text').textContent, 'OFFLINE');
+  assert.equal(r.elements.get('live-status-badge').getAttribute('data-state'), 'offline');
+
+  mode = 'healthz_blocked';
+  await r.context.TechPulse.health.checkServerHealthz();
+  assert.equal(r.elements.get('live-status-text').textContent, 'BLOCKED');
+});

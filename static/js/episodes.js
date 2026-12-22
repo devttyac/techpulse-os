@@ -342,12 +342,54 @@
     renderLifecycleAuditState(combinedLifecycle);
   }
 
+  function renderTapeShelf() {
+    const doc = global.document;
+    if (!doc) return;
+    const shelf = doc.getElementById('tape-shelf-list');
+    if (!shelf) return;
+    const records = Object.values(episodes);
+    if (!records.length) {
+      shelf.textContent = '';
+      return;
+    }
+    if (typeof doc.createElement === 'function' && typeof shelf.replaceChildren === 'function') {
+      const frag = [];
+      records.forEach((ep) => {
+        if (!ep || typeof ep !== 'object') return;
+        const btn = doc.createElement('button');
+        btn.type = 'button';
+        btn.className = 'bc-tape' + (ep.id === currentEpisodeId ? ' active' : '');
+        btn.setAttribute('data-episode-id', ep.id);
+        btn.setAttribute('aria-pressed', String(ep.id === currentEpisodeId));
+        if (typeof btn.addEventListener === 'function') {
+          btn.addEventListener('click', () => changeEpisode(ep.id));
+        }
+        const row = doc.createElement('div');
+        row.className = 'bc-tape-row';
+        const num = doc.createElement('span');
+        num.textContent = 'EP #' + (ep.episode_number ?? ep.id.replace('ep-', ''));
+        const dur = doc.createElement('span');
+        dur.textContent = ep.duration || '00:00';
+        row.appendChild(num);
+        row.appendChild(dur);
+        const title = doc.createElement('div');
+        title.className = 'bc-tape-title';
+        title.textContent = ep.title || ('Episode ' + ep.id);
+        btn.appendChild(row);
+        btn.appendChild(title);
+        frag.push(btn);
+      });
+      shelf.replaceChildren(...frag);
+    }
+  }
+
   function applyEpisodeToDom(ep, epId) {
     const doc = global.document;
     const tp = global.TechPulse || {};
     if (!doc || !ep) return;
 
     currentEpisodeId = epId;
+    renderTapeShelf();
     readStoryDisplay(ep);
     renderGenerationProvenance(ep);
     renderEpisodeContext(ep);
@@ -487,13 +529,18 @@
     if (title) title.textContent = message;
 
     for (const id of [
-      'ep-hosts', 'ep-duration-badge', 'total-time', 'chapters-list',
+      'ep-hosts', 'ep-duration-badge', 'total-time', 'chapters-list', 'tape-shelf-list',
       'chat-starter-chips', 'chat-ep-badge', 'ep-captured-date',
-      'ep-captured-timezone', 'ep-captured-window', 'ep-legacy-status', 'audio-voice-info'
+      'ep-captured-timezone', 'ep-captured-window', 'ep-legacy-status', 'audio-voice-info',
+      'synced-story-points', 'synced-story-actions', 'synced-story-source', 'saved-passages-list'
     ]) {
       const el = doc.getElementById(id);
       if (el) el.textContent = '';
     }
+    const chCounter = doc.getElementById('console-ch-counter');
+    if (chCounter) chCounter.textContent = 'Ch 0 of 0';
+    const upNext = doc.getElementById('up-next-card');
+    if (upNext && upNext.classList) upNext.classList.add('hidden');
 
     const select = doc.getElementById('episode-select');
     if (select) {
@@ -605,7 +652,10 @@
     loadEpisodesFromBackend();
     if (tp.chat && typeof tp.chat.initChat === 'function') tp.chat.initChat();
     if (tp.settings && typeof tp.settings.initSettings === 'function') tp.settings.initSettings();
-    if (tp.health && typeof tp.health.initHealth === 'function') tp.health.initHealth();
+    if (tp.health && typeof tp.health.initHealth === 'function') {
+      tp.health.initHealth();
+      if (typeof tp.health.checkServerHealthz === 'function') tp.health.checkServerHealthz();
+    }
     else {
       if (typeof global.renderSourceHealth === 'function') global.renderSourceHealth(null);
       if (typeof global.pollRefreshStatus === 'function') global.pollRefreshStatus();

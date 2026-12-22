@@ -13,10 +13,19 @@ services:
       - HOST_URL
       - PORT
       - TECHPULSE_LISTEN_PORT=${TECHPULSE_LISTEN_PORT:-8000}
-      - TRUSTED_PROXIES
-      - TECHPULSE_PRIVATE_HTTP_OPT_IN
+      # Set TRUSTED_PROXIES to reverse-proxy IP/CIDR allowlist when proxied (empty for direct access)
+      - TRUSTED_PROXIES=${TRUSTED_PROXIES:-}
+      # Set to 1 only for explicit loopback/private HTTP access (keeps Secure cookies disabled warning)
+      - TECHPULSE_PRIVATE_HTTP_OPT_IN=${TECHPULSE_PRIVATE_HTTP_OPT_IN:-0}
+      # Leave false until independent security acceptance is complete
+      - TECHPULSE_AUTH_SECURITY_ACCEPTED=${TECHPULSE_AUTH_SECURITY_ACCEPTED:-false}
       - CRON_SCHEDULE
       - STORAGE_DIR=/app/data
+      # Optional llm-keygate loopback proxy settings (prefer docker-compose.keygate.yml on Linux)
+      - TECHPULSE_LLM_KEYGATE_ENABLED=${TECHPULSE_LLM_KEYGATE_ENABLED:-0}
+      - TECHPULSE_LLM_KEYGATE_GEMINI_URL
+      - TECHPULSE_LLM_KEYGATE_OPENROUTER_URL
+      - TECHPULSE_LLM_KEYGATE_CALLER_TOKEN_FILE
       - API_SECRET_KEY
       - GEMINI_API_KEY
       - OPENROUTER_API_KEY

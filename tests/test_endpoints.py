@@ -44,12 +44,15 @@ async def run_asgi_tests():
         assert health_data["status"] == "healthy"
         print(f"✓ /healthz returned healthy (episodes: {health_data['episodes_count']})")
 
-        # 2. Test /api/episodes
+        # 2. Test /api/episodes (bundled seed episodes have verified audio availability)
         r_ep = await client.get("/api/episodes")
         assert r_ep.status_code == 200, f"Episodes API failed: {r_ep.status_code}"
         data = r_ep.json()
         assert len(data['episodes']) > 0
-        print(f"✓ /api/episodes returned {len(data['episodes'])} episodes")
+        for seed_ep in data['episodes']:
+            assert seed_ep["audio_url"] == f"/audio/{seed_ep['id']}.mp3", seed_ep["id"]
+            assert seed_ep["audio_availability"]["podcast"]["status"] == "available", seed_ep["id"]
+        print(f"✓ /api/episodes returned {len(data['episodes'])} episodes with playable seed audio metadata")
 
         # 3. Test /api/episodes/ep-142
         r_ep_detail = await client.get("/api/episodes/ep-142")
@@ -86,10 +89,35 @@ async def run_asgi_tests():
         print("✓ summary Markdown export retired; ZIP export fails whole-archive without saved full articles")
 
         # 6. Test /api/settings and /api/refresh/status
+        # Fresh init_seed_data() initializes StateStore + Settings revision 1 cleanly.
         r_settings = await client.get("/api/settings")
-        assert r_settings.status_code == 409, "Retained legacy Settings require explicit migration"
-        assert "migration" in str(r_settings.json()).lower()
-        print("✓ /api/settings refuses implicit legacy migration")
+        assert r_settings.status_code == 200, f"Fresh install Settings should be 200: {r_settings.status_code} {r_settings.text}"
+        assert r_settings.json()["revision"] == 1
+        assert r_settings.json()["selected_model_status"] == "disabled"
+        print("✓ /api/settings returns 200 revision 1 after fresh init_seed_data()")
+        # Genuine pre-existing retained user data without state/ still requires explicit migration.
+        with tempfile.TemporaryDirectory(prefix="techpulse-legacy-migrate-") as legacy_root:
+            legacy_eps = Path(legacy_root, "episodes")
+            legacy_eps.mkdir()
+            Path(legacy_eps, "ep-900.json").write_text(json.dumps({"id": "ep-900", "title": "Legacy"}))
+            with patch.object(app_main, "STORAGE_DIR", legacy_root), \
+                 patch.object(app_main, "EPISODES_DIR", str(legacy_eps)):
+                app_main.init_seed_data()
+                assert not Path(legacy_root, "state").exists(), "init_seed_data must not auto-create state/ over retained data"
+                r_legacy = await client.get("/api/settings")
+                assert r_legacy.status_code == 409, "Retained legacy Settings require explicit migration"
+                assert "migration" in str(r_legacy.json()).lower()
+                assert r_legacy.json()["detail"]["initialization"] == "migrate"
+                legacy_desired = {"max_episodes_retained": 14, "cron_schedule": "0 7 * * *",
+                                  "timezone_id": "Asia/Singapore", "chat_provider": "gemini",
+                                  "chat_model": "gemini-3.6-flash"}
+                r_fresh_refused = await client.post("/api/settings", json={
+                    "config": legacy_desired, "expected_revision": 0, "initialization": "fresh"})
+                assert r_fresh_refused.status_code == 409
+                r_migrated = await client.post("/api/settings", json={
+                    "config": legacy_desired, "expected_revision": 0, "initialization": "migrate"})
+                assert r_migrated.status_code == 200 and r_migrated.json()["revision"] == 1
+        print("✓ /api/settings still refuses implicit migration for genuine retained legacy data")
         retained_before = {p: p.read_bytes() for p in Path(app_main.EPISODES_DIR).glob("ep-*.json")}
         desired = {"max_episodes_retained": 14, "cron_schedule": "0 7 * * *",
                    "timezone_id": "Asia/Singapore", "chat_provider": "gemini",
@@ -97,25 +125,25 @@ async def run_asgi_tests():
         with patch.object(app_main, "enforce_retention_policy",
                           side_effect=AssertionError("Settings save must not clean up")):
             saved = await client.post("/api/settings", json={
-                "config": desired, "expected_revision": 0, "initialization": "migrate"})
+                "config": desired, "expected_revision": 1})
         assert saved.status_code == 200, saved.text
-        assert saved.json()["revision"] == 1
+        assert saved.json()["revision"] == 2
         assert saved.json()["selected_model_status"] == "disabled"
         assert saved.json()["application_status"]["schedule"] == "committed_pending_scheduler_observation"
         assert {p: p.read_bytes() for p in Path(app_main.EPISODES_DIR).glob("ep-*.json")} == retained_before
-        assert (await client.get("/api/settings")).json()["revision"] == 1
+        assert (await client.get("/api/settings")).json()["revision"] == 2
         stale = await client.post("/api/settings", json={
-            "config": desired, "expected_revision": 0})
-        assert stale.status_code == 409 and (await client.get("/api/settings")).json()["revision"] == 1
+            "config": desired, "expected_revision": 1})
+        assert stale.status_code == 409 and (await client.get("/api/settings")).json()["revision"] == 2
         with patch.object(app_main, "get_storage_stats", side_effect=OSError("stats unavailable")):
             saved_without_stats = await client.post("/api/settings", json={
                 "config": {**desired, "max_episodes_retained": 30},
-                "expected_revision": 1})
+                "expected_revision": 2})
         assert saved_without_stats.status_code == 200, saved_without_stats.text
-        assert saved_without_stats.json()["revision"] == 2
+        assert saved_without_stats.json()["revision"] == 3
         assert saved_without_stats.json()["storage"] is None
         assert saved_without_stats.json()["storage_status"] == "unavailable"
-        assert (await client.get("/api/settings")).json()["revision"] == 2
+        assert (await client.get("/api/settings")).json()["revision"] == 3
         stats = (await client.get("/api/settings")).json()["storage"]
         assert "bytes_by_class" in stats and "evidence" in stats["bytes_by_class"]
         retained_before_cleanup = {p: p.read_bytes() for p in Path(app_main.EPISODES_DIR).glob("ep-*.json")}
@@ -131,7 +159,7 @@ async def run_asgi_tests():
         assert cleanup_without_stats.json()["cleanup"]["purged_episodes"] == 0
         assert cleanup_without_stats.json()["storage_status"] == "unavailable"
         with patch.object(app_main, "scheduler", MagicMock(running=True)), patch.dict(
-                app_main.scheduler_status, {"status": "ready", "bound_revision": 2}):
+                app_main.scheduler_status, {"status": "ready", "bound_revision": 3}):
             assert (await client.get("/api/settings")).json()["application_status"]["schedule"] == "applied"
         with patch.object(app_main, "scheduler", MagicMock(running=True)), patch.dict(
                 app_main.scheduler_status, {"status": "blocked", "bound_revision": None}):
@@ -149,13 +177,18 @@ async def run_asgi_tests():
         assert "stage" in r_status.json()
         print(f"✓ /api/refresh/status returned live stage: {r_status.json()['stage']}")
 
-        # 7. Podcast RSS is retired (not the SPA index); a bad explicit HOST_URL still fails closed.
+        # 7. Podcast RSS is retired (not the SPA index); loopback HTTP without opt-in still returns 410,
+        # while a malformed/public-HTTP/subpath HOST_URL still fails closed with 503.
         r_feed = await client.get("/feed.xml")
         assert r_feed.status_code == 410, f"Feed must be Gone: {r_feed.status_code}"
         assert "<rss" not in r_feed.text and "enclosure" not in r_feed.text and "<html" not in r_feed.text.lower()
         with patch.dict(os.environ):
             os.environ.pop("HOST_URL", None)
             assert (await client.get("/feed.xml")).status_code == 410
+        with patch.dict(os.environ, {"HOST_URL": "http://127.0.0.1:18088", "TECHPULSE_PRIVATE_HTTP_OPT_IN": "0"}):
+            r_loopback_feed = await client.get("/feed.xml")
+            assert r_loopback_feed.status_code == 410, r_loopback_feed.text
+            assert r_loopback_feed.json()["detail"] == "Podcast RSS retired; use in-app playback"
         for bad_host_env in (
             {"HOST_URL": ""},
             {"HOST_URL": "http://public.example.com"},
@@ -321,6 +354,8 @@ async def run_asgi_tests():
         assert retained_audio.is_file()
         retained_record = json.loads(Path(app_main.EPISODES_DIR, "ep-139.json").read_text())
         retained_record["audio_availability"] = {"podcast": {"status": "available"}}
+        retained_record["total_seconds"] = 645
+        retained_record["duration"] = "10:45"
         Path(app_main.EPISODES_DIR, "ep-139.json").write_text(json.dumps(retained_record))
         retained_audio_before = retained_audio.read_bytes()
         assert (await client.get("/audio/ep-139.mp3")).status_code == 404, "Incompatible measured duration must be unavailable"
