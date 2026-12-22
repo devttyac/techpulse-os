@@ -727,3 +727,39 @@ test('PI-ADV-002/003: managed episodes require exact article_id+version_id and r
   assert.doesNotMatch(r.text('synced-story-summary'), /UNBOUND_HEADLINE_MATCH/);
   assert.equal(r.context.TechPulse.briefings.findSourceUnit(ep, 'art-1', 'v-new'), null);
 });
+
+test('D1-PI-02: openPassageModal blocks prototype keys, skips mismatched unit fallback, and refuses quotedSpan when passageId is missing', async () => {
+  const ep = episode('ep-954', ['ai']);
+  ep.schema = 'techpulse-managed-episode-v1';
+  ep.source_units = [{
+    article_id: 'art-1',
+    version_id: 'v-1',
+    passages: [{ passage_id: 'p-real', text: 'Real verified passage.' }],
+  }];
+  ep.passages_by_id = {
+    'p-wrong-pair': { article_id: 'art-other', version_id: 'v-other', text: 'WRONG_FALLBACK_PASSAGE' },
+  };
+  const r = runtime([ep]);
+  await r.load();
+
+  // Case 1: Prototype key ('toString') must not resolve Object.prototype.toString
+  r.context.TechPulse.briefings.openPassageModal({
+    episodeId: 'ep-954',
+    articleId: 'art-1',
+    versionId: 'v-1',
+    passageId: 'toString',
+  });
+  assert.match(r.text('passage-modal-text'), /missing from stored SourceUnit evidence/i);
+
+  // Case 2: Mismatched (articleId, versionId) skips ep.passages_by_id fallback even when key exists
+  r.context.TechPulse.briefings.openPassageModal({
+    episodeId: 'ep-954',
+    articleId: 'art-1',
+    versionId: 'v-missing',
+    passageId: 'p-wrong-pair',
+    quotedSpan: 'UNTRUSTED_DOM_QUOTE',
+  });
+  const text2 = r.text('passage-modal-text');
+  assert.doesNotMatch(text2, /WRONG_FALLBACK_PASSAGE|UNTRUSTED_DOM_QUOTE/);
+  assert.match(text2, /missing from stored SourceUnit evidence/i);
+});

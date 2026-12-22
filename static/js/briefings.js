@@ -325,14 +325,27 @@
 
     let passage = null;
     let missingExplicitPassage = false;
+    const explicitUnitRef = Boolean(opts.articleId || opts.versionId);
     if (opts.passageId) {
       if (unit && Array.isArray(unit.passages)) {
         passage = unit.passages.find((p) => p && p.passage_id === opts.passageId) || null;
       }
-      if (!passage && ep && ep.passages_by_id && ep.passages_by_id[opts.passageId]) {
-        passage = ep.passages_by_id[opts.passageId];
+      if (
+        !passage &&
+        (!explicitUnitRef || unit) &&
+        ep &&
+        ep.passages_by_id &&
+        typeof ep.passages_by_id === 'object' &&
+        Object.prototype.hasOwnProperty.call(ep.passages_by_id, opts.passageId)
+      ) {
+        const candidate = ep.passages_by_id[opts.passageId];
+        const articleOk = !opts.articleId || (candidate && candidate.article_id === opts.articleId);
+        const versionOk = !opts.versionId || (candidate && candidate.version_id === opts.versionId);
+        if (candidate && articleOk && versionOk) {
+          passage = candidate;
+        }
       }
-      if (!passage && unit) missingExplicitPassage = true;
+      if (!passage) missingExplicitPassage = true;
     } else if (unit && Array.isArray(unit.passages)) {
       passage = unit.passages[0] || null;
     }
