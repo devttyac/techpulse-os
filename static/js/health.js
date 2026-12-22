@@ -35,15 +35,19 @@
     if (!lastRefresh.state) {
       return applyLiveStatusBadge(lastHealthz.state, lastHealthz.detail);
     }
-    const hRank = STATUS_PRECEDENCE[lastHealthz.state] ?? 0;
-    const rRank = STATUS_PRECEDENCE[lastRefresh.state] ?? 0;
-    if (rRank > hRank) {
+    if (lastHealthz.state === 'blocked' && lastRefresh.state !== 'offline') {
+      return applyLiveStatusBadge('blocked', lastHealthz.detail);
+    }
+    // Authoritative /api/refresh/status supersedes stale /healthz pipeline_status.running ('syncing')
+    if (lastHealthz.state === 'syncing') {
       return applyLiveStatusBadge(lastRefresh.state, lastRefresh.detail);
     }
-    if (hRank > rRank) {
-      return applyLiveStatusBadge(lastHealthz.state, lastHealthz.detail);
+    const hRank = STATUS_PRECEDENCE[lastHealthz.state] ?? 0;
+    const rRank = STATUS_PRECEDENCE[lastRefresh.state] ?? 0;
+    if (rRank >= hRank) {
+      return applyLiveStatusBadge(lastRefresh.state, lastRefresh.detail || lastHealthz.detail);
     }
-    return applyLiveStatusBadge(lastRefresh.state, lastRefresh.detail || lastHealthz.detail);
+    return applyLiveStatusBadge(lastHealthz.state, lastHealthz.detail);
   }
 
   function applyLiveStatusBadge(state, detail) {
