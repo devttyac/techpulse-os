@@ -172,15 +172,25 @@
       return global.fetch(url, fetchOpts);
     };
 
-    const sentKey = readStoredApiKey();
+    const authStatus = tp.auth && typeof tp.auth.getLastStatus === 'function' ? tp.auth.getLastStatus() : null;
+    const sessionActive = Boolean(
+      (tp.auth && typeof tp.auth.isSessionAuthActive === 'function' && tp.auth.isSessionAuthActive()) ||
+      (authStatus && authStatus.security_acceptance_active === true && authStatus.authenticated === true)
+    );
+    if (sessionActive) clearStoredApiKey();
+    const sentKey = sessionActive ? '' : readStoredApiKey();
     let res = await send(sentKey);
     if (res.status === 401 && !String(url).startsWith('/auth/')) {
-      const useSessionAuth = tp.auth && typeof tp.auth.isSessionAuthActive === 'function' && tp.auth.isSessionAuthActive();
+      const useSessionAuth = Boolean(
+        sessionActive ||
+        (authStatus && authStatus.security_acceptance_active === true && authStatus.account_configured === true)
+      );
+      const explicitLegacyKeyMode = Boolean(authStatus && authStatus.security_acceptance_active === false);
       if (useSessionAuth) {
         if (typeof tp.auth.handleUnauthorized === 'function') {
           tp.auth.handleUnauthorized(url, res);
         }
-      } else if (!options.skipKeyPrompt) {
+      } else if (explicitLegacyKeyMode && !options.skipKeyPrompt) {
         if (sentKey && readStoredApiKey() === sentKey) clearStoredApiKey();
         const retryKey = getApiKey();
         if (retryKey) {

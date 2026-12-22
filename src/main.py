@@ -168,6 +168,8 @@ def _scheduled_tick():
 async def lifespan(app: FastAPI):
     if os.getenv("API_SECRET_KEY", "").strip():
         logger.info("API authentication is enabled: /api/* requires a valid X-API-Key header")
+    elif is_security_acceptance_active():
+        logger.info("Sole-admin session authentication is active: /api/* uses session cookie + CSRF (API_SECRET_KEY unset)")
     else:
         logger.warning("API is in READ-ONLY mode: API_SECRET_KEY is unset, so all non-GET /api/* requests are rejected")
     global source_health, run_coordinator
@@ -272,7 +274,7 @@ async def _auth_security_headers_middleware(request: Request, call_next):
         response.headers["Content-Security-Policy"] = "default-src 'none'; sandbox"
     elif request.url.path.startswith("/static/") and request.url.path.endswith((".css", ".js")):
         response.headers.setdefault("Cache-Control", "no-cache")
-    if request.url.path == "/api/chat" or re.fullmatch(r"/api/episodes/[^/]+/chat", request.url.path):
+    if request.url.path.startswith("/api/"):
         for key, value in _auth_no_store_headers().items():
             response.headers[key] = value
     if request.url.path.startswith("/auth/"):
@@ -365,18 +367,59 @@ def _has_valid_admin_session(request: Request) -> bool:
 async def require_auth(request: Request, x_api_key: Optional[str] = Header(default=None, alias="X-API-Key")):
     """Gate for every /api/* route.
 
-    API_SECRET_KEY is read per request. When it is set, the X-API-Key header must
-    match (constant-time compare). When it is unset or blank the server runs in
-    read-only mode: safe methods pass, everything else is rejected. This fails
-    closed without refusing to start, so a rebuild that forgets the variable
-    keeps the site up but cannot be used to change or delete data.
+    When API_SECRET_KEY is set, a matching X-API-Key header (constant-time compare)
+    always authorizes programmatic clients. When TECHPULSE_AUTH_SECURITY_ACCEPTED
+    is active, a valid sole-admin session cookie authorizes safe reads (after
+    proxy-header validation) and mutating requests (after transport, Origin, and
+    constant-time X-CSRF-Token validation); once a sole-admin account exists (or
+    auth state is corrupt), unauthenticated reads also fail closed with 401 even
+    when API_SECRET_KEY is unset.
     """
     secret = os.getenv("API_SECRET_KEY", "").strip()
     if secret:
         supplied = (x_api_key or "").encode("utf-8")
-        if not supplied or not hmac.compare_digest(supplied, secret.encode("utf-8")):
-            raise HTTPException(status_code=401, detail="Unauthorized: invalid or missing X-API-Key header")
-        return True
+        if supplied and hmac.compare_digest(supplied, secret.encode("utf-8")):
+            return True
+
+    if is_security_acceptance_active():
+        service = AdminAuthService(STORAGE_DIR)
+        token = request.cookies.get(SESSION_COOKIE_NAME)
+        if token:
+            policy = resolve_transport_policy()
+            peer_ip = request.client.host if request.client else None
+            try:
+                validate_proxy_and_client_ip(policy, peer_ip=peer_ip, headers=request.headers)
+            except TransportPolicyError as exc:
+                raise HTTPException(status_code=403, detail=exc.code) from exc
+            try:
+                validated = service.validate_session(token)
+            except AuthIntegrityError as exc:
+                raise HTTPException(status_code=401, detail="Unauthorized: auth state unreadable") from exc
+            if validated is not None:
+                if request.method.upper() in SAFE_METHODS:
+                    return True
+                if not policy.allowed:
+                    raise HTTPException(status_code=403, detail=policy.block_reason or "transport_blocked")
+                try:
+                    validate_origin(policy, request.headers)
+                except TransportPolicyError as exc:
+                    raise HTTPException(status_code=403, detail=exc.code) from exc
+                _record, expected_csrf = validated
+                csrf_token = request.headers.get("X-CSRF-Token")
+                if not isinstance(csrf_token, str) or not csrf_token or not constant_time_equals(csrf_token.strip(), expected_csrf):
+                    raise HTTPException(status_code=403, detail="csrf_invalid")
+                return True
+
+        if not secret:
+            try:
+                bstate = service.bootstrap_state()
+            except AuthIntegrityError as exc:
+                raise HTTPException(status_code=401, detail="Unauthorized: auth state unreadable") from exc
+            if bstate.account_present or bstate.marker_state == "corrupt":
+                raise HTTPException(status_code=401, detail="Unauthorized: sole-admin session required")
+
+    if secret:
+        raise HTTPException(status_code=401, detail="Unauthorized: invalid or missing X-API-Key header")
     if request.method.upper() in SAFE_METHODS:
         return True
     raise HTTPException(
@@ -389,7 +432,7 @@ async def require_media_auth(request: Request, x_api_key: Optional[str] = Header
 
     Browser media elements cannot send X-API-Key, so a valid admin session cookie
     or HMAC-signed Path=/audio/ cookie is accepted here, for safe reads only.
-    Neither cookie ever authorizes /api/*.
+    The audio-only cookie never authorizes /api/*.
     """
     try:
         return await require_auth(request, x_api_key)
@@ -401,9 +444,16 @@ async def require_media_auth(request: Request, x_api_key: Optional[str] = Header
 
 
 @app.post("/api/audio-session")
-async def create_audio_session(response: Response, auth: bool = Depends(require_auth)):
-    """Mint a short-lived HttpOnly Path=/audio/ cookie for native <audio> playback."""
+async def create_audio_session(request: Request, response: Response, auth: bool = Depends(require_auth)):
+    """Mint a short-lived HttpOnly Path=/audio/ cookie for X-API-Key callers.
+
+    Callers already holding a valid revocable sole-admin session cookie do not
+    receive the global HMAC audio cookie because require_media_auth already
+    accepts their admin session cookie directly and logout revokes it.
+    """
     response.headers["Cache-Control"] = "no-store"
+    if _has_valid_admin_session(request):
+        return {"status": "ok", "expires_in": 0, "auth_mode": "admin_session"}
     secret = os.getenv("API_SECRET_KEY", "").strip()
     if secret:
         exp = int(time.time()) + AUDIO_SESSION_TTL_SECONDS
@@ -546,6 +596,11 @@ def init_seed_data():
         except (SettingsValidationError, SettingsIntegrityError, StoreIntegrityError, OSError) as exc:
             logger.error("Failed to initialize fresh Settings store (%s)", type(exc).__name__)
             return
+        try:
+            AdminAuthService(STORAGE_DIR).initialize_fresh_marker()
+            logger.info("Initialized fresh sole-admin bootstrap marker in %s", state_root)
+        except (AuthConflictError, AuthIntegrityError, OSError) as exc:
+            logger.warning("Skipped fresh sole-admin bootstrap marker initialization (%s)", type(exc).__name__)
     seed_dir = os.path.join(os.path.dirname(__file__), "..", "seed_data")
     if os.path.exists(seed_dir):
         for root, dirs, files in os.walk(seed_dir):
@@ -997,7 +1052,24 @@ async def health_check():
     raw_key = os.getenv("GEMINI_API_KEY", "")
     clean_key = raw_key.strip().strip('"').strip("'")
     key_configured = bool(clean_key and len(clean_key) > 10 and not clean_key.startswith("${"))
-    ep_count = len([f for f in os.listdir(EPISODES_DIR) if f.endswith(".json")])
+    episode_ids: set[str] = set()
+    try:
+        episode_ids = {
+            f[:-5] for f in os.listdir(EPISODES_DIR)
+            if re.fullmatch(r"ep-[0-9]+\.json", f)
+        }
+    except OSError:
+        pass
+    state_root = os.path.join(STORAGE_DIR, "state")
+    if os.path.isdir(state_root):
+        try:
+            _managed_summaries, managed_ids = await run_in_threadpool(
+                list_managed_episode_summaries, state_root
+            )
+            episode_ids.update(managed_ids)
+        except Exception:
+            pass
+    ep_count = len(episode_ids)
     return {
         "status": "healthy",
         "service": "techpulse-os",
@@ -1093,7 +1165,7 @@ async def read_episode_detail(episode_id: str, auth: bool = Depends(require_auth
 
 
 @app.get("/api/episodes/{episode_id}/chat")
-async def read_episode_chat(episode_id: str, response: Response, auth: bool = Depends(require_auth)):
+async def read_episode_chat(episode_id: str, request: Request, response: Response, auth: bool = Depends(require_auth)):
     from src.settings import parse_deployment_profile
     no_store_headers = {"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"}
     response.headers.update(no_store_headers)
@@ -1101,7 +1173,11 @@ async def read_episode_chat(episode_id: str, response: Response, auth: bool = De
         profile = parse_deployment_profile()
     except ValueError:
         profile = "public"
-    if profile == "public" and not os.getenv("API_SECRET_KEY", "").strip():
+    if (
+        profile == "public"
+        and not os.getenv("API_SECRET_KEY", "").strip()
+        and not _has_valid_admin_session(request)
+    ):
         raise HTTPException(status_code=401, detail="Authentication required on public deployments", headers=no_store_headers)
     if not re.fullmatch(r"ep-[0-9]{1,29}", episode_id):
         raise HTTPException(status_code=404, detail="Episode not found", headers=no_store_headers)
