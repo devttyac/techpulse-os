@@ -1,7 +1,10 @@
-"""TP07/TP08 boundaries: discovery disabled; controlled fetch is explicit.
+"""TP07/TP08 boundaries: bounded TLDR pilot discovery; controlled fetch is explicit.
 
-Publisher-body acquisition and admission belong to TP08–TP11/TP35. This module
-cannot supply a new article corpus to the legacy synthesis pipeline.
+Bounded live TLDR pilot discovery (``ai`` and ``infosec``) is enabled by
+default via ``TECHPULSE_TLDR_DISCOVERY=pilot`` (set ``disabled`` to fail
+closed). Discovery returns ``discovery_only`` candidates and never supplies
+an article corpus to the legacy synthesis pipeline. Publisher-body
+acquisition and admission remain governed by TP08–TP11/TP35.
 """
 
 from dataclasses import dataclass
@@ -238,13 +241,16 @@ async def fetch_and_assess_candidate(url, profile_id, window, zone_rules,
                                      extracted.extraction, publication)
 
 
-async def ingest_all_domains(*, diagnostics=None):
-    """Return no article evidence while discovery interface/use is unverified."""
-    result = await discover_live()
+async def ingest_all_domains(*, diagnostics=None, discovery_client=None):
+    """Run bounded TLDR discovery; return no admitted article corpus yet."""
+    result = await discover_live(client=discovery_client)
     if diagnostics is not None:
         diagnostics.clear()
-        diagnostics["discovery"] = discovery_record(result)
+        record = discovery_record(result)
+        diagnostics["discovery"] = record
         diagnostics["per_domain"] = {domain: 0 for domain in DOMAIN_ORDER}
         diagnostics["feeds_failed"] = 0
-        diagnostics["links_rejected"] = 0
+        diagnostics["links_rejected"] = sum(
+            row.get("rejected", 0) for row in record.get("editions", [])
+        )
     return {domain: [] for domain in DOMAIN_ORDER}
