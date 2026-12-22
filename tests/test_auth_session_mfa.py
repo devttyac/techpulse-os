@@ -140,7 +140,7 @@ class CryptoAndContractsTests(unittest.TestCase):
         with self.assertRaises(MfaCryptoError):
             decrypt_mfa_seed(env1, key=bytes.fromhex(MFA_KEY_HEX), account_id="other", purpose="totp_seed")
         tampered = dict(env1)
-        tampered["ciphertext_b64"] = "A" + tampered["ciphertext_b64"][1:]
+        tampered["ciphertext_b64"] = ("B" if tampered["ciphertext_b64"][0] == "A" else "A") + tampered["ciphertext_b64"][1:]
         with self.assertRaises(MfaCryptoError):
             decrypt_mfa_seed(tampered, key=bytes.fromhex(MFA_KEY_HEX), account_id="admin", purpose="totp_seed")
 
