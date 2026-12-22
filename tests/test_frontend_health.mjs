@@ -330,4 +330,17 @@ test('Live status badge updates safely via textContent across READY/SYNCING/BLOC
   hzState = 'ready';
   await rRec.context.pollRefreshStatus();
   assert.equal(rRec.elements.get('live-status-text').textContent, 'READY');
+
+  // Re-review 2 CR-001: stale /healthz running=true must NOT pin badge to SYNCING when /api/refresh/status reports running=false
+  hzState = 'syncing';
+  rfState = 'ready';
+  const rStale = createDomRuntime(async (url) => {
+    if (url === '/healthz') return jsonReply(200, { status: 'healthy', pipeline_status: { running: true, stage: 'acquisition' } });
+    if (url === '/api/refresh/status') return jsonReply(200, { running: false, stage: 'idle', message: 'Ready' });
+    return jsonReply(200, {});
+  });
+  await rStale.context.TechPulse.health.checkServerHealthz();
+  assert.equal(rStale.elements.get('live-status-text').textContent, 'SYNCING');
+  await rStale.context.pollRefreshStatus();
+  assert.equal(rStale.elements.get('live-status-text').textContent, 'READY');
 });
