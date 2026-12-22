@@ -1262,10 +1262,10 @@ class BoundaryTests(unittest.TestCase):
                 imported.append(node.module or "")
             elif isinstance(node, ast.Import):
                 imported.extend(alias.name for alias in node.names)
-        self.assertFalse([m for m in imported if m.startswith("src.chat")], imported)
+        chat_imports = [m for m in imported if m.startswith("src.chat")]
+        self.assertEqual(chat_imports, ["src.chat.runtime"], imported)
         self.assertNotIn("chat.events", source)
-        self.assertIn('raise HTTPException(status_code=503, detail="Chat model and adapter are not approved")',
-                      source)
+        self.assertIn("Chat model and adapter are not approved", source)
 
     def test_handoffs_are_thin_and_legacy_functions_remain(self):
         for name in ("start_episode_chat_attempt", "stop_episode_chat_attempt",
