@@ -1,0 +1,1370 @@
+"""Fail-closed runtime wiring for TP12/TP16/TP17/TP21 PublicationStages.
+
+Never forges human-frozen T57EvaluationReceipt or non-synthetic
+TTSPinEvaluationReceipt objects, never falls back to legacy Host A/B narration
+or domain audio, and enforces hardened bounded file/JSON loading plus
+deterministic claim/citation verification before committing any episode.
+"""
+
+from __future__ import annotations
+
+from dataclasses import asdict
+from datetime import datetime, timezone
+import hashlib
+import hmac
+import inspect
+import json
+import os
+from pathlib import Path
+import re
+import stat
+from typing import Any, Callable, Mapping
+import unicodedata
+
+from src.audio_contracts import (
+    TTSPinEvaluationReceipt,
+    sanitize_failure_reason,
+    validate_tts_pin_receipt,
+)
+from src.evidence_contracts import (
+    SourceUnit,
+    original_publication_event,
+    validate_source_unit,
+)
+from src.evidence_store import EvidenceStore, EvidenceUnavailable
+from src.generation.briefing import _validate_t57_gate, generate_domain_briefings
+from src.generation.briefing_contracts import (
+    ALLOWED_PRIMARY_DOMAINS,
+    BriefingDraft,
+    BriefingSelectionInput,
+    BriefingTakeawayDraft,
+    InterviewAngleDraft,
+    PracticalImplicationDraft,
+)
+from src.generation.narration import generate_episode_narration
+from src.generation.narration_contracts import (
+    CueAlignmentContract,
+    EpisodeNarrationDraft,
+    NarrationEpisodeRequest,
+    NarrationGenerationFailure,
+    NarrationSegmentDraft,
+    NarrationSourceInput,
+    NarrationStoryDraft,
+    NarrationStoryPlan,
+)
+from src.generation.support_contracts import (
+    AtomicVerificationContext,
+    AtomicVerificationResult,
+    CitationRef,
+    ClaimUnit,
+    T57CaseOutcome,
+    T57EvaluationReceipt,
+)
+from src.publication_pipeline import (
+    AcquisitionResult,
+    CurationResult,
+    GenerationRequest,
+    GenerationResult,
+    PublicationStages,
+)
+from src.tts_engine import render_episode_main_audio
+
+
+GENERATION_T57_RECEIPT_ENV_VAR = "TECHPULSE_GENERATION_T57_RECEIPT_FILE"
+CHAT_T57_RECEIPT_ENV_VAR = "TECHPULSE_CHAT_T57_RECEIPT_FILE"
+TTS_PIN_RECEIPT_ENV_VAR = "TECHPULSE_TTS_PIN_RECEIPT_FILE"
+TTS_EXPECTED_WHEEL_SHA256_ENV_VAR = "TECHPULSE_TTS_EXPECTED_WHEEL_SHA256"
+
+EXPECTED_TTS_PACKAGE_NAME = "edge-tts"
+EXPECTED_TTS_PACKAGE_VERSION = "7.4.2"
+DEFAULT_PRESENTER_NAME = "Alex Mercer"
+DEFAULT_VOICE_ID = "en-US-AndrewNeural"
+
+GENERATOR_ID = "tp16-tp17-deterministic-grounded-runtime-v1"
+VERIFIER_ID = "tp20-deterministic-quote-attribution-verifier-v1"
+
+MAX_ACQUIRED_UNITS = 24
+MAX_T57_RECEIPT_BYTES = 128 * 1024
+MAX_TTS_PIN_RECEIPT_BYTES = 16 * 1024
+MIN_SPAN_LEN = 8
+MAX_TAKEAWAYS_PER_ARTICLE = 3
+
+_SHA256_RE = re.compile(r"[0-9a-f]{64}\Z")
+_SPACE_RE = re.compile(r"\s+")
+_MARKUP_TAG_RE = re.compile(r"<[^>]*>")
+_TOKEN_RE = re.compile(r"[a-z0-9]+")
+_CLAUSE_SPLIT_RE = re.compile(
+    r"[;!?\u2012\u2013\u2014\u2015]+|(?<![0-9])[.,:]+|[.,:]+(?![0-9])|--|\s-\s|"
+    r"\b(?:but|yet|however|while|although|whereas|though|unlike|instead)\b"
+)
+_NUMBER_RE = re.compile(r"\d+(?:\.\d+)?%?")
+_COMPARATOR_RE = re.compile(r"(?:>=|<=|!=|<|>)")
+_APOSTROPHE_TRANS = str.maketrans({"\u2018": "'", "\u2019": "'", "\u02bc": "'"})
+_NEGATION_RE = re.compile(
+    r"\b(?:not|never|no|none|neither|nor|hardly|seldom|cannot|can't|won't|don't|doesn't|didn't|"
+    r"isn't|aren't|wasn't|weren't|haven't|hasn't|hadn't|couldn't|wouldn't|shouldn't|"
+    r"without|absent|disabled|false|lacks?|lacked|fails?|failed|excludes?|excluded|"
+    r"rarely|unable|prevents?|prevented|den(?:y|ies|ied)|missing|removed)\b"
+)
+_STOP_WORDS = frozenset({
+    "the", "and", "for", "with", "that", "this", "from", "are", "was", "were",
+    "have", "has", "had", "into", "also", "than", "then", "its", "their", "our",
+    "can", "will", "would", "could", "should", "about", "when", "what", "which",
+    "who", "how", "why", "does", "did", "done", "been", "being", "over", "under",
+    "more", "most", "some", "such", "only", "both", "each", "very", "just", "per",
+})
+_LINE_BREAK_CONTROLS = frozenset({"\u0085", "\u2028", "\u2029"})
+
+_REQUIRED_T57_KEYS = frozenset({
+    "schema_version",
+    "evaluation_id",
+    "is_human_frozen_gold",
+    "total_cases",
+    "matched_cases",
+    "false_accepts",
+    "false_rejections",
+    "abstentions",
+    "verdict_mismatches",
+    "all_required_categories_covered",
+    "all_cases_matched",
+    "adoption_eligible",
+    "blocking_reasons",
+    "receipt_digest",
+    "outcomes",
+    "verifier_id",
+    "verifier_sha256",
+    "verifier_binding_sha256",
+})
+_REQUIRED_T57_OUTCOME_KEYS = frozenset({
+    "case_id",
+    "category",
+    "expected_valid",
+    "actual_valid",
+    "expected_verdict",
+    "actual_verdict",
+    "matched",
+    "disposition_kind",
+})
+_REQUIRED_TTS_PIN_KEYS = frozenset({
+    "schema_version",
+    "evaluation_id",
+    "package_name",
+    "package_version",
+    "wheel_sha256",
+    "license_spdx",
+    "isolated_probe_passed",
+    "probe_evidence_ref",
+    "is_synthetic_fixture",
+    "adoption_eligible",
+    "blocking_reasons",
+    "receipt_digest",
+})
+
+
+def _has_unsafe_unicode(text: str) -> bool:
+    for ch in text:
+        code = ord(ch)
+        if code < 0x20 or code == 0x7F or 0x80 <= code <= 0x9F or ch in _LINE_BREAK_CONTROLS:
+            return True
+        if unicodedata.category(ch) in ("Cf", "Co", "Cs"):
+            return True
+    return False
+
+
+def _norm_nfkc(text: str) -> str:
+    return _SPACE_RE.sub(" ", unicodedata.normalize("NFKC", text or "")).strip()
+
+
+def _is_non_bool_int(value: object) -> bool:
+    return type(value) is int
+
+
+def _no_duplicate_pairs_hook(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    obj: dict[str, Any] = {}
+    for key, value in pairs:
+        if key in obj:
+            raise ValueError("duplicate_json_key")
+        obj[key] = value
+    return obj
+
+
+def _reject_json_constant(token: str) -> Any:
+    raise ValueError(f"invalid_json_constant:{token}")
+
+
+def _open_file_safely_dirfd(candidate: Path) -> int | None:
+    """Open leaf file via step-by-step O_DIRECTORY|O_NOFOLLOW dir_fd traversal checking st_uid/mode."""
+    if not candidate.is_absolute() or ".." in candidate.parts or not candidate.name:
+        return None
+    dir_flags = (
+        os.O_RDONLY
+        | getattr(os, "O_DIRECTORY", 0)
+        | getattr(os, "O_NOFOLLOW", 0)
+        | getattr(os, "O_CLOEXEC", 0)
+    )
+    leaf_flags = (
+        os.O_RDONLY
+        | getattr(os, "O_NOFOLLOW", 0)
+        | getattr(os, "O_CLOEXEC", 0)
+        | getattr(os, "O_NONBLOCK", 0)
+    )
+    allowed_uids = (0, os.geteuid())
+    dir_fd = -1
+    try:
+        dir_fd = os.open(candidate.anchor, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_CLOEXEC", 0))
+        root_st = os.fstat(dir_fd)
+        if not stat.S_ISDIR(root_st.st_mode) or root_st.st_uid not in allowed_uids:
+            os.close(dir_fd)
+            return None
+        for part in candidate.parts[1:-1]:
+            if not part or part in (".", ".."):
+                os.close(dir_fd)
+                return None
+            next_fd = os.open(part, dir_flags, dir_fd=dir_fd)
+            os.close(dir_fd)
+            dir_fd = next_fd
+            pst = os.fstat(dir_fd)
+            if not stat.S_ISDIR(pst.st_mode) or pst.st_uid not in allowed_uids:
+                os.close(dir_fd)
+                return None
+            if (pst.st_mode & 0o022) != 0 and not (pst.st_mode & stat.S_ISVTX):
+                os.close(dir_fd)
+                return None
+        leaf_fd = os.open(candidate.name, leaf_flags, dir_fd=dir_fd)
+        os.close(dir_fd)
+        return leaf_fd
+    except OSError:
+        if dir_fd >= 0:
+            try:
+                os.close(dir_fd)
+            except OSError:
+                pass
+        return None
+
+
+def _read_bounded_fd(fd: int, limit: int) -> bytes | None:
+    chunks: list[bytes] = []
+    total = 0
+    while total <= limit:
+        chunk = os.read(fd, min(16384, limit + 1 - total))
+        if not chunk:
+            break
+        chunks.append(chunk)
+        total += len(chunk)
+    if total == 0 or total > limit:
+        return None
+    return b"".join(chunks)
+
+
+def _load_bounded_json_file(path_str: object, max_bytes: int) -> dict[str, Any] | None:
+    """Safely read and strictly parse a bounded, root/owner-owned non-symlink JSON file."""
+    if type(path_str) is not str or not path_str.strip() or "\x00" in path_str:
+        return None
+    candidate = Path(path_str.strip())
+    if not candidate.is_absolute() or ".." in candidate.parts:
+        return None
+    try:
+        ls = os.lstat(candidate)
+        if stat.S_ISLNK(ls.st_mode) or not stat.S_ISREG(ls.st_mode):
+            return None
+        if (ls.st_mode & 0o022) != 0 or ls.st_uid not in (0, os.geteuid()):
+            return None
+        if ls.st_size <= 0 or ls.st_size > max_bytes:
+            return None
+        fd = _open_file_safely_dirfd(candidate)
+        if fd is None:
+            return None
+        try:
+            fs = os.fstat(fd)
+            if (fs.st_dev, fs.st_ino) != (ls.st_dev, ls.st_ino):
+                return None
+            if not stat.S_ISREG(fs.st_mode) or (fs.st_mode & 0o022) != 0:
+                return None
+            if fs.st_uid not in (0, os.geteuid()):
+                return None
+            if fs.st_size <= 0 or fs.st_size > max_bytes:
+                return None
+            raw = _read_bounded_fd(fd, max_bytes)
+        finally:
+            os.close(fd)
+        if raw is None:
+            return None
+        data = json.loads(
+            raw.decode("utf-8"),
+            object_pairs_hook=_no_duplicate_pairs_hook,
+            parse_constant=_reject_json_constant,
+        )
+        return data if type(data) is dict else None
+    except (OSError, UnicodeDecodeError, ValueError, TypeError, RecursionError):
+        return None
+
+
+def default_generation_claim_verifier(context: AtomicVerificationContext) -> AtomicVerificationResult:
+    """Deterministic quote, attribution, clause, and lexical-grounding verifier (zero LLM calls)."""
+    claim = context.claim
+    if not claim.citations or not context.cited_blocks:
+        return AtomicVerificationResult(
+            claim_id=claim.claim_id,
+            verdict="insufficient",
+            exact_evidence_spans=(),
+            reason="missing_citations",
+        )
+    if type(claim.claim_text) is not str or not claim.claim_text.strip() or _has_unsafe_unicode(claim.claim_text):
+        return AtomicVerificationResult(
+            claim_id=claim.claim_id,
+            verdict="insufficient",
+            exact_evidence_spans=(),
+            reason="unsafe_claim_text",
+        )
+
+    if type(claim.publisher_attribution) is not str or _has_unsafe_unicode(claim.publisher_attribution):
+        return AtomicVerificationResult(
+            claim_id=claim.claim_id,
+            verdict="insufficient",
+            exact_evidence_spans=(),
+            reason="unsafe_publisher_attribution",
+        )
+    pub_by_article = {
+        aid: _norm_nfkc(pub).lower()
+        for aid, pub in (context.publisher_attributions or ())
+        if isinstance(aid, str) and isinstance(pub, str) and pub.strip()
+    }
+    claim_pub = _norm_nfkc(claim.publisher_attribution).lower()
+    if not pub_by_article or not claim_pub:
+        return AtomicVerificationResult(
+            claim_id=claim.claim_id,
+            verdict="insufficient",
+            exact_evidence_spans=(),
+            reason="missing_publisher_attribution",
+        )
+    cited_article_pubs: set[str] = set()
+    for ref in claim.citations:
+        expected_pub = pub_by_article.get(ref.article_id)
+        if not expected_pub:
+            return AtomicVerificationResult(
+                claim_id=claim.claim_id,
+                verdict="insufficient",
+                exact_evidence_spans=(),
+                reason="missing_publisher_attribution",
+            )
+        cited_article_pubs.add(expected_pub)
+        if not claim.cross_article_relation and claim_pub != expected_pub:
+            return AtomicVerificationResult(
+                claim_id=claim.claim_id,
+                verdict="contradicted",
+                exact_evidence_spans=(),
+                attribution_conflict=True,
+                reason="publisher_attribution_mismatch",
+            )
+    if claim.cross_article_relation and claim_pub not in cited_article_pubs:
+        return AtomicVerificationResult(
+            claim_id=claim.claim_id,
+            verdict="contradicted",
+            exact_evidence_spans=(),
+            attribution_conflict=True,
+            reason="publisher_attribution_mismatch",
+        )
+
+    matched_spans: list[str] = []
+    for ref in claim.citations:
+        if type(ref.quoted_span) is not str or _has_unsafe_unicode(ref.quoted_span):
+            return AtomicVerificationResult(
+                claim_id=claim.claim_id,
+                verdict="insufficient",
+                exact_evidence_spans=tuple(matched_spans),
+                reason="unsafe_quoted_span",
+            )
+        span = _norm_nfkc(ref.quoted_span)
+        if len(span) < MIN_SPAN_LEN:
+            return AtomicVerificationResult(
+                claim_id=claim.claim_id,
+                verdict="insufficient",
+                exact_evidence_spans=tuple(matched_spans),
+                reason="span_too_short",
+            )
+        if type(ref.start) is not int or type(ref.end) is not int or ref.start < 0 or ref.end <= ref.start:
+            return AtomicVerificationResult(
+                claim_id=claim.claim_id,
+                verdict="insufficient",
+                exact_evidence_spans=tuple(matched_spans),
+                reason="invalid_span_offsets",
+            )
+        block_match = None
+        for block in context.cited_blocks:
+            canonical_pid = f"{ref.version_id}:{block.block_id}:0:{len(block.text)}"
+            if ref.passage_id == canonical_pid:
+                if ref.end <= len(block.text) and _norm_nfkc(block.text[ref.start:ref.end]) == span:
+                    block_match = block
+                    break
+        if block_match is None:
+            return AtomicVerificationResult(
+                claim_id=claim.claim_id,
+                verdict="insufficient",
+                exact_evidence_spans=tuple(matched_spans),
+                reason="anchored_span_mismatch",
+            )
+        raw_slice = block_match.text[ref.start:ref.end]
+        if _has_unsafe_unicode(raw_slice):
+            return AtomicVerificationResult(
+                claim_id=claim.claim_id,
+                verdict="insufficient",
+                exact_evidence_spans=tuple(matched_spans),
+                reason="unsafe_block_slice",
+            )
+        matched_spans.append(_norm_nfkc(raw_slice))
+
+    norm_claim = _norm_nfkc(claim.claim_text).translate(_APOSTROPHE_TRANS).lower()
+    if claim.claim_type == "interpretation" and norm_claim.startswith("caveat:"):
+        norm_claim = norm_claim[len("caveat:"):].strip()
+    claim_clauses = [cl.strip() for cl in _CLAUSE_SPLIT_RE.split(norm_claim) if cl.strip()] or [norm_claim]
+    source_clauses: list[str] = []
+    for raw_span in matched_spans:
+        norm_span = raw_span.translate(_APOSTROPHE_TRANS).lower()
+        parts = [cl.strip() for cl in _CLAUSE_SPLIT_RE.split(norm_span) if cl.strip()]
+        source_clauses.extend(parts or [norm_span])
+    source_clause_data = [
+        (
+            bool(_NEGATION_RE.search(scl)),
+            [
+                tok
+                for tok in _TOKEN_RE.findall(scl)
+                if (tok.isdigit() or len(tok) >= 3 or tok == "no") and tok not in _STOP_WORDS
+            ],
+            set(_NUMBER_RE.findall(scl)),
+            set(_COMPARATOR_RE.findall(scl)),
+        )
+        for scl in source_clauses
+    ]
+    for cl in claim_clauses:
+        cl_neg = bool(_NEGATION_RE.search(cl))
+        cl_tokens = [
+            tok
+            for tok in _TOKEN_RE.findall(cl)
+            if (tok.isdigit() or len(tok) >= 3 or tok == "no") and tok not in _STOP_WORDS
+        ]
+        cl_token_set = set(cl_tokens)
+        best_neg, best_tokens, best_numbers, best_comparators = max(
+            source_clause_data,
+            key=lambda item: len((cl_token_set & set(item[1])) - {"no"}),
+        )
+        best_token_set = set(best_tokens)
+        if cl_neg != best_neg:
+            return AtomicVerificationResult(
+                claim_id=claim.claim_id,
+                verdict="contradicted",
+                exact_evidence_spans=tuple(matched_spans),
+                reason="negation_polarity_mismatch",
+            )
+        if cl_tokens and not cl_token_set.issubset(best_token_set):
+            return AtomicVerificationResult(
+                claim_id=claim.claim_id,
+                verdict="insufficient",
+                exact_evidence_spans=tuple(matched_spans),
+                reason="claim_terms_not_in_cited_source",
+            )
+        for num in _NUMBER_RE.findall(cl):
+            if num not in best_numbers:
+                return AtomicVerificationResult(
+                    claim_id=claim.claim_id,
+                    verdict="insufficient",
+                    exact_evidence_spans=tuple(matched_spans),
+                    reason="claim_numbers_not_in_cited_source",
+                )
+        for comp in _COMPARATOR_RE.findall(cl):
+            if comp not in best_comparators:
+                return AtomicVerificationResult(
+                    claim_id=claim.claim_id,
+                    verdict="insufficient",
+                    exact_evidence_spans=tuple(matched_spans),
+                    reason="claim_comparators_not_in_cited_source",
+                )
+        shared_set = cl_token_set & best_token_set
+        if len(shared_set) >= 2:
+            claim_pos: dict[str, int] = {}
+            for idx, tok in enumerate(cl_tokens):
+                if tok in shared_set:
+                    claim_pos.setdefault(tok, idx)
+            source_pos: dict[str, int] = {}
+            for idx, tok in enumerate(best_tokens):
+                if tok in shared_set:
+                    source_pos.setdefault(tok, idx)
+            unique_shared = list(claim_pos.keys())
+            if len(unique_shared) >= 2:
+                for i in range(len(unique_shared)):
+                    for j in range(i + 1, len(unique_shared)):
+                        a, b = unique_shared[i], unique_shared[j]
+                        if (claim_pos[a] - claim_pos[b]) * (source_pos[a] - source_pos[b]) < 0:
+                            return AtomicVerificationResult(
+                                claim_id=claim.claim_id,
+                                verdict="insufficient",
+                                exact_evidence_spans=tuple(matched_spans),
+                                reason="token_order_mismatch",
+                            )
+    claim_tokens = [
+        tok for tok in _TOKEN_RE.findall(norm_claim)
+        if (tok.isdigit() or len(tok) >= 3 or tok == "no") and tok not in _STOP_WORDS
+    ]
+    if not claim_tokens:
+        return AtomicVerificationResult(
+            claim_id=claim.claim_id,
+            verdict="insufficient",
+            exact_evidence_spans=tuple(matched_spans),
+            reason="claim_has_no_verifiable_terms",
+        )
+    if claim.claim_type == "fact" and context.adjacent_qualification_blocks:
+        covered_caveats = set(claim.caveat_block_ids)
+        missing_quals: list[str] = []
+        for adj in context.adjacent_qualification_blocks:
+            if adj.block_id in covered_caveats:
+                continue
+            scoped_match = any(
+                f"{ref.article_id}@{ref.version_id}:{adj.block_id}" in covered_caveats
+                for ref in claim.citations
+            )
+            if not scoped_match:
+                missing_quals.append(adj.block_id)
+        if missing_quals:
+            return AtomicVerificationResult(
+                claim_id=claim.claim_id,
+                verdict="insufficient",
+                exact_evidence_spans=tuple(matched_spans),
+                lost_qualifications=tuple(missing_quals),
+                reason="missing_adjacent_qualification",
+            )
+    return AtomicVerificationResult(
+        claim_id=claim.claim_id,
+        verdict="supported",
+        exact_evidence_spans=tuple(matched_spans),
+        reason="exact_quote_and_claim_verified",
+    )
+
+
+GENERATION_VERIFIER_CODE_SHA256 = hashlib.sha256(
+    (
+        inspect.getsource(_has_unsafe_unicode)
+        + inspect.getsource(_norm_nfkc)
+        + inspect.getsource(default_generation_claim_verifier)
+        + repr((
+            VERIFIER_ID,
+            MIN_SPAN_LEN,
+            (_SPACE_RE.pattern, _SPACE_RE.flags),
+            (_TOKEN_RE.pattern, _TOKEN_RE.flags),
+            (_CLAUSE_SPLIT_RE.pattern, _CLAUSE_SPLIT_RE.flags),
+            (_NUMBER_RE.pattern, _NUMBER_RE.flags),
+            (_COMPARATOR_RE.pattern, _COMPARATOR_RE.flags),
+            (_NEGATION_RE.pattern, _NEGATION_RE.flags),
+            sorted(_APOSTROPHE_TRANS.items()),
+            sorted(_LINE_BREAK_CONTROLS),
+            sorted(_STOP_WORDS),
+        ))
+    ).encode("utf-8")
+).hexdigest()
+
+
+def _sanitize_spoken_plain_text(text: str) -> str:
+    """Neutralize XML/SSML markup (after NFKC) and reject unsafe Unicode prior to TTS synthesis."""
+    if type(text) is not str or _has_unsafe_unicode(text):
+        raise ValueError("unsafe_spoken_text")
+    normalized = _norm_nfkc(text)
+    cleaned = _MARKUP_TAG_RE.sub(" ", normalized).replace("<", " ").replace(">", " ")
+    cleaned = _norm_nfkc(cleaned)
+    if not cleaned or _has_unsafe_unicode(cleaned):
+        raise ValueError("unsafe_spoken_text")
+    return cleaned
+
+
+def compute_t57_verifier_binding_sha256(
+    verifier_id: str,
+    verifier_sha256: str,
+    receipt_digest: str,
+) -> str:
+    """Bind external verifier metadata to receipt_digest to prevent sibling relabeling."""
+    payload = json.dumps(
+        {
+            "receipt_digest": receipt_digest,
+            "verifier_id": verifier_id,
+            "verifier_sha256": verifier_sha256,
+        },
+        sort_keys=True,
+        separators=(",", ":"),
+        ensure_ascii=True,
+    ).encode("utf-8")
+    return hashlib.sha256(payload).hexdigest()
+
+
+def load_t57_receipt_file(path_str: object) -> T57EvaluationReceipt | None:
+    """Safely load a bounded, non-symlink, verifier-bound, human-frozen T57 receipt JSON file."""
+    data = _load_bounded_json_file(path_str, MAX_T57_RECEIPT_BYTES)
+    if data is None or set(data.keys()) != _REQUIRED_T57_KEYS:
+        return None
+    if data["verifier_id"] != VERIFIER_ID or data["verifier_sha256"] != GENERATION_VERIFIER_CODE_SHA256:
+        return None
+    if type(data["evaluation_id"]) is not str or not data["evaluation_id"].strip() or _has_unsafe_unicode(data["evaluation_id"]):
+        return None
+    if type(data["receipt_digest"]) is not str or not _SHA256_RE.fullmatch(data["receipt_digest"]):
+        return None
+    if type(data["verifier_binding_sha256"]) is not str or not _SHA256_RE.fullmatch(data["verifier_binding_sha256"]):
+        return None
+    expected_binding = compute_t57_verifier_binding_sha256(
+        data["verifier_id"],
+        data["verifier_sha256"],
+        data["receipt_digest"],
+    )
+    if not hmac.compare_digest(data["verifier_binding_sha256"], expected_binding):
+        return None
+    if type(data["outcomes"]) is not list or type(data["blocking_reasons"]) is not list:
+        return None
+    if not all(type(r) is str and not _has_unsafe_unicode(r) for r in data["blocking_reasons"]):
+        return None
+    for int_key in (
+        "schema_version", "total_cases", "matched_cases", "false_accepts",
+        "false_rejections", "abstentions", "verdict_mismatches",
+    ):
+        if not _is_non_bool_int(data[int_key]) or data[int_key] < 0:
+            return None
+    for bool_key in (
+        "is_human_frozen_gold", "all_required_categories_covered",
+        "all_cases_matched", "adoption_eligible",
+    ):
+        if type(data[bool_key]) is not bool:
+            return None
+    outcomes = []
+    for item in data["outcomes"]:
+        if type(item) is not dict or set(item.keys()) != _REQUIRED_T57_OUTCOME_KEYS:
+            return None
+        if (
+            type(item["case_id"]) is not str or _has_unsafe_unicode(item["case_id"])
+            or type(item["category"]) is not str or _has_unsafe_unicode(item["category"])
+            or type(item["expected_valid"]) is not bool
+            or type(item["actual_valid"]) is not bool
+            or type(item["expected_verdict"]) is not str or _has_unsafe_unicode(item["expected_verdict"])
+            or type(item["actual_verdict"]) is not str or _has_unsafe_unicode(item["actual_verdict"])
+            or type(item["matched"]) is not bool
+            or type(item["disposition_kind"]) is not str or _has_unsafe_unicode(item["disposition_kind"])
+        ):
+            return None
+        outcomes.append(
+            T57CaseOutcome(
+                case_id=item["case_id"],
+                category=item["category"],
+                expected_valid=item["expected_valid"],
+                actual_valid=item["actual_valid"],
+                expected_verdict=item["expected_verdict"],
+                actual_verdict=item["actual_verdict"],
+                matched=item["matched"],
+                disposition_kind=item["disposition_kind"],
+            )
+        )
+    receipt = T57EvaluationReceipt(
+        schema_version=data["schema_version"],
+        evaluation_id=data["evaluation_id"],
+        is_human_frozen_gold=data["is_human_frozen_gold"],
+        total_cases=data["total_cases"],
+        matched_cases=data["matched_cases"],
+        false_accepts=data["false_accepts"],
+        false_rejections=data["false_rejections"],
+        abstentions=data["abstentions"],
+        all_required_categories_covered=data["all_required_categories_covered"],
+        all_cases_matched=data["all_cases_matched"],
+        adoption_eligible=data["adoption_eligible"],
+        outcomes=tuple(outcomes),
+        blocking_reasons=tuple(data["blocking_reasons"]),
+        receipt_digest=data["receipt_digest"],
+        verdict_mismatches=data["verdict_mismatches"],
+    )
+    ok, _reason = _validate_t57_gate(receipt, require_human_frozen_t57=True)
+    return receipt if ok else None
+
+
+def load_generation_t57_receipt(environ: Mapping[str, str]) -> T57EvaluationReceipt | None:
+    """Load explicit TECHPULSE_GENERATION_T57_RECEIPT_FILE only (no chat fallback)."""
+    path_str = environ.get(GENERATION_T57_RECEIPT_ENV_VAR, "").strip()
+    if not path_str:
+        return None
+    return load_t57_receipt_file(path_str)
+
+
+def load_tts_pin_receipt_file(
+    path_str: object,
+    *,
+    expected_wheel_sha256: str | None = None,
+) -> TTSPinEvaluationReceipt | None:
+    """Safely load and validate a non-synthetic edge-tts==7.4.2 TTSPinEvaluationReceipt."""
+    if expected_wheel_sha256 is None or not _SHA256_RE.fullmatch(expected_wheel_sha256):
+        return None
+    data = _load_bounded_json_file(path_str, MAX_TTS_PIN_RECEIPT_BYTES)
+    if data is None or set(data.keys()) != _REQUIRED_TTS_PIN_KEYS:
+        return None
+    if type(data["blocking_reasons"]) is not list or not all(
+        type(r) is str and not _has_unsafe_unicode(r) for r in data["blocking_reasons"]
+    ):
+        return None
+    for str_key in ("evaluation_id", "package_name", "package_version", "wheel_sha256", "license_spdx", "probe_evidence_ref", "receipt_digest"):
+        if type(data[str_key]) is not str or _has_unsafe_unicode(data[str_key]):
+            return None
+    if not _is_non_bool_int(data["schema_version"]):
+        return None
+    try:
+        receipt = TTSPinEvaluationReceipt(
+            schema_version=data["schema_version"],
+            evaluation_id=data["evaluation_id"],
+            package_name=data["package_name"],
+            package_version=data["package_version"],
+            wheel_sha256=data["wheel_sha256"],
+            license_spdx=data["license_spdx"],
+            isolated_probe_passed=data["isolated_probe_passed"],
+            probe_evidence_ref=data["probe_evidence_ref"],
+            is_synthetic_fixture=data["is_synthetic_fixture"],
+            adoption_eligible=data["adoption_eligible"],
+            blocking_reasons=tuple(data["blocking_reasons"]),
+            receipt_digest=data["receipt_digest"],
+        )
+    except (TypeError, ValueError):
+        return None
+    ok, _reason = validate_tts_pin_receipt(
+        receipt,
+        expected_package_name=EXPECTED_TTS_PACKAGE_NAME,
+        expected_package_version=EXPECTED_TTS_PACKAGE_VERSION,
+        expected_wheel_sha256=expected_wheel_sha256,
+    )
+    return receipt if ok else None
+
+
+def load_tts_pin_receipt(environ: Mapping[str, str]) -> TTSPinEvaluationReceipt | None:
+    path_str = environ.get(TTS_PIN_RECEIPT_ENV_VAR, "").strip()
+    expected_sha = environ.get(TTS_EXPECTED_WHEEL_SHA256_ENV_VAR, "").strip().lower()
+    if not path_str or not _SHA256_RE.fullmatch(expected_sha):
+        return None
+    return load_tts_pin_receipt_file(path_str, expected_wheel_sha256=expected_sha)
+
+
+def _coverage_key(unit: SourceUnit) -> str:
+    return f"cov:{unit.article_id}:{unit.version_id}"
+
+
+def _derive_article_title(unit: SourceUnit) -> str:
+    for block in unit.blocks:
+        if block.kind == "heading" and block.text.strip():
+            if _has_unsafe_unicode(block.text):
+                continue
+            title = _MARKUP_TAG_RE.sub(" ", _norm_nfkc(block.text)).replace("<", " ").replace(">", " ")
+            title = _norm_nfkc(title)
+            if title and not _has_unsafe_unicode(title):
+                return title[:160]
+    raw_fallback = unit.article_id.replace("-", " ").replace("_", " ").title()
+    if _has_unsafe_unicode(raw_fallback):
+        return "Technical Article"
+    fallback = _MARKUP_TAG_RE.sub(" ", _norm_nfkc(raw_fallback)).replace("<", " ").replace(">", " ")
+    return _norm_nfkc(fallback)[:160] or "Technical Article"
+
+
+def _infer_primary_domain(unit: SourceUnit) -> str:
+    """Deterministically assign one of the canonical 8 domains from unit text."""
+    sample = " ".join(b.text for b in unit.blocks[:4]).lower()
+    keyword_map = (
+        ("sec", ("security", "vulnerability", "cve", "cryptograph", "hardening", "exploit", "auth", "privacy", "threat")),
+        ("ai", ("model", "llm", "inference", "agent", "embedding", "neural", "training", "prompt", "transformer")),
+        ("data", ("database", "warehouse", "lakehouse", "pipeline", "sql", "compaction", "kafka", "spark", "parquet", "query")),
+        ("finops", ("finops", "cost", "pricing", "gpu reservation", "billing", "utilization", "cloud spend")),
+        ("gov", ("governance", "compliance", "regulation", "audit", "policy", "license", "mas ", "nist ")),
+        ("devops", ("kubernetes", "docker", "ci/cd", "observability", "sre", "deployment", "container", "terraform")),
+        ("cloud", ("azure", "aws", "gcp", "multi-region", "serverless", "cdn", "bgp", "dns")),
+    )
+    for domain_id, keywords in keyword_map:
+        if any(kw in sample for kw in keywords):
+            return domain_id
+    return "arch" if "arch" in ALLOWED_PRIMARY_DOMAINS else sorted(ALLOWED_PRIMARY_DOMAINS)[0]
+
+
+def _list_admitted_version_ids_page(
+    store: Any,
+    *,
+    after_artifact_id: str = "",
+    limit: int = 256,
+) -> tuple[list[str], str | None]:
+    if after_artifact_id:
+        rows = store._db.execute(
+            "SELECT artifact_id FROM artifacts WHERE artifact_id GLOB 'source-unit:*' AND artifact_id > ? ORDER BY artifact_id ASC LIMIT ?",
+            (after_artifact_id, limit),
+        ).fetchall()
+    else:
+        rows = store._db.execute(
+            "SELECT artifact_id FROM artifacts WHERE artifact_id GLOB 'source-unit:*' ORDER BY artifact_id ASC LIMIT ?",
+            (limit,),
+        ).fetchall()
+    out: list[str] = []
+    last_aid: str | None = None
+    for (aid,) in rows:
+        if isinstance(aid, str) and aid.startswith("source-unit:"):
+            last_aid = aid
+            vid = aid[len("source-unit:"):]
+            if _SHA256_RE.fullmatch(vid):
+                out.append(vid)
+    next_cursor = last_aid if len(rows) >= limit and last_aid else None
+    return out, next_cursor
+
+
+async def acquire_admitted_sources(
+    context: Any,
+    store: Any,
+    diagnostics: Any,
+    *,
+    environ: Mapping[str, str] | None = None,
+    t57_receipt_override: T57EvaluationReceipt | None = None,
+) -> AcquisitionResult:
+    """Acquire uncovered, already-admitted immutable SourceUnits from StateStore."""
+    _ = (context, diagnostics)
+    env = os.environ if environ is None else environ
+    # Fail closed with source_not_admitted until a valid generation T57 receipt is present.
+    if t57_receipt_override is None and load_generation_t57_receipt(env) is None:
+        return AcquisitionResult("not_admitted", (), "source_not_admitted")
+    evidence = EvidenceStore(store)
+    uncovered: list[str] = []
+    seen_any = False
+    cursor = ""
+    for _page in range(16):
+        try:
+            version_ids, next_cursor = _list_admitted_version_ids_page(
+                store,
+                after_artifact_id=cursor,
+                limit=256,
+            )
+        except Exception:
+            return AcquisitionResult("failed", (), "source_discovery_failed")
+        if not version_ids:
+            if not next_cursor:
+                break
+            cursor = next_cursor
+            continue
+        seen_any = True
+        for vid in version_ids:
+            try:
+                unit = validate_source_unit(evidence.read(vid))
+                if store.coverage_owner(_coverage_key(unit)) is None:
+                    uncovered.append(unit.version_id)
+            except (EvidenceUnavailable, ValueError, TypeError):
+                continue
+            if len(uncovered) >= MAX_ACQUIRED_UNITS:
+                break
+        if len(uncovered) >= MAX_ACQUIRED_UNITS or not next_cursor:
+            break
+        cursor = next_cursor
+    if not seen_any or not uncovered:
+        return AcquisitionResult("not_admitted", (), "source_not_admitted")
+    return AcquisitionResult("admitted", tuple(uncovered), None)
+
+
+def _is_within_window(unit: SourceUnit, context: Any) -> bool:
+    """Fail closed on missing/unparseable dates; enforce lower_utc <= published <= started_utc."""
+    try:
+        event = original_publication_event(unit)
+        raw_val = getattr(event, "raw_value", "") if event is not None else ""
+        if not isinstance(raw_val, str) or not raw_val.strip():
+            return False
+        text = raw_val.strip()
+        if text.endswith("Z"):
+            text = text[:-1] + "+00:00"
+        parsed = datetime.fromisoformat(text)
+        if parsed.tzinfo is None:
+            parsed = parsed.replace(tzinfo=timezone.utc)
+        lower_utc = getattr(context, "lower_utc", None)
+        if lower_utc is not None and parsed < lower_utc:
+            return False
+        return parsed <= context.started_utc
+    except (ValueError, TypeError, AttributeError):
+        return False
+
+
+async def curate_admitted_sources(
+    context: Any,
+    store: Any,
+    version_ids: tuple[str, ...],
+    *,
+    environ: Mapping[str, str] | None = None,
+) -> CurationResult:
+    """Select eligible, uncovered SourceUnits under the frozen run context."""
+    _ = environ
+    evidence = EvidenceStore(store)
+    selected_versions: list[str] = []
+    coverage_keys: list[str] = []
+    seen_articles: set[str] = set()
+    for vid in version_ids:
+        try:
+            unit = validate_source_unit(evidence.read(vid))
+        except (EvidenceUnavailable, ValueError, TypeError):
+            continue
+        if unit.article_id in seen_articles:
+            continue
+        key = _coverage_key(unit)
+        try:
+            if store.coverage_owner(key) is not None:
+                continue
+        except Exception:
+            return CurationResult("failed", (), (), "coverage_unavailable")
+        if not _is_within_window(unit, context):
+            continue
+        seen_articles.add(unit.article_id)
+        selected_versions.append(unit.version_id)
+        coverage_keys.append(key)
+    if not selected_versions:
+        return CurationResult("no_content", (), (), "no_eligible_uncovered_sources")
+    return CurationResult("selected", tuple(selected_versions), tuple(coverage_keys), None)
+
+
+def _unit_caveat_blocks(unit: SourceUnit) -> list[Any]:
+    return [b for b in unit.blocks if b.kind == "qualification" and b.text.strip()]
+
+
+def _passage_for_block(unit: SourceUnit, block_id: str) -> Any | None:
+    for p in unit.passages:
+        if p.block_id == block_id and len(_norm_nfkc(p.text)) >= MIN_SPAN_LEN:
+            return p
+    return None
+
+
+def _full_cite(unit: SourceUnit, passage: Any) -> CitationRef:
+    return CitationRef(
+        article_id=unit.article_id,
+        version_id=unit.version_id,
+        passage_id=passage.passage_id,
+        start=0,
+        end=len(passage.text),
+        quoted_span=passage.text,
+    )
+
+
+def _select_fact_passages(unit: SourceUnit, caveat_id_set: set[str]) -> list[Any]:
+    """Select non-qualification passages preferring body blocks over headings."""
+    block_kind_by_id = {b.block_id: b.kind for b in unit.blocks}
+    candidates = [
+        p for p in unit.passages
+        if p.block_id not in caveat_id_set
+        and len(_norm_nfkc(p.text)) >= MIN_SPAN_LEN
+        and not _has_unsafe_unicode(p.text)
+    ]
+    body_first = [p for p in candidates if block_kind_by_id.get(p.block_id) != "heading"]
+    return body_first if body_first else candidates
+
+
+def _build_deterministic_briefing_draft(request: Any) -> BriefingDraft:
+    unit: SourceUnit = request.unit
+    if any(b.kind == "qualification" and _has_unsafe_unicode(b.text) for b in unit.blocks):
+        raise ValueError("unsafe_qualification_unicode")
+    all_caveat_blocks = _unit_caveat_blocks(unit)
+    caveat_blocks = all_caveat_blocks
+    caveat_block_ids = tuple(b.block_id for b in caveat_blocks)
+    caveat_texts = tuple(b.text for b in caveat_blocks)
+    all_qual_ids = {b.block_id for b in caveat_blocks}
+
+    fact_passages = _select_fact_passages(unit, all_qual_ids)
+    if not fact_passages:
+        raise ValueError("no_supported_passages")
+
+    primary = fact_passages[0]
+    primary_cite = _full_cite(unit, primary)
+    publisher = unit.publication.publisher
+    base_id = f"{unit.article_id}"
+
+    summary_claim = ClaimUnit(
+        claim_id=f"{base_id}:summary",
+        claim_text=primary.text,
+        claim_type="fact",
+        citations=(primary_cite,),
+        caveat_block_ids=caveat_block_ids,
+        publisher_attribution=publisher,
+    )
+
+    takeaways: list[BriefingTakeawayDraft] = []
+    for idx, passage in enumerate(fact_passages[:MAX_TAKEAWAYS_PER_ARTICLE]):
+        cite = _full_cite(unit, passage)
+        tk_claim = ClaimUnit(
+            claim_id=f"{base_id}:takeaway-{idx + 1}",
+            claim_text=passage.text,
+            claim_type="fact",
+            citations=(cite,),
+            caveat_block_ids=caveat_block_ids,
+            publisher_attribution=publisher,
+        )
+        takeaways.append(
+            BriefingTakeawayDraft(
+                claim=tk_claim,
+                attribution_label="publisher_claim",
+                caveats=caveat_texts,
+            )
+        )
+
+    implication_claim = ClaimUnit(
+        claim_id=f"{base_id}:implication",
+        claim_text=primary.text,
+        claim_type="fact",
+        citations=(primary_cite,),
+        caveat_block_ids=caveat_block_ids,
+        publisher_attribution=publisher,
+    )
+    implication = PracticalImplicationDraft(
+        claim=implication_claim,
+        attribution_label="publisher_claim",
+        caveats=caveat_texts,
+    )
+
+    uncertainty_claims: list[ClaimUnit] = []
+    for idx, cb in enumerate(caveat_blocks):
+        cp = _passage_for_block(unit, cb.block_id)
+        if cp is None or _has_unsafe_unicode(cp.text):
+            continue
+        uncertainty_claims.append(
+            ClaimUnit(
+                claim_id=f"{base_id}:caveat-{idx + 1}",
+                claim_text=f"Caveat: {cp.text}",
+                claim_type="interpretation",
+                citations=(_full_cite(unit, cp),),
+                caveat_block_ids=(cb.block_id,),
+                publisher_attribution=publisher,
+            )
+        )
+
+    interview_angle = InterviewAngleDraft(
+        question=f"How would you evaluate the tradeoffs described in {request.article_title}?",
+        talking_point_claims=(
+            ClaimUnit(
+                claim_id=f"{base_id}:angle-1",
+                claim_text=primary.text,
+                claim_type="fact",
+                citations=(primary_cite,),
+                caveat_block_ids=caveat_block_ids,
+                publisher_attribution=publisher,
+            ),
+        ),
+        is_hypothetical=False,
+        hypothetical_label="",
+    )
+
+    return BriefingDraft(
+        summary_claim=summary_claim,
+        takeaways=tuple(takeaways),
+        practical_implication=implication,
+        interview_angle=interview_angle,
+        interpretation_claims=(),
+        uncertainty_claims=tuple(uncertainty_claims),
+    )
+
+
+def _build_deterministic_narration_draft(request: NarrationEpisodeRequest) -> EpisodeNarrationDraft:
+    stories: list[NarrationStoryDraft] = []
+    for s_idx, plan in enumerate(request.story_plans):
+        src = plan.source_inputs[0]
+        unit = src.unit
+        if any(b.kind == "qualification" and _has_unsafe_unicode(b.text) for b in unit.blocks):
+            raise ValueError("unsafe_qualification_unicode")
+        all_caveat_blocks = _unit_caveat_blocks(unit)
+        caveat_blocks = all_caveat_blocks
+        caveat_block_ids = tuple(b.block_id for b in caveat_blocks)
+        caveat_texts = tuple(b.text for b in caveat_blocks)
+        all_qual_ids = {b.block_id for b in caveat_blocks}
+
+        fact_passages = _select_fact_passages(unit, all_qual_ids)
+        if not fact_passages:
+            raise ValueError("no_supported_passages_for_narration")
+
+        primary = fact_passages[0]
+        cite = _full_cite(unit, primary)
+        publisher = unit.publication.publisher
+        claim_base = f"{plan.story_id}:{unit.article_id}"
+
+        what_claim = ClaimUnit(
+            claim_id=f"{claim_base}:what",
+            claim_text=primary.text,
+            claim_type="fact",
+            citations=(cite,),
+            caveat_block_ids=caveat_block_ids,
+            publisher_attribution=publisher,
+        )
+        why_claim = ClaimUnit(
+            claim_id=f"{claim_base}:why",
+            claim_text=primary.text,
+            claim_type="fact",
+            citations=(cite,),
+            caveat_block_ids=caveat_block_ids,
+            publisher_attribution=publisher,
+        )
+        takeaway_claim = ClaimUnit(
+            claim_id=f"{claim_base}:takeaway",
+            claim_text=primary.text,
+            claim_type="fact",
+            citations=(cite,),
+            caveat_block_ids=caveat_block_ids,
+            publisher_attribution=publisher,
+        )
+        uncertainty_claims: list[ClaimUnit] = []
+        for c_idx, cb in enumerate(caveat_blocks):
+            cp = _passage_for_block(unit, cb.block_id)
+            if cp is None or _has_unsafe_unicode(cp.text):
+                continue
+            uncertainty_claims.append(
+                ClaimUnit(
+                    claim_id=f"{claim_base}:caveat-{c_idx + 1}",
+                    claim_text=f"Caveat: {cp.text}",
+                    claim_type="interpretation",
+                    citations=(_full_cite(unit, cp),),
+                    caveat_block_ids=(cb.block_id,),
+                    publisher_attribution=publisher,
+                )
+            )
+
+        safe_pub = _sanitize_spoken_plain_text(publisher)
+        safe_title = _sanitize_spoken_plain_text(src.article_title)
+        safe_primary = _sanitize_spoken_plain_text(primary.text)
+        spoken_parts = [f"Next, from {safe_pub}: {safe_title}. {safe_primary}"]
+        safe_caveats = [_sanitize_spoken_plain_text(ct) for ct in caveat_texts]
+        if safe_caveats:
+            spoken_parts.append("Note: " + " ".join(safe_caveats))
+        spoken_text = _sanitize_spoken_plain_text(" ".join(spoken_parts))
+
+        seg = NarrationSegmentDraft(
+            segment_id=f"{plan.story_id}-seg-01",
+            speaker_name=request.presenter_name,
+            spoken_text=spoken_text,
+            transition_mode="opening" if s_idx == 0 else "unrelated_neutral",
+            what_happened_claims=(what_claim,),
+            why_interesting_claims=(why_claim,),
+            key_takeaway_claims=(takeaway_claim,),
+            caveats=caveat_texts,
+        )
+        stories.append(
+            NarrationStoryDraft(
+                story_id=plan.story_id,
+                chapter_title=plan.chapter_title,
+                segments=(seg,),
+                interpretation_claims=(),
+                uncertainty_claims=tuple(uncertainty_claims),
+            )
+        )
+    return EpisodeNarrationDraft(
+        presenter_name=request.presenter_name,
+        voice_id=request.voice_id,
+        stories=tuple(stories),
+    )
+
+
+def _serialize_cue_contract(cue: CueAlignmentContract) -> dict[str, Any]:
+    raw = asdict(cue)
+    for ch in raw.get("chapters") or []:
+        ch["cited_versions"] = [[aid, vid] for aid, vid in (ch.get("cited_versions") or [])]
+    return raw
+
+
+def _serialize_chapters(cue: CueAlignmentContract) -> list[dict[str, Any]]:
+    out = []
+    for ch in cue.chapters:
+        item: dict[str, Any] = {
+            "story_id": ch.story_id,
+            "primary_domain": ch.primary_domain,
+            "domain": ch.primary_domain,
+            "title": ch.chapter_title,
+            "chapter_title": ch.chapter_title,
+            "cited_versions": [[aid, vid] for aid, vid in ch.cited_versions],
+            "citations": [asdict(ref) for ref in ch.citations],
+            "publisher_urls": list(ch.publisher_urls),
+            "measured_start_seconds": ch.measured_start_seconds,
+            "seconds": ch.measured_start_seconds,
+        }
+        if len(ch.cited_versions) == 1:
+            item["article_id"], item["version_id"] = ch.cited_versions[0]
+        out.append(item)
+    return out
+
+
+async def generate_managed_episode(
+    context: Any,
+    store: Any,
+    request: GenerationRequest,
+    *,
+    environ: Mapping[str, str] | None = None,
+    t57_receipt_override: T57EvaluationReceipt | None = None,
+    tts_pin_receipt_override: TTSPinEvaluationReceipt | None = None,
+    expected_wheel_sha256_override: str | None = None,
+    claim_verifier: Callable[[AtomicVerificationContext], AtomicVerificationResult] | None = None,
+    audio_renderer: Callable[[str, str, str], Any] | None = None,
+    audio_concatenator: Callable[[list[str], str, float], Any] | None = None,
+    audio_decoder: Callable[[bytes], float] | None = None,
+    presenter_name: str = DEFAULT_PRESENTER_NAME,
+    voice_id: str = DEFAULT_VOICE_ID,
+) -> GenerationResult:
+    """Generate validated TP16 briefings, TP17 single-presenter script, and optional TP21 MP3."""
+    env = os.environ if environ is None else environ
+    t57_receipt = t57_receipt_override if t57_receipt_override is not None else load_generation_t57_receipt(env)
+    if t57_receipt is None:
+        return GenerationResult("failed", reason="t57_receipt_unavailable")
+
+    evidence = EvidenceStore(store)
+    selections: list[BriefingSelectionInput] = []
+    story_plans: list[NarrationStoryPlan] = []
+    for idx, vid in enumerate(request.selected_version_ids):
+        try:
+            unit = validate_source_unit(evidence.read(vid))
+        except (EvidenceUnavailable, ValueError, TypeError):
+            return GenerationResult("failed", reason="selected_evidence_unavailable")
+        domain = _infer_primary_domain(unit)
+        title = _derive_article_title(unit)
+        selections.append(
+            BriefingSelectionInput(
+                unit=unit,
+                primary_domain=domain,
+                article_title=title,
+            )
+        )
+        story_plans.append(
+            NarrationStoryPlan(
+                story_id=f"story-{idx + 1:02d}",
+                primary_domain=domain,
+                chapter_title=title,
+                source_inputs=(
+                    NarrationSourceInput(
+                        unit=unit,
+                        primary_domain=domain,
+                        article_title=title,
+                    ),
+                ),
+            )
+        )
+
+    verifier = claim_verifier or default_generation_claim_verifier
+
+    batch = generate_domain_briefings(
+        request.episode_id,
+        tuple(selections),
+        _build_deterministic_briefing_draft,
+        verifier,
+        generator_id=GENERATOR_ID,
+        validator_id=VERIFIER_ID,
+        t57_receipt=t57_receipt,
+        require_human_frozen_t57=True,
+    )
+    if batch.available_count == 0:
+        return GenerationResult("failed", reason="no_briefings_available")
+
+    narration_req = NarrationEpisodeRequest(
+        episode_id=request.episode_id,
+        presenter_name=presenter_name,
+        voice_id=voice_id,
+        story_plans=tuple(story_plans),
+    )
+    script_res = generate_episode_narration(
+        narration_req,
+        _build_deterministic_narration_draft,
+        verifier,
+        generator_id=GENERATOR_ID,
+        validator_id=VERIFIER_ID,
+        t57_receipt=t57_receipt,
+        require_human_frozen_t57=True,
+    )
+
+    main_audio_artifact_id: str | None = None
+    audio_reason: str | None = None
+    cue_contract_dict: dict[str, Any] | None = None
+    chapters_list: list[dict[str, Any]] = []
+
+    if isinstance(script_res, NarrationGenerationFailure):
+        audio_reason = sanitize_failure_reason(script_res.failure_reason, fallback="podcast_unavailable")
+    else:
+        cue_contract_dict = _serialize_cue_contract(script_res.cue_contract)
+        chapters_list = _serialize_chapters(script_res.cue_contract)
+
+        expected_sha = (
+            expected_wheel_sha256_override
+            if expected_wheel_sha256_override is not None
+            else env.get(TTS_EXPECTED_WHEEL_SHA256_ENV_VAR, "").strip().lower()
+        )
+        tts_pin = (
+            tts_pin_receipt_override
+            if tts_pin_receipt_override is not None
+            else load_tts_pin_receipt(env)
+        )
+        if tts_pin is None or not _SHA256_RE.fullmatch(expected_sha or ""):
+            audio_reason = "tts_pin_unready"
+        else:
+            outcome = await render_episode_main_audio(
+                script_res,
+                tts_pin_receipt=tts_pin,
+                state_store=store,
+                version_tag="v1",
+                segment_renderer=audio_renderer,
+                audio_concatenator=audio_concatenator,
+                audio_decoder=audio_decoder,
+                expected_pin_package=EXPECTED_TTS_PACKAGE_NAME,
+                expected_pin_version=EXPECTED_TTS_PACKAGE_VERSION,
+                expected_pin_wheel_sha256=expected_sha,
+            )
+            if outcome.audio_available and outcome.artifact is not None and outcome.cue_contract is not None:
+                main_audio_artifact_id = outcome.artifact.artifact_id
+                cue_contract_dict = _serialize_cue_contract(outcome.cue_contract)
+                chapters_list = _serialize_chapters(outcome.cue_contract)
+                audio_reason = None
+            else:
+                audio_reason = sanitize_failure_reason(
+                    outcome.failure_reason or "audio_render_failed",
+                    fallback="audio_render_failed",
+                )
+
+    domain_count = len({j.primary_domain for j in batch.jobs if j.status == "available"})
+    metadata: dict[str, Any] = {
+        "title": f"TechPulse Briefing — {context.local_date.isoformat()}",
+        "summary": f"{batch.available_count} grounded briefings across {domain_count} domains",
+        "date": context.local_date.isoformat(),
+        "presenter": presenter_name,
+        "briefing_jobs": [asdict(j) for j in batch.jobs],
+        "practice_cards": [asdict(c) for c in batch.practice_cards],
+        "chapters": chapters_list,
+    }
+    if cue_contract_dict is not None:
+        metadata["cue_contract"] = cue_contract_dict
+
+    return GenerationResult(
+        status="ready",
+        metadata=metadata,
+        main_audio_artifact_id=main_audio_artifact_id,
+        reason=audio_reason,
+    )
+
+
+def build_runtime_publication_stages(
+    *,
+    environ: Mapping[str, str] | None = None,
+    t57_receipt_override: T57EvaluationReceipt | None = None,
+    tts_pin_receipt_override: TTSPinEvaluationReceipt | None = None,
+    expected_wheel_sha256_override: str | None = None,
+    claim_verifier: Callable[[AtomicVerificationContext], AtomicVerificationResult] | None = None,
+    audio_renderer: Callable[[str, str, str], Any] | None = None,
+    audio_concatenator: Callable[[list[str], str, float], Any] | None = None,
+    audio_decoder: Callable[[bytes], float] | None = None,
+) -> PublicationStages:
+    """Return runtime PublicationStages wired fail-closed to TP12/TP16/TP17/TP21."""
+
+    async def _acquire(ctx, store, diagnostics):
+        return await acquire_admitted_sources(
+            ctx,
+            store,
+            diagnostics,
+            environ=environ,
+            t57_receipt_override=t57_receipt_override,
+        )
+
+    async def _curate(ctx, store, version_ids):
+        return await curate_admitted_sources(ctx, store, version_ids, environ=environ)
+
+    async def _generate(ctx, store, request):
+        return await generate_managed_episode(
+            ctx,
+            store,
+            request,
+            environ=environ,
+            t57_receipt_override=t57_receipt_override,
+            tts_pin_receipt_override=tts_pin_receipt_override,
+            expected_wheel_sha256_override=expected_wheel_sha256_override,
+            claim_verifier=claim_verifier,
+            audio_renderer=audio_renderer,
+            audio_concatenator=audio_concatenator,
+            audio_decoder=audio_decoder,
+        )
+
+    return PublicationStages(_acquire, _curate, _generate)
