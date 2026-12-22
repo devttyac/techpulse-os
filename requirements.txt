@@ -8,7 +8,7 @@ httpx==0.29.0  # evaluation-pending: live-fetch/provider evaluation deferred to 
 beautifulsoup4==4.15.0
 trafilatura==2.3.1  # evaluation-pending: live-fetch structural check deferred to TP09
 lxml==6.1.3
-pypdf==6.21.3
+pypdf==6.21.4
 pdfplumber==0.11.10
 edge-tts==7.4.2  # evaluation-pending: isolated TTS pin & listening probe deferred to TP21
 google-genai==3.10.0
