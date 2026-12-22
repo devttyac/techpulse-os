@@ -545,7 +545,7 @@ def _build_source_health(diagnostics, run_id, checked_at):
                  if isinstance(row, dict) and isinstance(row.get('edition_id'), str)}
         for source in result['sources']:
             row = by_id.get(source['edition_id'], {})
-            source['outcome'] = row.get('outcome') if row.get('outcome') in ('candidate', 'candidate_partial', 'valid_empty', 'placement_unresolved', 'parse_error') else 'not_checked'
+            source['outcome'] = row.get('outcome') if row.get('outcome') in ('disabled', 'candidate', 'candidate_partial', 'valid_empty', 'placement_unresolved', 'parse_error') else 'not_checked'
             source['issue_id'] = row.get('issue_id')
             source['issue_source'] = row.get('issue_source') or article_identity(row.get('issue_url'))
             source['accepted'] = _discovery_count(row.get('candidates'))
