@@ -463,21 +463,37 @@ class KeygateResolutionTests(unittest.TestCase):
         self.assertFalse(or_cred.available)
 
     def test_invalid_flag_url_or_token_fails_closed_without_env_fallback(self):
+        tok = self.root / "valid.token"
+        tok.write_text(CALLER_TOKEN_A + "\n", encoding="ascii")
+        os.chmod(tok, 0o400)
         cases = (
             ("invalid_keygate_flag", {
                 KEYGATE_ENABLED_ENV_VAR: "yes",
                 KEYGATE_PROVIDER_URL_ENV_VARS["gemini"]: GEMINI_KEYGATE_URL,
+                KEYGATE_CALLER_TOKEN_FILE_ENV_VAR: str(tok),
             }),
             ("invalid_keygate_url", {
                 KEYGATE_ENABLED_ENV_VAR: "1",
                 KEYGATE_PROVIDER_URL_ENV_VARS["gemini"]: "https://evil.example.com/v1/gemini",
+                KEYGATE_CALLER_TOKEN_FILE_ENV_VAR: str(tok),
             }),
             ("invalid_keygate_url", {
                 KEYGATE_ENABLED_ENV_VAR: "1",
                 KEYGATE_PROVIDER_URL_ENV_VARS["gemini"]: "   ",
+                KEYGATE_CALLER_TOKEN_FILE_ENV_VAR: str(tok),
             }),
             ("keygate_url_missing", {
                 KEYGATE_ENABLED_ENV_VAR: "1",
+                KEYGATE_CALLER_TOKEN_FILE_ENV_VAR: str(tok),
+            }),
+            ("keygate_caller_token_required", {
+                KEYGATE_ENABLED_ENV_VAR: "1",
+                KEYGATE_PROVIDER_URL_ENV_VARS["gemini"]: GEMINI_KEYGATE_URL,
+            }),
+            ("keygate_caller_token_required", {
+                KEYGATE_ENABLED_ENV_VAR: "1",
+                KEYGATE_PROVIDER_URL_ENV_VARS["gemini"]: GEMINI_KEYGATE_URL,
+                KEYGATE_CALLER_TOKEN_FILE_ENV_VAR: "   ",
             }),
             ("keygate_caller_token_unreadable", {
                 KEYGATE_ENABLED_ENV_VAR: "1",
@@ -487,6 +503,7 @@ class KeygateResolutionTests(unittest.TestCase):
             ("raw_key_forbidden_in_keygate_mode", {
                 KEYGATE_ENABLED_ENV_VAR: "1",
                 KEYGATE_PROVIDER_URL_ENV_VARS["gemini"]: GEMINI_KEYGATE_URL,
+                KEYGATE_CALLER_TOKEN_FILE_ENV_VAR: str(tok),
             }),
         )
         for expected_reason, extra in cases:
@@ -504,10 +521,14 @@ class KeygateResolutionTests(unittest.TestCase):
                 self.assertEqual(presented["status"], "unreadable")
 
     def test_never_overrides_disabled_or_managed_rows_but_overrides_environment_row(self):
+        tok = self.root / "override.token"
+        tok.write_text(CALLER_TOKEN_A + "\n", encoding="ascii")
+        os.chmod(tok, 0o400)
         kg_env = {
             **self.base_keys,
             KEYGATE_ENABLED_ENV_VAR: "1",
             KEYGATE_PROVIDER_URL_ENV_VARS["gemini"]: GEMINI_KEYGATE_URL,
+            KEYGATE_CALLER_TOKEN_FILE_ENV_VAR: str(tok),
         }
         # 1. managed row takes precedence.
         self.svc.set_managed_provider_key("gemini", "managed-secret-wins", environ=kg_env)
@@ -530,11 +551,15 @@ class KeygateResolutionTests(unittest.TestCase):
         self.assertEqual(cred_kg.endpoint_override, GEMINI_KEYGATE_URL)
 
     def test_cr001_switch_back_to_keygate_with_blank_raw_api_key(self):
+        tok = self.root / "switchback.token"
+        tok.write_text(CALLER_TOKEN_A + "\n", encoding="ascii")
+        os.chmod(tok, 0o400)
         kg_blank_env = {
             **self.base_keys,
             "GEMINI_API_KEY": "",
             KEYGATE_ENABLED_ENV_VAR: "1",
             KEYGATE_PROVIDER_URL_ENV_VARS["gemini"]: GEMINI_KEYGATE_URL,
+            KEYGATE_CALLER_TOKEN_FILE_ENV_VAR: str(tok),
         }
         self.svc.remove_provider_key("gemini", environ=kg_blank_env)
         res = self.svc.select_environment_provider_source("gemini", environ=kg_blank_env)
@@ -552,6 +577,12 @@ class KeygateResolutionTests(unittest.TestCase):
         }
         with self.assertRaises(SettingsValidationError):
             self.svc.select_environment_provider_source("gemini", environ=bad_kg_env)
+
+        # Missing caller token file also rejects switching back.
+        no_tok_env = {**kg_blank_env}
+        no_tok_env.pop(KEYGATE_CALLER_TOKEN_FILE_ENV_VAR)
+        with self.assertRaises(SettingsValidationError):
+            self.svc.select_environment_provider_source("gemini", environ=no_tok_env)
 
 
 class KeygateAdapterTransportTests(unittest.IsolatedAsyncioTestCase):
@@ -581,49 +612,44 @@ class KeygateAdapterTransportTests(unittest.IsolatedAsyncioTestCase):
             endpoint_override=endpoint, caller_token=caller_token,
         )
 
-    async def test_gemini_keygate_keyless_and_caller_token_requests(self):
+    async def test_gemini_keygate_requires_caller_token_and_sends_bearer(self):
         price = ProviderPrice("price-rev-1", "0.30", "2.50", True)
-        # Keyless
-        cred_no_tok = self._kg_cred()
-        plan = plan_provider_call(_request(), cred_no_tok, price)
-        self.assertTrue(plan.allowed, plan.refusal_reason)
-        self.assertEqual(plan.endpoint, GEMINI_KEYGATE_URL)
-        res = await run_provider_call(plan, cred_no_tok, transport=self._transport(_gemini_sse()))
-        self.assertEqual(res.outcome, "complete")
-        req = self.requests[-1]
-        self.assertEqual(str(req.url), GEMINI_KEYGATE_URL)
-        self.assertNotIn("x-goog-api-key", req.headers)
-        self.assertNotIn("authorization", req.headers)
+        # Missing caller token fails closed (never sends unauthenticated keygate requests).
+        cred_no_tok = self._kg_cred(caller_token=None)
+        plan_no_tok = plan_provider_call(_request(), cred_no_tok, price)
+        self.assertFalse(plan_no_tok.allowed)
+        self.assertEqual(plan_no_tok.refusal_reason, "credential_caller_token_required")
 
         # With caller Bearer token
         cred_tok = self._kg_cred(caller_token=CALLER_TOKEN_A)
         plan_tok = plan_provider_call(_request(), cred_tok, price)
         self.assertTrue(plan_tok.allowed, plan_tok.refusal_reason)
+        self.assertEqual(plan_tok.endpoint, GEMINI_KEYGATE_URL)
         res_tok = await run_provider_call(plan_tok, cred_tok, transport=self._transport(_gemini_sse()))
         self.assertEqual(res_tok.outcome, "complete")
         req_tok = self.requests[-1]
+        self.assertEqual(str(req_tok.url), GEMINI_KEYGATE_URL)
         self.assertNotIn("x-goog-api-key", req_tok.headers)
         self.assertEqual(req_tok.headers["authorization"], f"Bearer {CALLER_TOKEN_A}")
         blob = "\n".join([repr(plan_tok), json.dumps(asdict(plan_tok)), repr(res_tok), *self.log_lines])
         self.assertNotIn(CALLER_TOKEN_A, blob)
 
-    async def test_openrouter_keygate_keyless_and_caller_token_requests(self):
+    async def test_openrouter_keygate_requires_caller_token_and_sends_bearer(self):
         price = ProviderPrice("price-rev-1", "0.30", "2.50", True)
         admission = _approved_openrouter_decision()
 
-        cred_no_tok = self._kg_cred(provider="openrouter", endpoint=OPENROUTER_KEYGATE_URL)
-        plan = plan_provider_call(_request("openrouter", OPENROUTER_MODEL), cred_no_tok, price, admission=admission)
-        self.assertTrue(plan.allowed, plan.refusal_reason)
-        self.assertEqual(plan.endpoint, OPENROUTER_KEYGATE_URL)
-        res = await run_provider_call(plan, cred_no_tok, transport=self._transport(_openrouter_sse()))
-        self.assertEqual(res.outcome, "complete")
-        self.assertEqual(str(self.requests[-1].url), OPENROUTER_KEYGATE_URL)
-        self.assertNotIn("authorization", self.requests[-1].headers)
+        cred_no_tok = self._kg_cred(provider="openrouter", endpoint=OPENROUTER_KEYGATE_URL, caller_token=None)
+        plan_no_tok = plan_provider_call(_request("openrouter", OPENROUTER_MODEL), cred_no_tok, price, admission=admission)
+        self.assertFalse(plan_no_tok.allowed)
+        self.assertEqual(plan_no_tok.refusal_reason, "credential_caller_token_required")
 
         cred_tok = self._kg_cred(provider="openrouter", endpoint=OPENROUTER_KEYGATE_URL, caller_token=CALLER_TOKEN_B)
         plan_tok = plan_provider_call(_request("openrouter", OPENROUTER_MODEL), cred_tok, price, admission=admission)
+        self.assertTrue(plan_tok.allowed, plan_tok.refusal_reason)
+        self.assertEqual(plan_tok.endpoint, OPENROUTER_KEYGATE_URL)
         res_tok = await run_provider_call(plan_tok, cred_tok, transport=self._transport(_openrouter_sse()))
         self.assertEqual(res_tok.outcome, "complete")
+        self.assertEqual(str(self.requests[-1].url), OPENROUTER_KEYGATE_URL)
         self.assertEqual(self.requests[-1].headers["authorization"], f"Bearer {CALLER_TOKEN_B}")
 
     async def test_keygate_ssrf_tamper_and_credential_refusals(self):
@@ -632,13 +658,18 @@ class KeygateAdapterTransportTests(unittest.IsolatedAsyncioTestCase):
 
         # Keygate with raw api_key set refused at preflight.
         self.assertEqual(
-            plan_provider_call(req, self._kg_cred(api_key=RAW_ENV_GEMINI), price).refusal_reason,
+            plan_provider_call(req, self._kg_cred(api_key=RAW_ENV_GEMINI, caller_token=CALLER_TOKEN_A), price).refusal_reason,
             "credential_key_forbidden_for_keygate",
         )
         # Keygate with non-loopback endpoint refused at preflight.
         self.assertEqual(
-            plan_provider_call(req, self._kg_cred(endpoint="https://evil.example.com/v1/steal"), price).refusal_reason,
+            plan_provider_call(req, self._kg_cred(endpoint="https://evil.example.com/v1/steal", caller_token=CALLER_TOKEN_A), price).refusal_reason,
             "credential_endpoint_invalid",
+        )
+        # Keygate with missing caller_token refused at preflight.
+        self.assertEqual(
+            plan_provider_call(req, self._kg_cred(caller_token=None), price).refusal_reason,
+            "credential_caller_token_required",
         )
         # Keygate with malformed caller_token refused at preflight.
         self.assertEqual(
@@ -647,7 +678,7 @@ class KeygateAdapterTransportTests(unittest.IsolatedAsyncioTestCase):
         )
 
         # Tampered plan endpoint (even with recomputed digest) refused at dispatch.
-        good_cred = self._kg_cred()
+        good_cred = self._kg_cred(caller_token=CALLER_TOKEN_A)
         plan = plan_provider_call(req, good_cred, price)
         forged = replace(plan, endpoint="http://127.0.0.1:4195/v1/other")
         forged = replace(forged, plan_digest=compute_plan_digest(forged))
@@ -655,9 +686,14 @@ class KeygateAdapterTransportTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((refused.outcome, refused.http_calls), ("preflight_refused", 0))
 
         # Credential revision mismatch refused at dispatch.
-        stale_cred = self._kg_cred(rev="cred-kg-2")
+        stale_cred = self._kg_cred(rev="cred-kg-2", caller_token=CALLER_TOKEN_A)
         refused_rev = await run_provider_call(plan, stale_cred, transport=self._transport(_gemini_sse()))
         self.assertEqual((refused_rev.outcome, refused_rev.http_calls), ("preflight_refused", 0))
+
+        # Caller token dropped between plan and dispatch refused at dispatch.
+        dropped_tok = self._kg_cred(caller_token=None)
+        refused_tok = await run_provider_call(plan, dropped_tok, transport=self._transport(_gemini_sse()))
+        self.assertEqual((refused_tok.outcome, refused_tok.http_calls), ("preflight_refused", 0))
         self.assertEqual(self.requests, [])
 
 
@@ -705,6 +741,7 @@ class KeygateDeploymentArtifactsTests(unittest.TestCase):
                 {"TECHPULSE_LISTEN_HOST": "localhost"},
                 {KEYGATE_ENABLED_ENV_VAR: "maybe"},
                 {KEYGATE_PROVIDER_URL_ENV_VARS["gemini"]: "http://localhost:4195/v1/gemini?alt=sse"},
+                {KEYGATE_CALLER_TOKEN_FILE_ENV_VAR: ""},
                 {KEYGATE_CALLER_TOKEN_FILE_ENV_VAR: str(Path(tmp) / "missing.token")},
                 {"API_SECRET_KEY": CALLER_TOKEN_A},
                 {"GEMINI_API_KEY": CALLER_TOKEN_A},
@@ -717,6 +754,8 @@ class KeygateDeploymentArtifactsTests(unittest.TestCase):
                     self.assertEqual(ctx.exception.reason, "key_separation_violation")
                 elif bad_patch.get(KEYGATE_PROVIDER_URL_ENV_VARS["gemini"]) == "":
                     self.assertEqual(ctx.exception.reason, "keygate_url_missing")
+                elif bad_patch.get(KEYGATE_CALLER_TOKEN_FILE_ENV_VAR) == "":
+                    self.assertEqual(ctx.exception.reason, "keygate_caller_token_required")
 
             for raw_env_name, raw_env_val in (
                 ("GEMINI_API_KEY", RAW_ENV_GEMINI),
@@ -727,7 +766,7 @@ class KeygateDeploymentArtifactsTests(unittest.TestCase):
                 self.assertEqual(raw_ctx.exception.reason, "raw_key_forbidden_in_keygate_mode")
 
     def test_compose_allowlist_and_static_artifacts(self):
-        for name in ("TECHPULSE_LISTEN_HOST", *KEYGATE_ENV_NAMES):
+        for name in ("TECHPULSE_LISTEN_HOST", "TECHPULSE_AUTH_SECURITY_ACCEPTED", *KEYGATE_ENV_NAMES):
             self.assertIn(name, COMPOSE_ENV_ALLOWLIST)
 
         preset = json.loads((REPO_ROOT / "deploy" / "llm-keygate" / "routes.techpulse.json").read_text(encoding="utf-8"))

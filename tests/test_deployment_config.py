@@ -698,13 +698,19 @@ class DeploymentConfigTests(unittest.TestCase):
         self.assertIn('"${PORT:-8000}:${TECHPULSE_LISTEN_PORT:-8000}"', compose)
         self.assertIn("${TECHPULSE_DATA_DIR:-techpulse_data}:/app/data", compose)
         self.assertNotIn("http://localhost:8000", compose)
-        self.assertNotIn("TECHPULSE_AUTH_SECURITY_ACCEPTED", compose)
+        self.assertIn("TECHPULSE_AUTH_SECURITY_ACCEPTED=${TECHPULSE_AUTH_SECURITY_ACCEPTED:-false}", compose)
+        self.assertIn("TECHPULSE_LLM_KEYGATE_ENABLED=${TECHPULSE_LLM_KEYGATE_ENABLED:-0}", compose)
         for required_name in (
             "HOST_URL",
             "PORT",
             "TECHPULSE_LISTEN_PORT",
             "TRUSTED_PROXIES",
             "TECHPULSE_PRIVATE_HTTP_OPT_IN",
+            "TECHPULSE_AUTH_SECURITY_ACCEPTED",
+            "TECHPULSE_LLM_KEYGATE_ENABLED",
+            "TECHPULSE_LLM_KEYGATE_GEMINI_URL",
+            "TECHPULSE_LLM_KEYGATE_OPENROUTER_URL",
+            "TECHPULSE_LLM_KEYGATE_CALLER_TOKEN_FILE",
             "STORAGE_DIR=/app/data",
             *COMPOSE_SECRET_ENV_NAMES,
         ):

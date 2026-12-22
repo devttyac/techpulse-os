@@ -8,6 +8,9 @@ const pkg = JSON.parse(readFileSync(new URL('../frontend/package.json', import.m
 const lock = JSON.parse(readFileSync(new URL('../frontend/package-lock.json', import.meta.url), 'utf8'));
 const twConfigRaw = readFileSync(new URL('../frontend/tailwind.config.js', import.meta.url), 'utf8');
 const stylesCss = readFileSync(new URL('../static/styles.css', import.meta.url), 'utf8');
+const criticalCss = readFileSync(new URL('../static/critical.css', import.meta.url), 'utf8');
+const bootstrapJs = readFileSync(new URL('../static/js/bootstrap.js', import.meta.url), 'utf8');
+const uiBindingsJs = readFileSync(new URL('../static/js/ui-bindings.js', import.meta.url), 'utf8');
 const apiJs = readFileSync(new URL('../static/js/api.js', import.meta.url), 'utf8');
 
 test('TP31: pinned tailwindcss@3.4.x build manifest, lockfile, and compiled local CSS exist', () => {
@@ -30,18 +33,25 @@ test('TP31: tailwind config keeps darkMode class, xs 400px, system font stacks, 
   assert.doesNotMatch(twConfigRaw, /Plus Jakarta Sans|JetBrains Mono/);
 });
 
-test('TP31/T83: static/index.html removes remote Tailwind/Google Fonts CDNs and loads local assets', () => {
+test('TP31/T83: static/index.html removes remote Tailwind/Google Fonts CDNs and loads local assets under strict CSP', () => {
   assert.doesNotMatch(html, /cdn\.tailwindcss\.com|fonts\.googleapis\.com|fonts\.gstatic\.com|Plus Jakarta Sans|JetBrains Mono/);
+  assert.doesNotMatch(html, /\bon[a-z]+=/i, 'static/index.html must contain zero inline event-handler attributes');
+  assert.doesNotMatch(html, /<script(?![^>]*\bsrc=)/i, 'static/index.html must contain zero inline <script> blocks');
+  assert.doesNotMatch(html, /<style\b/i, 'static/index.html must contain zero inline <style> blocks');
+  assert.match(html, /src="\/static\/js\/bootstrap\.js"/);
+  assert.match(html, /href="\/static\/critical\.css"/);
   assert.match(html, /href="\/static\/styles\.css"/);
-  for (const mod of ['api', 'episodes', 'audio', 'briefings', 'practice', 'export', 'chat', 'auth', 'settings', 'health']) {
+  assert.match(html, /data-tp-asset-kind="css"/);
+  for (const mod of ['api', 'episodes', 'audio', 'briefings', 'practice', 'export', 'chat', 'auth', 'settings', 'health', 'ui-bindings']) {
     assert.match(html, new RegExp(`src="/static/js/${mod}\\.js"`));
-    assert.match(html, new RegExp(`__tpAssetError\\('js',\\s*'${mod}\\.js'\\)`));
+    assert.match(html, new RegExp(`data-tp-asset-name="${mod}\\.js"`));
   }
   assert.match(html, /id="asset-error-banner"/);
   assert.match(html, /<noscript>/);
-  assert.match(html, /:focus-visible/);
-  assert.match(html, /overflow-wrap:\s*anywhere/);
-  assert.match(html, /--bg-base:/);
+  assert.match(criticalCss, /:focus-visible/);
+  assert.match(criticalCss, /overflow-wrap:\s*anywhere/);
+  assert.match(criticalCss, /--bg-base:/);
+  assert.ok(uiBindingsJs.includes('data-tp-action'));
 });
 
 test('TP45: retired RSS, export-vault, Domain Listen, mastery/XP, chapter quota, and seed fallback are absent', () => {
@@ -110,13 +120,12 @@ test('TP31/T83: missing local CSS or JS activates #asset-error-banner truthfully
   assert.doesNotMatch(banner.textContent, /offline chat works|works offline/i);
 });
 
-test('TP31/T83: HTML head bootstrap activates #asset-error-banner BEFORE api.js loads and checks --tp-styles-loaded sentinel', () => {
-  const bootstrapMatch = html.match(/<!-- Asset Error Bootstrap[^>]*-->\s*<script>([\s\S]*?)<\/script>/);
-  assert.ok(bootstrapMatch, 'static/index.html head must define __tpAssetError before styles.css and api.js');
-  const bootstrapPos = html.indexOf('window.__tpAssetError =');
+test('TP31/T83: external bootstrap.js activates #asset-error-banner BEFORE api.js loads and handles capture-phase error events', () => {
+  const bootstrapPos = html.indexOf('src="/static/js/bootstrap.js"');
+  const critCssPos = html.indexOf('href="/static/critical.css"');
   const cssLinkPos = html.indexOf('href="/static/styles.css"');
   const apiScriptPos = html.indexOf('src="/static/js/api.js"');
-  assert.ok(bootstrapPos > 0 && bootstrapPos < cssLinkPos && cssLinkPos < apiScriptPos);
+  assert.ok(bootstrapPos > 0 && bootstrapPos < critCssPos && critCssPos < cssLinkPos && cssLinkPos < apiScriptPos);
 
   const classes = new Set(['hidden']);
   const banner = {
@@ -129,17 +138,27 @@ test('TP31/T83: HTML head bootstrap activates #asset-error-banner BEFORE api.js 
     },
   };
   let domReadyCb = null;
+  let errorCb = null;
   let bannerAvailable = false;
   const doc = {
     getElementById: (id) => (bannerAvailable && id === 'asset-error-banner' ? banner : null),
     addEventListener: (ev, cb) => { if (ev === 'DOMContentLoaded') domReadyCb = cb; },
   };
-  const context = vm.createContext({ document: doc });
+  const context = vm.createContext({
+    document: doc,
+    addEventListener: (ev, cb, capture) => { if (ev === 'error' && capture === true) errorCb = cb; },
+  });
   context.window = context;
-  vm.runInContext(bootstrapMatch[1], context);
+  vm.runInContext(bootstrapJs, context);
 
-  // Stylesheet fails in <head> before #asset-error-banner exists in DOM and before api.js loads
-  context.__tpAssetError('css', '/static/styles.css');
+  // Capture-phase CSS link error in <head> before #asset-error-banner exists
+  assert.equal(typeof errorCb, 'function');
+  errorCb({
+    target: {
+      tagName: 'LINK',
+      getAttribute: (name) => ({ 'data-tp-asset-kind': 'css', 'data-tp-asset-name': '/static/styles.css' })[name] || null,
+    },
+  });
   assert.equal(classes.has('hidden'), true);
   bannerAvailable = true;
   assert.equal(typeof domReadyCb, 'function');
@@ -147,9 +166,14 @@ test('TP31/T83: HTML head bootstrap activates #asset-error-banner BEFORE api.js 
   assert.equal(classes.has('hidden'), false);
   assert.match(banner.textContent, /stylesheet failed to load/i);
 
-  // Missing api.js also triggers banner without api.js present
+  // Capture-phase JS script error triggers banner without api.js present
   classes.add('hidden');
-  context.__tpAssetError('js', 'api.js');
+  errorCb({
+    target: {
+      tagName: 'SCRIPT',
+      getAttribute: (name) => ({ 'data-tp-asset-kind': 'js', 'data-tp-asset-name': 'api.js' })[name] || null,
+    },
+  });
   assert.equal(classes.has('hidden'), false);
   assert.match(banner.textContent, /api\.js/);
 
