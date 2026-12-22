@@ -343,4 +343,26 @@ test('Live status badge updates safely via textContent across READY/SYNCING/BLOC
   assert.equal(rStale.elements.get('live-status-text').textContent, 'SYNCING');
   await rStale.context.pollRefreshStatus();
   assert.equal(rStale.elements.get('live-status-text').textContent, 'READY');
+
+  // CR-003: failed poll schedules bounded retry timer and recovers to READY
+  const timers = [];
+  let failOnce = true;
+  const rRetry = createDomRuntime(async (url) => {
+    if (url === '/api/refresh/status') {
+      if (failOnce) {
+        failOnce = false;
+        return jsonReply(503, {});
+      }
+      return jsonReply(200, { running: false, stage: 'idle', message: 'Ready' });
+    }
+    if (url === '/healthz') return jsonReply(200, { status: 'healthy', scheduler_status: { status: 'ready' }, pipeline_status: { running: false, stage: 'idle' } });
+    return jsonReply(200, {});
+  });
+  rRetry.context.setTimeout = (fn) => { timers.push(fn); return timers.length; };
+  rRetry.context.clearTimeout = () => {};
+  await rRetry.context.pollRefreshStatus();
+  assert.equal(rRetry.elements.get('live-status-text').textContent, 'OFFLINE');
+  assert.equal(timers.length, 1);
+  await timers[0]();
+  assert.equal(rRetry.elements.get('live-status-text').textContent, 'READY');
 });

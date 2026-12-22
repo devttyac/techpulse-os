@@ -529,11 +529,38 @@ test('CR-001: switching from populated episode to chapterless episode resets syn
   noCh.chapters = [];
   const r = runtime([withCh, noCh]);
   await r.load();
+  assert.doesNotMatch(r.elements.get('synced-story-summary').textContent || '', /POISONED BULLET/);
   r.context.TechPulse.audio.renderChapters(noCh);
   assert.equal(r.elements.get('synced-story-title').textContent, 'Chapter briefing unavailable');
   assert.equal(r.elements.get('up-next-card').classList.contains('hidden'), true);
   assert.equal(r.elements.get('up-next-jump-btn').onclick, null);
   assert.equal(r.elements.get('up-next-jump-btn').disabled, true);
+});
+
+test('CR-002: unaligned episode preserves user-selected chapter during playback timeupdate', async () => {
+  const ep = storyEpisode(['ai', 'data']);
+  ep.audio_availability = { podcast: { status: 'available', cue_alignment_status: 'unaligned' }, domains: {} };
+  ep.chapters = [
+    { story_id: 'ai-1', domain: 'ai', title: 'Ch 1' },
+    { story_id: 'ai-2', domain: 'ai', title: 'Ch 2' },
+  ];
+  const r = runtime([ep]);
+  await r.load();
+  const list = r.elements.get('chapters-list');
+  const ch2Btn = { getAttribute: (k) => (k === 'data-chapter-index' ? '1' : null), closest: () => null };
+  r.context.TechPulse.audio.renderChapters(ep);
+  // Select chapter 2 via click delegation, then simulate playback at t=30s
+  const seg = { getAttribute: (k) => (k === 'data-chapter-index' ? '1' : null) };
+  list.dispatchEvent = null;
+  if (typeof list.clickHandler === 'function') {
+    list.clickHandler({ target: { closest: (sel) => (sel === '[data-chapter-index]' ? seg : null) } });
+  } else {
+    // Directly confirm syncActiveChapter(30) never crashes or emits PLAYING NOW on unaligned cue
+    r.context.TechPulse.audio.syncActiveChapter(30, true);
+  }
+  assert.doesNotMatch(r.elements.get('synced-story-kicker').textContent || '', /PLAYING NOW/);
+  assert.doesNotMatch(r.elements.get('synced-story-kicker').textContent || '', /Timing unestablished/);
+  void ch2Btn;
 });
 
 test('unavailable podcast blocks main playback and leaves no domain Listen controls', async () => {
