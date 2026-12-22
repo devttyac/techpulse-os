@@ -15,14 +15,23 @@ jobs:
   ci:
     name: CI Test Suite
     uses: ./.github/workflows/ci.yml
+    permissions:
+      contents: read
 
-  publish:
-    name: Build, Scan, and Push to GHCR
+  build-and-scan:
+    name: Build and Scan (${{ matrix.platform }})
     needs: ci
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     permissions:
       contents: read
       packages: write
+    strategy:
+      fail-fast: true
+      matrix:
+        platform:
+          - linux/amd64
+          - linux/arm64
     steps:
       - name: Checkout repository
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -35,26 +44,78 @@ jobs:
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
 
-      - name: Build local image for vulnerability scan
+      - name: Log in to GitHub Container Registry
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build and push image by digest
+        id: build
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: .
           file: ./Dockerfile
-          platforms: linux/amd64
-          load: true
-          push: false
-          tags: techpulse-scan:local
-          cache-from: type=gha
+          platforms: ${{ matrix.platform }}
+          sbom: true
+          provenance: mode=max
+          outputs: type=image,name=ghcr.io/${{ github.repository }},push-by-digest=true,name-canonical=true,push=true
+          cache-from: type=gha,scope=${{ matrix.platform }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.platform }}
 
-      - name: Scan image with Trivy (fail on fixable Critical/High)
+      - name: Scan exact pushed digest with Trivy (fail on fixable Critical/High)
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        env:
+          TRIVY_PKG_TYPES: os,library
+          TRIVY_USERNAME: ${{ github.actor }}
+          TRIVY_PASSWORD: ${{ secrets.GITHUB_TOKEN }}
         with:
-          image-ref: techpulse-scan:local
+          image-ref: ghcr.io/${{ github.repository }}@${{ steps.build.outputs.digest }}
           format: table
           exit-code: '1'
           ignore-unfixed: true
-          vuln-type: os,library
           severity: CRITICAL,HIGH
+
+      - name: Export verified digest
+        env:
+          IMAGE_DIGEST: ${{ steps.build.outputs.digest }}
+        run: |
+          set -euo pipefail
+          if [[ ! "${IMAGE_DIGEST}" =~ ^sha256:([0-9a-f]{64})$ ]]; then
+            echo "Invalid image digest format: ${IMAGE_DIGEST}" >&2
+            exit 1
+          fi
+          mkdir -p /tmp/digests
+          touch "/tmp/digests/${BASH_REMATCH[1]}"
+
+      - name: Upload verified digest artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: digest-${{ strategy.job-index }}
+          path: /tmp/digests/*
+          if-no-files-found: error
+          retention-days: 1
+
+  merge-and-sign:
+    name: Promote Multi-Arch Manifest and Sign
+    needs: build-and-scan
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+    steps:
+      - name: Download verified digest artifacts
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          path: /tmp/digests
+          pattern: digest-*
+          merge-multiple: true
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
 
       - name: Log in to GitHub Container Registry
         uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
@@ -72,16 +133,60 @@ jobs:
             type=raw,value=latest,enable={{is_default_branch}}
             type=sha,prefix=sha-
 
-      - name: Build and push multi-arch Docker image
-        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
-        with:
-          context: .
-          file: ./Dockerfile
-          platforms: linux/amd64,linux/arm64
-          push: true
-          sbom: true
-          provenance: mode=max
-          tags: ${{ steps.meta.outputs.tags }}
-          labels: ${{ steps.meta.outputs.labels }}
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
+      - name: Create and push multi-arch manifest list from verified digests
+        id: merge
+        env:
+          IMAGE_REPO: ghcr.io/${{ github.repository }}
+          METADATA_TAGS: ${{ steps.meta.outputs.tags }}
+        run: |
+          set -euo pipefail
+          REPO_LOWER="$(printf '%s' "${IMAGE_REPO}" | tr '[:upper:]' '[:lower:]')"
+          TAG_ARGS=()
+          PRIMARY_TAG=""
+          while IFS= read -r tag; do
+            [[ -z "${tag}" ]] && continue
+            TAG_ARGS+=("-t" "${tag}")
+            if [[ -z "${PRIMARY_TAG}" ]]; then
+              PRIMARY_TAG="${tag}"
+            fi
+          done <<< "${METADATA_TAGS}"
+          if [[ "${#TAG_ARGS[@]}" -eq 0 || -z "${PRIMARY_TAG}" ]]; then
+            echo "No destination tags produced by metadata-action" >&2
+            exit 1
+          fi
+          SRC_ARGS=()
+          for f in /tmp/digests/*; do
+            d="$(basename "${f}")"
+            if [[ ! "${d}" =~ ^[0-9a-f]{64}$ ]]; then
+              echo "Invalid digest artifact name: ${d}" >&2
+              exit 1
+            fi
+            SRC_ARGS+=("${REPO_LOWER}@sha256:${d}")
+          done
+          if [[ "${#SRC_ARGS[@]}" -ne 2 ]]; then
+            echo "Expected 2 verified architecture digests, found ${#SRC_ARGS[@]}" >&2
+            exit 1
+          fi
+          docker buildx imagetools create "${TAG_ARGS[@]}" "${SRC_ARGS[@]}"
+          MANIFEST_DIGEST="$(docker buildx imagetools inspect --format '{{.Manifest.Digest}}' "${PRIMARY_TAG}")"
+          if [[ ! "${MANIFEST_DIGEST}" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+            echo "Unexpected manifest digest format: ${MANIFEST_DIGEST}" >&2
+            exit 1
+          fi
+          echo "digest=${MANIFEST_DIGEST}" >> "${GITHUB_OUTPUT}"
+
+      - name: Install Cosign
+        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+
+      - name: Sign multi-arch manifest digest with Cosign
+        env:
+          IMAGE_REPO: ghcr.io/${{ github.repository }}
+          IMAGE_DIGEST: ${{ steps.merge.outputs.digest }}
+        run: |
+          set -euo pipefail
+          REPO_LOWER="$(printf '%s' "${IMAGE_REPO}" | tr '[:upper:]' '[:lower:]')"
+          if [[ ! "${IMAGE_DIGEST}" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+            echo "Invalid manifest digest: ${IMAGE_DIGEST}" >&2
+            exit 1
+          fi
+          cosign sign --yes "${REPO_LOWER}@${IMAGE_DIGEST}"
