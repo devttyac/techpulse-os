@@ -20,10 +20,10 @@ COPY src/ ./src/
 COPY static/ ./static/
 COPY seed_data/ ./seed_data/
 
-# Non-root runtime user and persistent data directories
+# Non-root runtime user and persistent data directories (keep app code root-owned)
 RUN groupadd -g 1000 app && useradd -u 1000 -g 1000 -m -s /usr/sbin/nologin app \
     && mkdir -p /app/data/audio /app/data/episodes /app/data/cache \
-    && chown -R app:app /app
+    && chown -R app:app /app/data
 
 USER app
 
