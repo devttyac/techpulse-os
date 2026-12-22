@@ -457,7 +457,7 @@ def _evaluate_dispatch_gate(snapshot: object) -> tuple[bool, str]:
         return False, f"model_not_approved:{snapshot.selected_model_status}:{snapshot.model_reason}"
     if not _nonempty_safe_str(snapshot.price_revision):
         return False, "price_revision_missing_or_unverified"
-    if snapshot.credential_source not in ("managed", "environment"):
+    if snapshot.credential_source not in ("managed", "environment", "keygate"):
         return False, f"credential_blocked:{snapshot.credential_source}:{snapshot.credential_status}"
     if snapshot.credential_status not in ("configured", "present_unverified"):
         return False, f"credential_blocked:{snapshot.credential_source}:{snapshot.credential_status}"

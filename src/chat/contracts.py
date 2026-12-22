@@ -29,6 +29,7 @@ ALLOWED_CHAT_PROVIDERS = frozenset({"gemini", "openrouter"})
 ALLOWED_CREDENTIAL_SOURCES = frozenset({
     "managed",
     "environment",
+    "keygate",
     "disabled",
     "unconfigured",
     "unreadable",
