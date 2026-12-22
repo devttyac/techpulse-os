@@ -91,7 +91,9 @@ class SourceHealthTests(unittest.IsolatedAsyncioTestCase):
     async def test_partial_tldr_attempt_survives_cancellation_and_recovery(self):
         from src import ingestion
         from src.provenance import discovery_record
-        with patch.object(main, "ingest_all_domains", ingestion.ingest_all_domains):
+        with patch.dict(os.environ, {"TECHPULSE_TLDR_DISCOVERY": "disabled"}), patch.object(
+            main, "ingest_all_domains", ingestion.ingest_all_domains
+        ):
             await main.run_daily_pipeline()
         prior = (await main.get_refresh_status())["source_health"]
         self.assertEqual(prior["status"], "disabled")
@@ -311,7 +313,9 @@ class SourceHealthTests(unittest.IsolatedAsyncioTestCase):
     async def test_disabled_discovery_run_is_unready_not_healthy_and_keeps_historical(self):
         from src import ingestion
         prior = self.seed_completed_check()
-        with patch.object(main, "ingest_all_domains", ingestion.ingest_all_domains):
+        with patch.dict(os.environ, {"TECHPULSE_TLDR_DISCOVERY": "disabled"}), patch.object(
+            main, "ingest_all_domains", ingestion.ingest_all_domains
+        ):
             await main.run_daily_pipeline()
         health = (await main.get_refresh_status())["source_health"]
         discovery = health["stages"]["discovery"]

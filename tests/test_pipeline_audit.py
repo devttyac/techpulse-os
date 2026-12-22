@@ -33,7 +33,7 @@ from src import tts_engine
 from src import ingestion
 from src.acquisition.tldr import discover_from_fixtures
 from src.provenance import discovery_record
-from src.content_availability import load_source_health
+from src.content_availability import empty_source_health, load_source_health
 from src.evidence_store import EvidenceStore
 from src.operations import OperationEvent
 from src.provenance import RunRecord
@@ -104,7 +104,8 @@ class PipelineAuditTests(unittest.IsolatedAsyncioTestCase):
         return row
 
     async def test_disabled_discovery_stops_before_legacy_synthesis_or_publication(self):
-        with patch.object(main, "ingest_all_domains", ingestion.ingest_all_domains), patch.object(
+        with patch.dict(os.environ, {"TECHPULSE_TLDR_DISCOVERY": "disabled"}), patch.object(
+                main, "ingest_all_domains", ingestion.ingest_all_domains), patch.object(
                 main, "synthesize_briefing", AsyncMock(side_effect=AssertionError("Discovery is not evidence"))):
             await main.run_daily_pipeline()
         self.assertEqual(self.rows()[0]["status"], "failed")
@@ -127,7 +128,8 @@ class PipelineAuditTests(unittest.IsolatedAsyncioTestCase):
             diagnostics["discovery"] = discovery_record(result)
             return {"ai": [{"url": result["candidates"][0]["url"], "title": "A story",
                             "summary": "Newsletter excerpt"}]}
-        with patch.object(main, "ingest_all_domains", candidate_only), patch.object(
+        with patch.object(main, "source_health", empty_source_health()), patch.object(
+                main, "ingest_all_domains", candidate_only), patch.object(
                 main, "synthesize_briefing", AsyncMock(side_effect=AssertionError("Candidate is not evidence"))):
             await main.run_daily_pipeline()
         self.assertEqual(self.rows()[0]["error_category"], "source_not_admitted")

@@ -10,6 +10,7 @@ import hmac
 import math
 import copy
 import sqlite3
+import unicodedata
 import uuid
 from urllib.parse import urlparse, quote
 from contextlib import asynccontextmanager
@@ -271,6 +272,9 @@ async def _auth_security_headers_middleware(request: Request, call_next):
         response.headers["Content-Security-Policy"] = "default-src 'none'; sandbox"
     elif request.url.path.startswith("/static/") and request.url.path.endswith((".css", ".js")):
         response.headers.setdefault("Cache-Control", "no-cache")
+    if request.url.path == "/api/chat" or re.fullmatch(r"/api/episodes/[^/]+/chat", request.url.path):
+        for key, value in _auth_no_store_headers().items():
+            response.headers[key] = value
     if request.url.path.startswith("/auth/"):
         for header_name in (
             "access-control-allow-origin",
@@ -288,7 +292,11 @@ async def _auth_security_headers_middleware(request: Request, call_next):
 
 @app.exception_handler(RequestValidationError)
 async def _auth_safe_validation_exception_handler(request: Request, exc: RequestValidationError):
-    if request.url.path.startswith("/auth/"):
+    if (
+        request.url.path.startswith("/auth/")
+        or request.url.path == "/api/chat"
+        or re.fullmatch(r"/api/episodes/[^/]+/chat", request.url.path)
+    ):
         errors = []
         for item in jsonable_encoder(exc.errors()):
             if isinstance(item, dict):
@@ -848,7 +856,7 @@ async def run_daily_pipeline(*, run_record=None):
         discovery_status = discovery.get("status") if isinstance(discovery, dict) and isinstance(discovery.get("status"), str) else None
         # Publication needs a durable run claim (frozen context). Disabled or
         # failed discovery, or a direct call without a claim, admits nothing.
-        if discovery_status == "disabled":
+        if discovery_status in ("disabled", "partial", "fixture_only", "failed"):
             _publish_source_check(run)
         frozen_context = run.data.get("frozen_run_context")
         if discovery_status in ("disabled", "failed") or not isinstance(frozen_context, dict):
@@ -858,6 +866,8 @@ async def run_daily_pipeline(*, run_record=None):
                               "source_not_admitted")
             run.stage_updates = [("discovery", "unready", "source_not_ready")] if discovery_status == "disabled" else \
                 [("discovery", "unavailable", None)] if discovery_status == "failed" else \
+                [("discovery", "partial" if discovery_status == "partial" else "healthy", None),
+                 ("admission", "unready", "unready_profile")] if discovery_status in ("partial", "fixture_only") else \
                 [("admission", "unready", "unready_profile")]
             message = ("TLDR discovery is disabled pending interface and use-rights verification." if discovery_status == "disabled" else
                        "TLDR discovery failed; no publisher articles were admitted." if discovery_status == "failed" else
@@ -882,7 +892,10 @@ async def run_daily_pipeline(*, run_record=None):
                 STORAGE_DIR, run.data["run_id"], stages=publication_stages,
                 diagnostics=run.data["ingestion"], post_publication=_post_publication_cleanup)
         updates = _stage_health_updates(outcome.stage_states)
-        if any(stage == "admission" and state != "unready" for stage, state, _ in updates) and not any(
+        if discovery_status in ("partial", "fixture_only") and not any(
+                stage == "discovery" for stage, _, _ in updates):
+            updates.insert(0, ("discovery", "partial" if discovery_status == "partial" else "healthy", None))
+        elif any(stage == "admission" and state != "unready" for stage, state, _ in updates) and not any(
                 stage == "discovery" for stage, _, _ in updates):
             updates.insert(0, ("discovery", "healthy", None))
         run.stage_updates = updates
@@ -939,16 +952,45 @@ async def run_daily_pipeline(*, run_record=None):
         _finalize_pipeline_run(run, terminal_status, terminal_error, episode_path, saved_episode)
 
 class ChatRequest(BaseModel):
-    query: str
-    episode_id: str = Field(min_length=1)
+    model_config = ConfigDict(extra="forbid")
+
+    query: str = Field(min_length=1, max_length=4000)
+    episode_id: str = Field(min_length=4, max_length=32)
+    request_id: Optional[str] = Field(default=None, max_length=128)
+    attempt_id: Optional[str] = Field(default=None, max_length=128)
+    client_idempotency_key: Optional[str] = Field(default=None, max_length=128)
 
     @field_validator("episode_id")
     @classmethod
     def _validate_episode_id(cls, value: str) -> str:
         cleaned = value.strip()
-        if not cleaned or cleaned.lower() == "unknown":
-            raise ValueError("episode_id is required")
+        if not re.fullmatch(r"ep-[0-9]+", cleaned):
+            raise ValueError("episode_id must match ep-<digits>")
         return cleaned
+
+    @field_validator("query", "request_id", "attempt_id", "client_idempotency_key")
+    @classmethod
+    def _reject_control_chars(cls, value: Optional[str], info) -> Optional[str]:
+        if value is None:
+            return None
+        is_query = info.field_name == "query"
+        for ch in value:
+            code = ord(ch)
+            if code == 0x7F or 0x80 <= code <= 0x9F or ch in ("\u0085", "\u2028", "\u2029"):
+                raise ValueError("control characters are not permitted")
+            if code < 0x20 and not (is_query and ch in ("\t", "\n", "\r")):
+                raise ValueError("control characters are not permitted")
+            if unicodedata.category(ch) in ("Cf", "Co", "Cs"):
+                raise ValueError("format characters are not permitted")
+        if is_query:
+            if not value.strip():
+                raise ValueError("query must not be blank")
+        else:
+            if not value:
+                return None
+            if not re.fullmatch(r"[A-Za-z0-9_.:-]{1,128}", value):
+                raise ValueError(f"{info.field_name} must be a safe ASCII identifier")
+        return value
 
 @app.get("/healthz")
 async def health_check():
@@ -1051,9 +1093,18 @@ async def read_episode_detail(episode_id: str, auth: bool = Depends(require_auth
 
 
 @app.get("/api/episodes/{episode_id}/chat")
-async def read_episode_chat(episode_id: str, auth: bool = Depends(require_auth)):
-    if not re.fullmatch(r"ep-[0-9]+", episode_id):
-        raise HTTPException(status_code=404, detail="Episode not found")
+async def read_episode_chat(episode_id: str, response: Response, auth: bool = Depends(require_auth)):
+    from src.settings import parse_deployment_profile
+    no_store_headers = {"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"}
+    response.headers.update(no_store_headers)
+    try:
+        profile = parse_deployment_profile()
+    except ValueError:
+        profile = "public"
+    if profile == "public" and not os.getenv("API_SECRET_KEY", "").strip():
+        raise HTTPException(status_code=401, detail="Authentication required on public deployments", headers=no_store_headers)
+    if not re.fullmatch(r"ep-[0-9]{1,29}", episode_id):
+        raise HTTPException(status_code=404, detail="Episode not found", headers=no_store_headers)
     state_root = os.path.join(STORAGE_DIR, "state")
     chat_view = None
     managed_present = False
@@ -1063,11 +1114,19 @@ async def read_episode_chat(episode_id: str, auth: bool = Depends(require_auth))
                 read_episode_chat_history, state_root, episode_id
             )
         except EpisodeProjectionError as exc:
-            headers = {"Retry-After": "5"} if exc.status_code == 503 else None
+            headers = dict(no_store_headers)
+            if exc.status_code == 503:
+                headers["Retry-After"] = "5"
             raise HTTPException(status_code=exc.status_code, detail=exc.detail, headers=headers) from exc
         if managed_present:
             return chat_view
-    await get_episode_detail(episode_id, auth)
+    try:
+        await get_episode_detail(episode_id, auth)
+    except HTTPException as exc:
+        merged_headers = dict(no_store_headers)
+        if exc.headers:
+            merged_headers.update(exc.headers)
+        raise HTTPException(status_code=exc.status_code, detail=exc.detail, headers=merged_headers) from exc
     if chat_view is not None:
         return chat_view
     return {
@@ -1080,10 +1139,26 @@ async def read_episode_chat(episode_id: str, auth: bool = Depends(require_auth))
     }
 
 @app.post("/api/chat")
-async def chat_endpoint(req: ChatRequest, auth: bool = Depends(require_auth)):
-    # TP19/TP44 must replace the legacy provider cascade with an approved,
-    # revision-bound adapter before this route can make a provider call.
-    raise HTTPException(status_code=503, detail="Chat model and adapter are not approved")
+async def chat_endpoint(req: ChatRequest, response: Response, auth: bool = Depends(require_auth)):
+    from src.chat.runtime import execute_episode_chat
+
+    no_store_headers = {"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"}
+    response.headers.update(no_store_headers)
+    status_code, payload = await execute_episode_chat(
+        STORAGE_DIR,
+        episode_id=req.episode_id,
+        query=req.query,
+        request_id=req.request_id,
+        attempt_id=req.attempt_id,
+        client_idempotency_key=req.client_idempotency_key,
+    )
+    if status_code != 200:
+        raise HTTPException(
+            status_code=status_code,
+            detail=payload.get("detail", "Chat model and adapter are not approved"),
+            headers=no_store_headers,
+        )
+    return payload
 
 @app.post("/api/refresh")
 @_audit_handler_failures("refresh")
