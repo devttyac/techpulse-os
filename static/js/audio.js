@@ -347,7 +347,11 @@
     if (!chapters.length) {
       renderedChapters = [];
       activeChapterIndex = 0;
+      lastSyncedRenderKey = '';
       container.textContent = 'No chapters recorded for this episode.';
+      if (tp.briefings && typeof tp.briefings.renderSyncedBriefing === 'function') {
+        tp.briefings.renderSyncedBriefing(ep, 0, []);
+      }
       syncActiveChapter(null, true);
       return;
     }

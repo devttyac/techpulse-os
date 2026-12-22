@@ -421,7 +421,18 @@ def _resolve_keygate_credential(
             api_key=None,
         )
 
-    token_marker = "none" if caller_token is None else hashlib.sha256(caller_token.encode("ascii")).hexdigest()
+    if caller_token is None or not caller_token.strip():
+        return ResolvedProviderCredential(
+            provider=provider,
+            source="keygate",
+            status="blocked",
+            available=False,
+            credential_revision=f"{provider}:keygate:missing-token:{rev_tag}",
+            key_version=None,
+            reason="keygate_caller_token_required",
+            api_key=None,
+        )
+    token_marker = hashlib.sha256(caller_token.encode("ascii")).hexdigest()
     binding_digest = hashlib.sha256(f"{validated_url}|{token_marker}".encode("utf-8")).hexdigest()[:12]
     return ResolvedProviderCredential(
         provider=provider,

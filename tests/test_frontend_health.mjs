@@ -302,4 +302,32 @@ test('Live status badge updates safely via textContent across READY/SYNCING/BLOC
   mode = 'healthz_blocked';
   await r.context.TechPulse.health.checkServerHealthz();
   assert.equal(r.elements.get('live-status-text').textContent, 'BLOCKED');
+
+  // CR-002: syncing -> ready and offline -> ready recover via pollRefreshStatus() alone
+  let hzState = 'syncing';
+  let rfState = 'ready';
+  const rRec = createDomRuntime(async (url) => {
+    if (url === '/healthz') {
+      if (hzState === 'offline') return jsonReply(503, {});
+      if (hzState === 'syncing') return jsonReply(200, { status: 'healthy', pipeline_status: { running: true, stage: 'acquisition' } });
+      return jsonReply(200, { status: 'healthy', scheduler_status: { status: 'ready' }, pipeline_status: { running: false, stage: 'idle' } });
+    }
+    if (url === '/api/refresh/status') {
+      if (rfState === 'ready') return jsonReply(200, { running: false, stage: 'idle', message: 'Ready' });
+      return jsonReply(200, { running: true, stage: 'acquisition' });
+    }
+    return jsonReply(200, {});
+  });
+  await rRec.context.TechPulse.health.checkServerHealthz();
+  assert.equal(rRec.elements.get('live-status-text').textContent, 'SYNCING');
+  hzState = 'ready';
+  await rRec.context.pollRefreshStatus();
+  assert.equal(rRec.elements.get('live-status-text').textContent, 'READY');
+
+  hzState = 'offline';
+  await rRec.context.TechPulse.health.checkServerHealthz();
+  assert.equal(rRec.elements.get('live-status-text').textContent, 'OFFLINE');
+  hzState = 'ready';
+  await rRec.context.pollRefreshStatus();
+  assert.equal(rRec.elements.get('live-status-text').textContent, 'READY');
 });

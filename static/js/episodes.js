@@ -20,7 +20,7 @@
     if (storyDisplayCache.has(ep)) return storyDisplayCache.get(ep);
     const tp = global.TechPulse || {};
     const domainIds = tp.DOMAIN_IDS || ['ai', 'cloud', 'data', 'sec', 'devops', 'arch', 'finops', 'gov'];
-    const safe = tp.api ? tp.api.safeUrl : () => '#';
+    const safe = tp.api && typeof tp.api.safeUrl === 'function' ? tp.api.safeUrl : () => '#';
     const own = (obj, key) => Object.prototype.hasOwnProperty.call(obj, key);
     const isObject = (value) => value && typeof value === 'object' && !Array.isArray(value);
     const nonempty = (value) => typeof value === 'string' && value.trim().length > 0;
