@@ -13,10 +13,9 @@
 # - Enables llm-keygate v1.4.0 per-caller Bearer auth by default via a read-only
 #   regular token file (enforced st_mode & 0o027 == 0, e.g. 0400/0440/0600/0640;
 #   group-writable or world-accessible files fail closed). Provision it on the
-#   host with scripts/enroll-caller.sh. For local
-#   development without caller auth, override TECHPULSE_LLM_KEYGATE_CALLER_TOKEN_FILE="",
-#   remove the volume mount below, and remove "caller_token_file" from both routes
-#   in /etc/llm-keygate/routes.json before reloading llm-keygate.
+#   host with scripts/enroll-caller.sh. A caller token file is mandatory
+#   whenever a keygate provider URL is configured (empty/missing token fails
+#   closed with keygate_caller_token_required).
 # - Leave GEMINI_API_KEY and OPENROUTER_API_KEY empty in the container environment
 #   so raw provider keys never enter the container. (Legacy google-genai synthesis
 #   in src/synthesizer.py has no Gemini credential while GEMINI_API_KEY is blank.)

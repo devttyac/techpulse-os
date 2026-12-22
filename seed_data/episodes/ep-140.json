@@ -19,21 +19,24 @@
       "seconds": 0,
       "title": "1. Microsoft Fabric OneLake Delta Parquet Architecture",
       "source_name": "MS Learn",
-      "source_url": "https://learn.microsoft.com/en-us/fabric/"
+      "source_url": "https://learn.microsoft.com/en-us/fabric/",
+      "domain": "data"
     },
     {
-      "time": "01:45",
-      "seconds": 105,
+      "time": "01:05",
+      "seconds": 65,
       "title": "2. Apache Iceberg Metadata Scaling on S3/Blob Storage",
       "source_name": "Snowflake",
-      "source_url": "https://www.snowflake.com/en/blog/"
+      "source_url": "https://www.snowflake.com/en/blog/",
+      "domain": "data"
     },
     {
-      "time": "03:30",
-      "seconds": 210,
+      "time": "02:00",
+      "seconds": 120,
       "title": "3. Cost Comparison: Fabric F-SKU vs Snowflake Warehouses",
       "source_name": "FinOps",
-      "source_url": "https://www.finops.org/framework/"
+      "source_url": "https://www.finops.org/framework/",
+      "domain": "finops"
     }
   ],
   "takeaways": {
@@ -184,7 +187,7 @@
   },
   "flashcards": [
     {
-      "domain": "\ud83d\udcca Lakehouse Architecture",
+      "domain": "📊 Lakehouse Architecture",
       "question": "Why are enterprise teams migrating from proprietary data warehouse tables to Apache Iceberg metadata catalogs?",
       "answer": "Iceberg eliminates vendor lock-in by storing data in open Parquet format on customer cloud storage, allowing multiple compute engines (Snowflake, Spark, Trino) to query identical data with ACID transactions.",
       "cite": "Source: Snowflake Architecture Center 2026",

@@ -537,6 +537,14 @@
       const el = doc.getElementById(id);
       if (el) el.textContent = '';
     }
+    const syncedKicker = doc.getElementById('synced-story-kicker');
+    if (syncedKicker) syncedKicker.textContent = 'PLAYING NOW';
+    const syncedTitle = doc.getElementById('synced-story-title');
+    if (syncedTitle) syncedTitle.textContent = message;
+    const syncedSummary = doc.getElementById('synced-story-summary');
+    if (syncedSummary) syncedSummary.textContent = '';
+    const passagesCount = doc.getElementById('saved-passages-count');
+    if (passagesCount) passagesCount.textContent = '0 units';
     const chCounter = doc.getElementById('console-ch-counter');
     if (chCounter) chCounter.textContent = 'Ch 0 of 0';
     const upNext = doc.getElementById('up-next-card');
@@ -583,9 +591,22 @@
     }
   }
 
+  function safeEscapeHtml(value) {
+    const tp = global.TechPulse || {};
+    if (tp.api && typeof tp.api.escapeHtml === 'function') {
+      return tp.api.escapeHtml(value);
+    }
+    return String(value == null ? '' : value)
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#39;');
+  }
+
   async function loadEpisodesFromBackend() {
     const tp = global.TechPulse || {};
-    const esc = tp.api ? tp.api.escapeHtml : (s) => String(s || '');
+    const esc = safeEscapeHtml;
     const doc = global.document;
     try {
       const res = await tp.api.apiFetch('/api/episodes');

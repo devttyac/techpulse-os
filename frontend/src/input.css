@@ -1082,7 +1082,8 @@
   padding: 24px 26px;
 }
 
-.bc-deck-foot.is-expanded.hidden {
+.bc-deck-foot.is-expanded.hidden,
+.bc-next-story.hidden {
   display: none;
 }
 

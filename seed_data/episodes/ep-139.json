@@ -19,21 +19,24 @@
       "seconds": 0,
       "title": "1. Kernel-Level TCP Telemetry with Zero Overhead",
       "source_name": "eBPF.io",
-      "source_url": "https://ebpf.io/what-is-ebpf/"
+      "source_url": "https://ebpf.io/what-is-ebpf/",
+      "domain": "devops"
     },
     {
-      "time": "01:20",
-      "seconds": 80,
+      "time": "01:00",
+      "seconds": 60,
       "title": "2. OpenTelemetry W3C Distributed Context Propagation",
       "source_name": "OTel Docs",
-      "source_url": "https://opentelemetry.io/docs/"
+      "source_url": "https://opentelemetry.io/docs/",
+      "domain": "devops"
     },
     {
-      "time": "02:50",
-      "seconds": 170,
+      "time": "01:40",
+      "seconds": 100,
       "title": "3. Zero-Trust Identity & Static Secret Removal",
       "source_name": "NIST SP 800-207",
-      "source_url": "https://csrc.nist.gov/publications/detail/sp/800-207/final"
+      "source_url": "https://csrc.nist.gov/publications/detail/sp/800-207/final",
+      "domain": "sec"
     }
   ],
   "takeaways": {
@@ -188,7 +191,7 @@
   },
   "flashcards": [
     {
-      "domain": "\u26a1 Platform SRE",
+      "domain": "⚡ Platform SRE",
       "question": "How does eBPF-based observability differ from traditional sidecar proxy telemetry (e.g., Envoy)?",
       "answer": "eBPF runs bytecode directly inside the Linux kernel, capturing socket and network metrics across all pods on a node with <1% CPU overhead, eliminating sidecar memory bloat and context-switch latency.",
       "cite": "Source: eBPF Foundation 2026",

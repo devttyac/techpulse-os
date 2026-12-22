@@ -71,32 +71,35 @@
     const esc = safeEscapeHtml;
     const safe = tp.api && typeof tp.api.safeUrl === 'function' ? tp.api.safeUrl : () => '#';
     const styles = tp.DOMAIN_STYLES || {};
-    const chapters = Array.isArray(chaptersList) ? chaptersList : (Array.isArray(ep.chapters) ? ep.chapters : []);
+    const chapters = Array.isArray(chaptersList) ? chaptersList : [];
+    if (!chapters.length) {
+      if (kickerEl) kickerEl.textContent = 'BRIEFING UNAVAILABLE';
+      if (sourceEl) sourceEl.textContent = '';
+      titleEl.textContent = 'Chapter briefing unavailable';
+      summaryEl.textContent = 'No validated chapter evidence is available for this episode.';
+      if (ptsEl) ptsEl.innerHTML = '';
+      if (actionsEl) actionsEl.innerHTML = '';
+      if (upNextCard) upNextCard.classList.add('hidden');
+      return;
+    }
     const idx = Number.isInteger(activeIdx) && activeIdx >= 0 && activeIdx < chapters.length ? activeIdx : 0;
     const ch = chapters[idx] || null;
     const nextCh = idx + 1 < chapters.length ? chapters[idx + 1] : null;
 
-    let domainKey = (ch && (ch.primary_domain || ch.domain)) || 'ai';
+    const rawDomain = ch ? (ch.primary_domain || ch.domain || '') : '';
+    const domainKey = typeof rawDomain === 'string' && rawDomain.trim() ? rawDomain.trim() : '';
     let job = null;
-    const domainJobs = getManagedJobsForDomain(ep, domainKey);
-    if (domainJobs.length) {
-      job = domainJobs.find((j) => j && j.briefing && (
-        (ch && ch.article_id && j.article_id === ch.article_id) ||
-        (ch && ch.chapter_title && j.article_title === ch.chapter_title)
-      )) || domainJobs[0];
-    }
-    if (!job && ep.briefings_by_domain) {
-      for (const dk of (tp.DOMAIN_IDS || ['ai', 'cloud', 'data', 'sec', 'devops', 'arch', 'finops', 'gov'])) {
-        const list = getManagedJobsForDomain(ep, dk);
-        if (list.length && list[0] && list[0].briefing) {
-          job = list[0];
-          domainKey = dk;
-          break;
-        }
+    if (domainKey && ch) {
+      const domainJobs = getManagedJobsForDomain(ep, domainKey);
+      if (domainJobs.length) {
+        job = domainJobs.find((j) => j && j.briefing && (
+          (ch.article_id && j.article_id === ch.article_id) ||
+          (ch.chapter_title && j.article_title === ch.chapter_title)
+        )) || null;
       }
     }
 
-    const domLabel = ((styles[domainKey] && styles[domainKey].label) || domainKey).toUpperCase();
+    const domLabel = domainKey ? (((styles[domainKey] && styles[domainKey].label) || domainKey).toUpperCase()) : '';
     const chTime = (ch && (ch._jumpTime || ch.time)) || '';
     const nextTime = (nextCh && (nextCh._jumpTime || nextCh.time)) || '';
     if (kickerEl) {
@@ -123,10 +126,10 @@
 
     if (briefing && briefing.summary) {
       summaryEl.textContent = briefing.summary;
-    } else if (ep.takeaways && ep.takeaways[domainKey] && Array.isArray(ep.takeaways[domainKey].bullets) && ep.takeaways[domainKey].bullets.length) {
+    } else if (domainKey && ep.takeaways && ep.takeaways[domainKey] && Array.isArray(ep.takeaways[domainKey].bullets) && ep.takeaways[domainKey].bullets.length) {
       summaryEl.textContent = ep.takeaways[domainKey].bullets[0];
     } else {
-      summaryEl.textContent = 'Inspect All 8 Domains or Saved Passages for full evidence and attribution for this episode.';
+      summaryEl.textContent = 'No matched briefing summary recorded for this chapter. Open All 8 Domains or Saved Passages for available evidence.';
     }
 
     if (ptsEl) {
@@ -139,7 +142,7 @@
         cards.push({ head: 'Interview Framing', body: briefing.interview_angle.question });
       } else if (briefing && briefing.practical_implication && briefing.practical_implication.text) {
         cards.push({ head: 'Practical Implication', body: briefing.practical_implication.text });
-      } else if (ep.takeaways && ep.takeaways[domainKey] && ep.takeaways[domainKey].interview_framing) {
+      } else if (domainKey && ep.takeaways && ep.takeaways[domainKey] && ep.takeaways[domainKey].interview_framing) {
         cards.push({ head: 'Interview Framing', body: ep.takeaways[domainKey].interview_framing });
       }
       ptsEl.innerHTML = cards.slice(0, 2).map((pt) =>
@@ -164,8 +167,8 @@
 
     if (upNextCard && upNextTitle && upNextKicker) {
       if (nextCh) {
-        const nextDom = nextCh.primary_domain || nextCh.domain || '';
-        const nextDomLabel = ((styles[nextDom] && styles[nextDom].label) || nextDom).toUpperCase();
+        const nextDom = typeof (nextCh.primary_domain || nextCh.domain) === 'string' ? (nextCh.primary_domain || nextCh.domain).trim() : '';
+        const nextDomLabel = nextDom ? ((styles[nextDom] && styles[nextDom].label) || nextDom).toUpperCase() : '';
         upNextKicker.textContent = ['UP NEXT', nextTime && nextTime !== 'Unavailable' ? nextTime : '', nextDomLabel].filter(Boolean).join(' \u00b7 ');
         upNextTitle.textContent = nextCh._title || nextCh.chapter_title || nextCh.title || 'Next chapter';
         if (upNextBtn) {
@@ -410,8 +413,7 @@
 
   function renderCitationsHtml(citations, jobMeta) {
     if (!Array.isArray(citations) || !citations.length) return '';
-    const tp = global.TechPulse || {};
-    const esc = tp.api ? tp.api.escapeHtml : (s) => String(s || '');
+    const esc = safeEscapeHtml;
     return '<div class="flex flex-wrap items-center gap-1.5 mt-1.5">' +
       citations.map((cit, idx) => {
         if (!cit || !cit.article_id || !cit.version_id || !cit.passage_id) return '';
@@ -430,8 +432,7 @@
   }
 
   function renderAttributionBadge(labelKey) {
-    const tp = global.TechPulse || {};
-    const esc = tp.api ? tp.api.escapeHtml : (s) => String(s || '');
+    const esc = safeEscapeHtml;
     const entry = ATTRIBUTION_DISPLAY[labelKey] || { label: String(labelKey || 'Attribution'), cls: 'bg-white/10 text-slate-300 border border-white/10' };
     return '<span class="inline-block px-1.5 py-0.5 rounded text-[9px] font-mono font-bold ' + entry.cls + '">' + esc(entry.label) + '</span>';
   }
@@ -619,8 +620,8 @@
   function updateAllDomainContent(ep) {
     const tp = global.TechPulse || {};
     const allDomains = tp.DOMAIN_IDS || ['ai', 'cloud', 'data', 'sec', 'devops', 'arch', 'finops', 'gov'];
-    const esc = tp.api ? tp.api.escapeHtml : (s) => String(s || '');
-    const safe = tp.api ? tp.api.safeUrl : () => '#';
+    const esc = safeEscapeHtml;
+    const safe = tp.api && typeof tp.api.safeUrl === 'function' ? tp.api.safeUrl : () => '#';
     const styles = tp.DOMAIN_STYLES || {};
     const doc = global.document;
     if (!doc || !ep) return;
@@ -708,7 +709,6 @@
         container.innerHTML = '<div class="p-5 rounded-xl theme-card-bg border space-y-2"><h4 class="text-sm font-semibold text-slate-200">' + esc(dom.toUpperCase()) + ' coverage</h4><p class="text-xs text-slate-400 tp-wrap">' + esc(explanation) + '</p></div>';
       }
     });
-    renderSyncedBriefing(ep, 0);
     renderSavedPassages(ep);
   }
 
