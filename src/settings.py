@@ -29,11 +29,15 @@ from src.auth.service import resolve_transport_policy
 from src.operations import OperationEvent
 from src.provider_keys import (
     ALLOWED_PROVIDERS,
+    KEYGATE_CALLER_TOKEN_FILE_ENV_VAR,
+    KEYGATE_ENV_NAMES,
+    KEYGATE_PROVIDER_URL_ENV_VARS,
     PROVIDER_ENV_VARS,
     PROVIDER_KEY_NEXT_ENV_VAR,
     PROVIDER_KEY_VERSION_ENV_VAR,
     ProviderKeyCryptoError,
     ProviderKeyError,
+    _resolve_keygate_credential,
     coerce_and_validate_key,
     decrypt_provider_key,
     decrypt_stored_provider_credential,
@@ -41,11 +45,14 @@ from src.provider_keys import (
     load_next_provider_encryption_key,
     load_provider_encryption_key,
     next_key_version_label,
+    parse_keygate_enabled,
     parse_provider_envelope_json,
     provider_record_id,
+    read_keygate_caller_token,
     resolve_effective_provider_credential,
     stage_key_rotation,
     validate_key_version,
+    validate_keygate_url,
     validate_provider_api_key,
 )
 from src.run_coordinator import capture_zone_rules
@@ -313,6 +320,17 @@ class SettingsService:
             env_present = bool((env.get(variable, "") or "").strip())
             row = rows.get(provider)
             if row is None:
+                keygate_cred = _resolve_keygate_credential(provider, env, rev_tag="implicit")
+                if keygate_cred is not None:
+                    entry = {
+                        "source": keygate_cred.source,
+                        "status": keygate_cred.status,
+                        "credential_revision": keygate_cred.credential_revision,
+                    }
+                    if keygate_cred.reason is not None:
+                        entry["reason"] = keygate_cred.reason
+                    credentials[provider] = entry
+                    continue
                 credentials[provider] = {
                     "source": "environment" if env_present else "unconfigured",
                     "status": "present_unverified" if env_present else "missing",
@@ -327,6 +345,17 @@ class SettingsService:
                     "credential_revision": f"{provider}:disabled:rev-{rev}",
                 }
             elif source == "environment":
+                keygate_cred = _resolve_keygate_credential(provider, env, rev_tag=f"rev-{rev}")
+                if keygate_cred is not None:
+                    entry = {
+                        "source": keygate_cred.source,
+                        "status": keygate_cred.status,
+                        "credential_revision": keygate_cred.credential_revision,
+                    }
+                    if keygate_cred.reason is not None:
+                        entry["reason"] = keygate_cred.reason
+                    credentials[provider] = entry
+                    continue
                 credentials[provider] = {
                     "source": "environment",
                     "status": "present_unverified" if env_present else "missing",
@@ -753,11 +782,15 @@ class SettingsService:
     def select_environment_provider_source(
         self, provider, *, expected_revision=None, environ=None
     ):
-        """Explicitly switch a provider to an available legacy environment variable source."""
+        """Explicitly switch a provider to an available environment or keygate source."""
         self._validate_provider_and_revision(provider, expected_revision)
         env = os.environ if environ is None else environ
         env_var = PROVIDER_ENV_VARS[provider]
-        if not (env.get(env_var, "") or "").strip():
+        keygate_cred = _resolve_keygate_credential(provider, env, rev_tag="check")
+        if keygate_cred is not None:
+            if not keygate_cred.available:
+                raise SettingsValidationError({"provider": "environment_key_unavailable"})
+        elif not (env.get(env_var, "") or "").strip():
             raise SettingsValidationError({"provider": "environment_key_unavailable"})
         with self._open() as store:
             rows = store.read_provider_credentials()
@@ -915,7 +948,9 @@ class SettingsService:
         )
 
 
+DEFAULT_LISTEN_HOST = "0.0.0.0"
 DEFAULT_LISTEN_PORT = 8000
+_ALLOWED_LISTEN_HOSTS = frozenset({"0.0.0.0", "127.0.0.1"})
 DEFAULT_STORAGE_DIR = "/app/data"
 DEFAULT_DATA_DIR = "techpulse_data"
 _PORT_RE = re.compile(r"[1-9][0-9]{0,4}\Z")
@@ -943,11 +978,13 @@ COMPOSE_ENV_ALLOWLIST = (
     "TZ",
     "HOST_URL",
     "PORT",
+    "TECHPULSE_LISTEN_HOST",
     "TECHPULSE_LISTEN_PORT",
     "TRUSTED_PROXIES",
     "TECHPULSE_PRIVATE_HTTP_OPT_IN",
     "CRON_SCHEDULE",
     "STORAGE_DIR",
+    *KEYGATE_ENV_NAMES,
     *COMPOSE_SECRET_ENV_NAMES,
 )
 
@@ -981,6 +1018,23 @@ class DeploymentConfig:
             f"data_dir={self.data_dir!r}, mode={self.transport_policy.mode!r}, "
             f"configured_secret_names={self.configured_secret_names!r})"
         )
+
+
+def validate_listener_host(
+    raw_value: object,
+    *,
+    env_name: str = "TECHPULSE_LISTEN_HOST",
+    default: str = DEFAULT_LISTEN_HOST,
+) -> str:
+    """Strictly validate bind host as 0.0.0.0 or 127.0.0.1 without fallback on invalid values."""
+    if raw_value is None or raw_value == "":
+        return default
+    if type(raw_value) is not str or raw_value not in _ALLOWED_LISTEN_HOSTS:
+        raise DeploymentConfigError(
+            f"{env_name} must be '0.0.0.0' or '127.0.0.1'",
+            reason="invalid_listen_host",
+        )
+    return raw_value
 
 
 def validate_listener_port(
@@ -1231,6 +1285,58 @@ def validate_deployment_config(
             "TECHPULSE_PRIVATE_HTTP_OPT_IN must be a valid boolean flag (0/1/true/false)",
             reason="invalid_private_http_opt_in",
         )
+    validate_listener_host(env.get("TECHPULSE_LISTEN_HOST"), env_name="TECHPULSE_LISTEN_HOST")
+    try:
+        keygate_enabled = parse_keygate_enabled(env)
+    except ValueError as exc:
+        raise DeploymentConfigError(
+            "TECHPULSE_LLM_KEYGATE_ENABLED must be 0, 1, true, or false",
+            reason="invalid_keygate_flag",
+        ) from exc
+    if keygate_enabled:
+        raw_tok_path = env.get(KEYGATE_CALLER_TOKEN_FILE_ENV_VAR)
+        if raw_tok_path is not None and raw_tok_path != "":
+            try:
+                caller_token = read_keygate_caller_token(raw_tok_path)
+            except ValueError as exc:
+                raise DeploymentConfigError(
+                    f"{KEYGATE_CALLER_TOKEN_FILE_ENV_VAR} check failed ({exc})",
+                    reason=str(exc),
+                ) from exc
+            for secret_name in COMPOSE_SECRET_ENV_NAMES:
+                secret_val = env.get(secret_name, "")
+                if (
+                    isinstance(secret_val, str)
+                    and secret_val.strip()
+                    and constant_time_equals(caller_token, secret_val.strip())
+                ):
+                    raise DeploymentConfigError(
+                        f"{KEYGATE_CALLER_TOKEN_FILE_ENV_VAR} must be distinct from {secret_name}",
+                        reason="key_separation_violation",
+                    )
+        for provider, url_env_var in KEYGATE_PROVIDER_URL_ENV_VARS.items():
+            raw_kg_url = env.get(url_env_var)
+            raw_provider_key = env.get(PROVIDER_ENV_VARS[provider], "")
+            has_raw_key = isinstance(raw_provider_key, str) and bool(raw_provider_key.strip())
+            if raw_kg_url is None or raw_kg_url == "":
+                if has_raw_key:
+                    raise DeploymentConfigError(
+                        f"{url_env_var} is required when keygate is enabled and {PROVIDER_ENV_VARS[provider]} is set",
+                        reason="keygate_url_missing",
+                    )
+                continue
+            try:
+                validate_keygate_url(raw_kg_url, provider=provider)
+            except ValueError as exc:
+                raise DeploymentConfigError(
+                    f"{url_env_var} is invalid",
+                    reason="invalid_keygate_url",
+                ) from exc
+            if has_raw_key:
+                raise DeploymentConfigError(
+                    f"{PROVIDER_ENV_VARS[provider]} must be blank when {url_env_var} is enabled in keygate mode",
+                    reason="raw_key_forbidden_in_keygate_mode",
+                )
     policy = _resolve_validated_transport_policy(env)
     storage_dir = validate_storage_dir(env.get("STORAGE_DIR"), environ=env)
     data_dir = validate_data_dir(env.get("TECHPULSE_DATA_DIR"))
@@ -1301,8 +1407,13 @@ def run_listener_serve(
     *,
     runner=None,
 ) -> int:
-    """Validate only TECHPULSE_LISTEN_PORT and launch uvicorn programmatically."""
+    """Validate TECHPULSE_LISTEN_HOST and TECHPULSE_LISTEN_PORT and launch uvicorn programmatically."""
     env = os.environ if environ is None else environ
+    listen_host = validate_listener_host(
+        env.get("TECHPULSE_LISTEN_HOST"),
+        env_name="TECHPULSE_LISTEN_HOST",
+        default=DEFAULT_LISTEN_HOST,
+    )
     listen_port = validate_listener_port(
         env.get("TECHPULSE_LISTEN_PORT"),
         env_name="TECHPULSE_LISTEN_PORT",
@@ -1311,7 +1422,7 @@ def run_listener_serve(
     if runner is None:
         import uvicorn
         runner = uvicorn.run
-    runner("src.main:app", host="0.0.0.0", port=listen_port, workers=1)
+    runner("src.main:app", host=listen_host, port=listen_port, workers=1)
     return listen_port
 
 

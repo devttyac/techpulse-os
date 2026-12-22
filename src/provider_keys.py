@@ -3,11 +3,14 @@
 import base64
 import binascii
 from dataclasses import dataclass
+import hashlib
 import json
 import os
 from pathlib import Path
 import re
+import stat
 from typing import Mapping, Optional
+from urllib.parse import urlsplit
 
 from cryptography.exceptions import InvalidTag
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
@@ -32,6 +35,26 @@ PROVIDER_KEY_NEXT_ENV_VAR = "TECHPULSE_PROVIDER_KEY_ENCRYPTION_KEY_NEXT"
 PROVIDER_KEY_VERSION_ENV_VAR = "TECHPULSE_PROVIDER_KEY_VERSION"
 PROVIDER_KEY_VERSION_NEXT_ENV_VAR = "TECHPULSE_PROVIDER_KEY_VERSION_NEXT"
 MFA_KEY_ENV_VAR = "TECHPULSE_MFA_ENCRYPTION_KEY"
+
+KEYGATE_ENABLED_ENV_VAR = "TECHPULSE_LLM_KEYGATE_ENABLED"
+KEYGATE_PROVIDER_URL_ENV_VARS = {
+    "gemini": "TECHPULSE_LLM_KEYGATE_GEMINI_URL",
+    "openrouter": "TECHPULSE_LLM_KEYGATE_OPENROUTER_URL",
+}
+KEYGATE_CALLER_TOKEN_FILE_ENV_VAR = "TECHPULSE_LLM_KEYGATE_CALLER_TOKEN_FILE"
+KEYGATE_ENV_NAMES = (
+    KEYGATE_ENABLED_ENV_VAR,
+    KEYGATE_PROVIDER_URL_ENV_VARS["gemini"],
+    KEYGATE_PROVIDER_URL_ENV_VARS["openrouter"],
+    KEYGATE_CALLER_TOKEN_FILE_ENV_VAR,
+)
+KEYGATE_MAX_CALLER_TOKEN_BYTES = 4096
+KEYGATE_MIN_CALLER_TOKEN_LEN = 32
+_KEYGATE_ALLOWED_HOSTS = frozenset({"127.0.0.1"})
+_KEYGATE_PORT_RE = re.compile(r"[1-9][0-9]{3,4}\Z")
+_KEYGATE_PATH_RE = re.compile(r"/v1/[A-Za-z0-9][A-Za-z0-9._:/-]*\Z")
+_KEYGATE_TRUE_VALUES = frozenset({"1", "true"})
+_KEYGATE_FALSE_VALUES = frozenset({"", "0", "false"})
 
 _KEY_VERSION_RE = re.compile(r"[A-Za-z0-9_.:-]{1,64}\Z")
 _B64_ASCII_RE = re.compile(r"[A-Za-z0-9+/=_-]+\Z")
@@ -74,14 +97,18 @@ class ResolvedProviderCredential:
     key_version: Optional[str]
     reason: Optional[str]
     api_key: Optional[str]
+    endpoint_override: Optional[str] = None
+    caller_token: Optional[str] = None
 
     def __repr__(self) -> str:
         key_state = "[REDACTED]" if self.api_key is not None else "None"
+        caller_state = "[REDACTED]" if self.caller_token is not None else "None"
         return (
             f"ResolvedProviderCredential(provider={self.provider!r}, source={self.source!r}, "
             f"status={self.status!r}, available={self.available!r}, "
             f"credential_revision={self.credential_revision!r}, key_version={self.key_version!r}, "
-            f"reason={self.reason!r}, api_key={key_state})"
+            f"reason={self.reason!r}, api_key={key_state}, "
+            f"endpoint_override={self.endpoint_override!r}, caller_token={caller_state})"
         )
 
 
@@ -111,6 +138,294 @@ def validate_provider_api_key(api_key: str) -> str:
     if not cleaned or len(cleaned) > 1024 or any(ch.isspace() for ch in cleaned):
         raise ValueError("api_key must be a non-empty single-token secret")
     return cleaned
+
+
+def parse_keygate_enabled(environ: Mapping[str, str]) -> bool:
+    """Strictly parse TECHPULSE_LLM_KEYGATE_ENABLED without silent fallback."""
+    raw = environ.get(KEYGATE_ENABLED_ENV_VAR, "")
+    if type(raw) is not str:
+        raise ValueError("invalid_keygate_flag")
+    normalized = raw.strip().lower()
+    if normalized in _KEYGATE_FALSE_VALUES:
+        return False
+    if normalized in _KEYGATE_TRUE_VALUES:
+        return True
+    raise ValueError("invalid_keygate_flag")
+
+
+def validate_keygate_url(raw_url: object, *, provider: str) -> str:
+    """Strictly validate a loopback-only llm-keygate route URL (fail-closed SSRF guard)."""
+    if type(provider) is not str or provider not in ALLOWED_PROVIDERS:
+        raise ValueError("unsupported_provider")
+    if type(raw_url) is not str or not raw_url:
+        raise ValueError("invalid_keygate_url")
+    if raw_url != raw_url.strip() or "\\" in raw_url:
+        raise ValueError("invalid_keygate_url")
+    if any(ord(ch) < 32 or ord(ch) >= 127 or ch.isspace() for ch in raw_url):
+        raise ValueError("invalid_keygate_url")
+    if not raw_url.startswith("http://") or "#" in raw_url:
+        raise ValueError("invalid_keygate_url")
+
+    try:
+        parsed = urlsplit(raw_url)
+    except ValueError as exc:
+        raise ValueError("invalid_keygate_url") from exc
+    if (
+        parsed.scheme != "http"
+        or parsed.username is not None
+        or parsed.password is not None
+        or "@" in parsed.netloc
+        or parsed.fragment != ""
+    ):
+        raise ValueError("invalid_keygate_url")
+
+    if parsed.netloc.count(":") != 1:
+        raise ValueError("invalid_keygate_url")
+    host, port_str = parsed.netloc.split(":", 1)
+    if host not in _KEYGATE_ALLOWED_HOSTS or not _KEYGATE_PORT_RE.fullmatch(port_str):
+        raise ValueError("invalid_keygate_url")
+    port = int(port_str)
+    if not (1024 <= port <= 65535):
+        raise ValueError("invalid_keygate_url")
+
+    path = parsed.path
+    if (
+        ".." in path
+        or "." in path.split("/")
+        or "//" in path
+        or "%" in path
+        or not _KEYGATE_PATH_RE.fullmatch(path)
+    ):
+        raise ValueError("invalid_keygate_url")
+
+    query = parsed.query
+    if provider == "gemini":
+        if query != "alt=sse":
+            raise ValueError("invalid_keygate_url")
+    elif query != "":
+        raise ValueError("invalid_keygate_url")
+
+    canonical = f"http://{host}:{port}{path}" + (f"?{query}" if query else "")
+    if raw_url != canonical:
+        raise ValueError("invalid_keygate_url")
+    return canonical
+
+
+def validate_keygate_caller_token(token: object) -> str:
+    """Validate an llm-keygate per-caller Bearer token (printable ASCII, >= 32 chars)."""
+    if type(token) is not str:
+        raise ValueError("invalid_keygate_caller_token")
+    if len(token) < KEYGATE_MIN_CALLER_TOKEN_LEN or len(token) > KEYGATE_MAX_CALLER_TOKEN_BYTES:
+        raise ValueError("invalid_keygate_caller_token")
+    if any(ord(ch) < 33 or ord(ch) >= 127 for ch in token):
+        raise ValueError("invalid_keygate_caller_token")
+    return token
+
+
+def _has_unsafe_symlink_parent(full_path: str) -> bool:
+    """Return True if any ancestor directory is a symlink (allowing strict macOS OS aliases)."""
+    immediate_parent = os.path.dirname(full_path)
+    if not immediate_parent:
+        return True
+    try:
+        imm_st = os.lstat(immediate_parent)
+    except OSError:
+        return True
+    if stat.S_ISLNK(imm_st.st_mode) or not stat.S_ISDIR(imm_st.st_mode):
+        return True
+
+    cur = immediate_parent
+    seen = set()
+    while cur and cur not in seen:
+        seen.add(cur)
+        try:
+            st = os.lstat(cur)
+        except OSError:
+            return True
+        if stat.S_ISLNK(st.st_mode):
+            if os.uname().sysname == "Darwin" and cur in ("/etc", "/var", "/tmp"):
+                try:
+                    expected = f"private/{cur.lstrip('/')}"
+                    pst = os.lstat(f"/private{cur}")
+                    if os.readlink(cur) == expected and stat.S_ISDIR(pst.st_mode) and pst.st_uid == 0:
+                        parent = os.path.dirname(cur)
+                        if parent == cur:
+                            break
+                        cur = parent
+                        continue
+                except OSError:
+                    return True
+            return True
+        if not stat.S_ISDIR(st.st_mode):
+            return True
+        parent = os.path.dirname(cur)
+        if parent == cur:
+            break
+        cur = parent
+    return False
+
+
+def read_keygate_caller_token(raw_path: object) -> str:
+    """Safely read a regular non-symlink caller token file bounded to 4096 bytes."""
+    if type(raw_path) is not str or not raw_path or raw_path != raw_path.strip():
+        raise ValueError("invalid_keygate_caller_token_path")
+    if (
+        not raw_path.startswith("/")
+        or raw_path.startswith("//")
+        or any(ch in "\x00\r\n" for ch in raw_path)
+        or ".." in raw_path.split("/")
+    ):
+        raise ValueError("invalid_keygate_caller_token_path")
+    if _has_unsafe_symlink_parent(raw_path):
+        raise ValueError("keygate_caller_token_unreadable")
+
+    try:
+        st = os.lstat(raw_path)
+    except OSError as exc:
+        raise ValueError("keygate_caller_token_unreadable") from exc
+    if stat.S_ISLNK(st.st_mode) or not stat.S_ISREG(st.st_mode):
+        raise ValueError("keygate_caller_token_unreadable")
+    if st.st_mode & 0o027:
+        raise ValueError("keygate_caller_token_insecure_perms")
+    if st.st_size > KEYGATE_MAX_CALLER_TOKEN_BYTES:
+        raise ValueError("keygate_caller_token_too_large")
+
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+    fd = -1
+    try:
+        fd = os.open(raw_path, flags)
+        fst = os.fstat(fd)
+        if st.st_dev != fst.st_dev or st.st_ino != fst.st_ino:
+            raise ValueError("keygate_caller_token_unreadable")
+        if fst.st_mode & 0o027:
+            raise ValueError("keygate_caller_token_insecure_perms")
+        if not stat.S_ISREG(fst.st_mode):
+            raise ValueError("keygate_caller_token_unreadable")
+        if fst.st_size > KEYGATE_MAX_CALLER_TOKEN_BYTES:
+            raise ValueError("keygate_caller_token_too_large")
+        with os.fdopen(fd, "rb") as handle:
+            fd = -1
+            raw_bytes = handle.read(KEYGATE_MAX_CALLER_TOKEN_BYTES + 1)
+    except OSError as exc:
+        raise ValueError("keygate_caller_token_unreadable") from exc
+    finally:
+        if fd >= 0:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+
+    if len(raw_bytes) > KEYGATE_MAX_CALLER_TOKEN_BYTES:
+        raise ValueError("keygate_caller_token_too_large")
+    try:
+        decoded = raw_bytes.decode("ascii")
+    except UnicodeDecodeError as exc:
+        raise ValueError("invalid_keygate_caller_token") from exc
+    if decoded.endswith("\r\n"):
+        decoded = decoded[:-2]
+    elif decoded.endswith("\n"):
+        decoded = decoded[:-1]
+    return validate_keygate_caller_token(decoded)
+
+
+def _resolve_keygate_credential(
+    provider: str,
+    env: Mapping[str, str],
+    *,
+    rev_tag: str,
+) -> Optional[ResolvedProviderCredential]:
+    """Resolve optional llm-keygate credential for a provider, or None if not active."""
+    try:
+        enabled = parse_keygate_enabled(env)
+    except ValueError as exc:
+        return ResolvedProviderCredential(
+            provider=provider,
+            source="keygate",
+            status="unreadable",
+            available=False,
+            credential_revision=f"{provider}:keygate:unreadable:{rev_tag}",
+            key_version=None,
+            reason=str(exc),
+            api_key=None,
+        )
+    if not enabled:
+        return None
+
+    url_env_var = KEYGATE_PROVIDER_URL_ENV_VARS[provider]
+    raw_url = env.get(url_env_var)
+    if raw_url is None or raw_url == "":
+        raw_env_key = env.get(PROVIDER_ENV_VARS[provider], "")
+        if type(raw_env_key) is str and raw_env_key.strip():
+            return ResolvedProviderCredential(
+                provider=provider,
+                source="keygate",
+                status="unreadable",
+                available=False,
+                credential_revision=f"{provider}:keygate:unreadable:{rev_tag}",
+                key_version=None,
+                reason="keygate_url_missing",
+                api_key=None,
+            )
+        return None
+
+    try:
+        validated_url = validate_keygate_url(raw_url, provider=provider)
+    except ValueError as exc:
+        return ResolvedProviderCredential(
+            provider=provider,
+            source="keygate",
+            status="unreadable",
+            available=False,
+            credential_revision=f"{provider}:keygate:unreadable:{rev_tag}",
+            key_version=None,
+            reason=str(exc),
+            api_key=None,
+        )
+
+    raw_token_path = env.get(KEYGATE_CALLER_TOKEN_FILE_ENV_VAR)
+    caller_token: Optional[str] = None
+    if raw_token_path is not None and raw_token_path != "":
+        try:
+            caller_token = read_keygate_caller_token(raw_token_path)
+        except ValueError as exc:
+            return ResolvedProviderCredential(
+                provider=provider,
+                source="keygate",
+                status="unreadable",
+                available=False,
+                credential_revision=f"{provider}:keygate:unreadable:{rev_tag}",
+                key_version=None,
+                reason=str(exc),
+                api_key=None,
+            )
+
+    raw_env_key = env.get(PROVIDER_ENV_VARS[provider], "")
+    if type(raw_env_key) is str and raw_env_key.strip():
+        return ResolvedProviderCredential(
+            provider=provider,
+            source="keygate",
+            status="unreadable",
+            available=False,
+            credential_revision=f"{provider}:keygate:unreadable:{rev_tag}",
+            key_version=None,
+            reason="raw_key_forbidden_in_keygate_mode",
+            api_key=None,
+        )
+
+    token_marker = "none" if caller_token is None else hashlib.sha256(caller_token.encode("ascii")).hexdigest()
+    binding_digest = hashlib.sha256(f"{validated_url}|{token_marker}".encode("utf-8")).hexdigest()[:12]
+    return ResolvedProviderCredential(
+        provider=provider,
+        source="keygate",
+        status="configured",
+        available=True,
+        credential_revision=f"{provider}:keygate:{rev_tag}:{binding_digest}",
+        key_version=None,
+        reason=None,
+        api_key=None,
+        endpoint_override=validated_url,
+        caller_token=caller_token,
+    )
 
 
 def decode_aes256_key(raw: object, *, env_name: str) -> bytes:
@@ -570,6 +885,9 @@ def resolve_effective_provider_credential(
 
     env_var = PROVIDER_ENV_VARS[provider]
     if row is None:
+        keygate_cred = _resolve_keygate_credential(provider, env, rev_tag="implicit")
+        if keygate_cred is not None:
+            return keygate_cred
         raw_env = env.get(env_var, "")
         cleaned_env = raw_env.strip() if type(raw_env) is str else ""
         if cleaned_env:
@@ -608,6 +926,9 @@ def resolve_effective_provider_credential(
             api_key=None,
         )
     if source == "environment":
+        keygate_cred = _resolve_keygate_credential(provider, env, rev_tag=f"rev-{rev}")
+        if keygate_cred is not None:
+            return keygate_cred
         raw_env = env.get(env_var, "")
         cleaned_env = raw_env.strip() if type(raw_env) is str else ""
         if cleaned_env:
