@@ -13,6 +13,7 @@ import os
 import posixpath
 import re
 import sys
+import unicodedata
 import urllib.error
 import urllib.request
 from dataclasses import dataclass
@@ -78,6 +79,123 @@ CURRENT_MODEL_BINDINGS = {
     "pi_revision": None,
     "real_article_revision": None,
 }
+RUNTIME_BINDINGS_FILE_ENV_VAR = "TECHPULSE_RUNTIME_MODEL_BINDINGS_FILE"
+RUNTIME_BINDINGS_JSON_ENV_VAR = "TECHPULSE_RUNTIME_MODEL_BINDINGS_JSON"
+MAX_RUNTIME_BINDINGS_BYTES = 16 * 1024
+
+
+def _bindings_no_dup_pairs(pairs):
+    obj = {}
+    for key, value in pairs:
+        if key in obj:
+            raise ValueError("duplicate_json_key")
+        obj[key] = value
+    return obj
+
+
+def _bindings_reject_constant(token: str):
+    raise ValueError(f"invalid_json_constant:{token}")
+
+
+def _has_unsafe_binding_chars(text: str) -> bool:
+    for ch in text:
+        code = ord(ch)
+        if code < 0x20 or code == 0x7F or 0x80 <= code <= 0x9F or ch in ("\u0085", "\u2028", "\u2029"):
+            return True
+        if unicodedata.category(ch) == "Cf":
+            return True
+    return False
+
+
+def _load_runtime_bindings_override(environ: Optional[Mapping[str, str]]) -> tuple[dict, bool]:
+    """Optionally overlay validated runtime model bindings from env JSON or non-symlink file."""
+    env = os.environ if environ is None else environ
+    merged = dict(CURRENT_MODEL_BINDINGS)
+    raw_json = env.get(RUNTIME_BINDINGS_JSON_ENV_VAR, "")
+    raw_file = env.get(RUNTIME_BINDINGS_FILE_ENV_VAR, "")
+    payload_text = None
+    if isinstance(raw_json, str) and raw_json.strip():
+        payload_text = raw_json.strip()
+        if len(payload_text.encode("utf-8")) > MAX_RUNTIME_BINDINGS_BYTES:
+            return merged, False
+    elif isinstance(raw_file, str) and raw_file.strip() and "\x00" not in raw_file:
+        import stat as _stat
+        candidate = Path(raw_file.strip())
+        if not candidate.is_absolute() or ".." in candidate.parts:
+            return merged, False
+        current = Path(candidate.anchor)
+        for part in candidate.parts[1:-1]:
+            current = current / part
+            try:
+                pst = os.lstat(current)
+            except OSError:
+                return merged, False
+            if _stat.S_ISLNK(pst.st_mode) or not _stat.S_ISDIR(pst.st_mode):
+                return merged, False
+            if (pst.st_mode & 0o022) != 0 and not (pst.st_mode & _stat.S_ISVTX):
+                return merged, False
+        try:
+            ls = os.lstat(candidate)
+            if _stat.S_ISLNK(ls.st_mode) or not _stat.S_ISREG(ls.st_mode):
+                return merged, False
+            if (ls.st_mode & 0o022) != 0 or ls.st_uid not in (0, os.geteuid()):
+                return merged, False
+            if ls.st_size <= 0 or ls.st_size > MAX_RUNTIME_BINDINGS_BYTES:
+                return merged, False
+            flags = (
+                os.O_RDONLY
+                | getattr(os, "O_NOFOLLOW", 0)
+                | getattr(os, "O_CLOEXEC", 0)
+                | getattr(os, "O_NONBLOCK", 0)
+            )
+            fd = os.open(candidate, flags)
+            try:
+                fs = os.fstat(fd)
+                if (fs.st_dev, fs.st_ino) != (ls.st_dev, ls.st_ino) or not _stat.S_ISREG(fs.st_mode):
+                    return merged, False
+                if (fs.st_mode & 0o022) != 0 or fs.st_uid not in (0, os.geteuid()):
+                    return merged, False
+                if fs.st_size <= 0 or fs.st_size > MAX_RUNTIME_BINDINGS_BYTES:
+                    return merged, False
+                chunks = []
+                total = 0
+                while total <= MAX_RUNTIME_BINDINGS_BYTES:
+                    chunk = os.read(fd, min(4096, MAX_RUNTIME_BINDINGS_BYTES + 1 - total))
+                    if not chunk:
+                        break
+                    chunks.append(chunk)
+                    total += len(chunk)
+            finally:
+                os.close(fd)
+            if total == 0 or total > MAX_RUNTIME_BINDINGS_BYTES:
+                return merged, False
+            payload_text = b"".join(chunks).decode("utf-8")
+        except (OSError, UnicodeDecodeError):
+            return merged, False
+    if payload_text is None:
+        return merged, False
+    try:
+        parsed = json.loads(
+            payload_text,
+            object_pairs_hook=_bindings_no_dup_pairs,
+            parse_constant=_bindings_reject_constant,
+        )
+    except (ValueError, RecursionError):
+        return merged, False
+    if type(parsed) is not dict:
+        return merged, False
+    for key, value in parsed.items():
+        if key not in MODEL_BINDINGS:
+            return dict(CURRENT_MODEL_BINDINGS), False
+        if value is not None:
+            if type(value) is not str or not value.strip() or len(value.strip()) > 256:
+                return dict(CURRENT_MODEL_BINDINGS), False
+            if _has_unsafe_binding_chars(value):
+                return dict(CURRENT_MODEL_BINDINGS), False
+            merged[key] = value.strip()
+        else:
+            merged[key] = None
+    return merged, True
 MODEL_REGISTRY = ({
     "provider": "gemini",
     "model": "gemini-3.6-flash",
@@ -391,10 +509,11 @@ class SettingsService:
     @staticmethod
     def _present(revision, config, retained_registry, *, provider_rows=None, environ=None):
         credentials = SettingsService._present_credentials(provider_rows, environ=environ)
+        runtime_bindings, has_runtime_override = _load_runtime_bindings_override(environ)
         registry = []
         for entry in retained_registry["entries"]:
             result = assess_model(entry, retained_registry["current_bindings"],
-                                  CURRENT_MODEL_BINDINGS)
+                                  runtime_bindings)
             registry.append({"provider": entry["provider"], "model": entry["model"],
                              "evaluation_reference": entry["evaluation_reference"],
                              "approval_status": entry["approval_status"],
@@ -402,9 +521,15 @@ class SettingsService:
                              "review_evidence": entry["review_evidence"],
                              "evidence_bindings": dict(entry["bindings"]),
                              "current_bindings": dict(retained_registry["current_bindings"]),
-                             "runtime_bindings": dict(CURRENT_MODEL_BINDINGS),
+                             "runtime_bindings": dict(runtime_bindings),
                              "budget": dict(entry["budget"]), **result})
         selected = registry[0]
+        selected_cred = credentials.get(config.get("chat_provider"))
+        has_cred = isinstance(selected_cred, dict) and selected_cred.get("status") in (
+            "configured",
+            "present_unverified",
+        )
+        approved_chat = (has_runtime_override and selected["status"] == "approved" and has_cred)
         return {
             "revision": revision,
             "config": config,
@@ -412,12 +537,12 @@ class SettingsService:
             "registry_change_ref": retained_registry["change_ref"],
             "model_registry": registry,
             "selected_model_status": selected["status"],
-            "approved_chat_available": False,
+            "approved_chat_available": approved_chat,
             "legacy_chat_route_status": "unconverted_unapproved",
             "provider_credentials": credentials,
             "application_status": {
                 "storage": "committed",
-                "chat": "blocked_pending_model_and_adapter_gate",
+                "chat": "ready" if approved_chat else "blocked_pending_model_and_adapter_gate",
                 "schedule": "committed_pending_scheduler_observation",
                 "retention": "pending_next_tp26_cleanup",
             },
@@ -974,6 +1099,24 @@ _DISTINCT_SECRET_NAMES = (
     "TECHPULSE_MFA_ENCRYPTION_KEY",
     "TECHPULSE_PROVIDER_KEY_ENCRYPTION_KEY",
 )
+DEPLOYMENT_PROFILE_ENV_VAR = "TECHPULSE_DEPLOYMENT_PROFILE"
+_ALLOWED_DEPLOYMENT_PROFILES = frozenset({"homelab", "public"})
+
+
+def parse_deployment_profile(environ: Optional[Mapping[str, str]] = None) -> str:
+    """Resolve deployment profile: 'homelab' (default) or 'public' (keygate mandatory)."""
+    env = os.environ if environ is None else environ
+    raw = env.get(DEPLOYMENT_PROFILE_ENV_VAR, "")
+    if type(raw) is not str:
+        raise ValueError("invalid_deployment_profile")
+    cleaned = raw.strip().lower()
+    if not cleaned:
+        return "homelab"
+    if cleaned not in _ALLOWED_DEPLOYMENT_PROFILES:
+        raise ValueError("invalid_deployment_profile")
+    return cleaned
+
+
 COMPOSE_ENV_ALLOWLIST = (
     "TZ",
     "HOST_URL",
@@ -983,6 +1126,7 @@ COMPOSE_ENV_ALLOWLIST = (
     "TRUSTED_PROXIES",
     "TECHPULSE_PRIVATE_HTTP_OPT_IN",
     "TECHPULSE_AUTH_SECURITY_ACCEPTED",
+    DEPLOYMENT_PROFILE_ENV_VAR,
     "CRON_SCHEDULE",
     "STORAGE_DIR",
     *KEYGATE_ENV_NAMES,
@@ -1011,6 +1155,8 @@ class DeploymentConfig:
     env_allowlist: Tuple[str, ...]
     secret_env_names: Tuple[str, ...]
     configured_secret_names: Tuple[str, ...]
+    deployment_profile: str = "homelab"
+    keygate_env: Tuple[Tuple[str, str], ...] = ()
 
     def __repr__(self) -> str:
         return (
@@ -1288,14 +1434,22 @@ def validate_deployment_config(
         )
     validate_listener_host(env.get("TECHPULSE_LISTEN_HOST"), env_name="TECHPULSE_LISTEN_HOST")
     try:
+        deployment_profile = parse_deployment_profile(env)
+    except ValueError as exc:
+        raise DeploymentConfigError(
+            "TECHPULSE_DEPLOYMENT_PROFILE must be 'homelab' or 'public'",
+            reason="invalid_deployment_profile",
+        ) from exc
+    try:
         keygate_enabled = parse_keygate_enabled(env)
     except ValueError as exc:
         raise DeploymentConfigError(
             "TECHPULSE_LLM_KEYGATE_ENABLED must be 0, 1, true, or false",
             reason="invalid_keygate_flag",
         ) from exc
+    any_keygate_url = False
+    has_tok_path = False
     if keygate_enabled:
-        any_keygate_url = False
         raw_tok_path = env.get(KEYGATE_CALLER_TOKEN_FILE_ENV_VAR)
         has_tok_path = isinstance(raw_tok_path, str) and bool(raw_tok_path.strip())
         if has_tok_path:
@@ -1346,10 +1500,27 @@ def validate_deployment_config(
                 f"{KEYGATE_CALLER_TOKEN_FILE_ENV_VAR} is required when a keygate URL is configured",
                 reason="keygate_caller_token_required",
             )
+    if deployment_profile == "public" and (
+        not keygate_enabled or not any_keygate_url or not has_tok_path
+    ):
+        raise DeploymentConfigError(
+            "llm-keygate is required on public deployments",
+            reason="keygate_required_for_public_deployment",
+        )
+    if deployment_profile == "public" and not str(env.get("API_SECRET_KEY", "")).strip():
+        raise DeploymentConfigError(
+            "API_SECRET_KEY is required on public deployments",
+            reason="api_secret_required_for_public_deployment",
+        )
     policy = _resolve_validated_transport_policy(env)
     storage_dir = validate_storage_dir(env.get("STORAGE_DIR"), environ=env)
     data_dir = validate_data_dir(env.get("TECHPULSE_DATA_DIR"))
     configured_secrets = _validate_installation_secrets(env)
+    keygate_env_items = tuple(
+        (name, str(env[name]).strip())
+        for name in KEYGATE_ENV_NAMES
+        if isinstance(env.get(name), str) and str(env[name]).strip()
+    ) if keygate_enabled else ()
     return DeploymentConfig(
         host_port=host_port,
         listen_port=listen_port,
@@ -1360,6 +1531,8 @@ def validate_deployment_config(
         env_allowlist=COMPOSE_ENV_ALLOWLIST,
         secret_env_names=COMPOSE_SECRET_ENV_NAMES,
         configured_secret_names=configured_secrets,
+        deployment_profile=deployment_profile,
+        keygate_env=keygate_env_items,
     )
 
 
@@ -1371,6 +1544,8 @@ def render_compose_model(config: DeploymentConfig) -> str:
     _validate_rfc_hostname(urlparse(config.host_url).hostname or "")
     trusted_proxies = ",".join(config.transport_policy.trusted_proxies)
     opt_in_flag = "1" if config.transport_policy.private_http_opt_in else "0"
+    if config.deployment_profile not in _ALLOWED_DEPLOYMENT_PROFILES:
+        raise DeploymentConfigError("invalid deployment profile", reason="invalid_deployment_profile")
     lines = [
         "services:",
         "  techpulse-os:",
@@ -1387,9 +1562,25 @@ def render_compose_model(config: DeploymentConfig) -> str:
         f"      - TECHPULSE_LISTEN_PORT={config.listen_port}",
         f"      - TRUSTED_PROXIES={trusted_proxies}",
         f"      - TECHPULSE_PRIVATE_HTTP_OPT_IN={opt_in_flag}",
+        f"      - TECHPULSE_DEPLOYMENT_PROFILE={config.deployment_profile}",
         "      - CRON_SCHEDULE",
         f"      - STORAGE_DIR={config.storage_dir}",
     ]
+    for kg_name, kg_value in config.keygate_env:
+        if (
+            kg_name not in KEYGATE_ENV_NAMES
+            or any(
+                ch in _FORBIDDEN_HOST_URL_CHARS
+                or ord(ch) < 33
+                or ord(ch) == 127
+                or 0x80 <= ord(ch) <= 0x9F
+                or ch in ("\u0085", "\u2028", "\u2029")
+                or unicodedata.category(ch) == "Cf"
+                for ch in kg_value
+            )
+        ):
+            raise DeploymentConfigError("invalid keygate env value", reason="invalid_keygate_url")
+        lines.append(f"      - {kg_name}={kg_value}")
     for secret_name in config.secret_env_names:
         lines.append(f"      - {secret_name}")
     lines.extend([
