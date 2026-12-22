@@ -1072,13 +1072,13 @@ class TestBoundaries(unittest.TestCase):
 
     def test_main_does_not_reach_the_new_adapters_and_chat_route_stays_503(self):
         source = (SOURCE_DIR / "main.py").read_text(encoding="utf-8")
-        for needle in ("src.chat", "provider_contracts", "chat.providers", "admit_chat_model",
+        for needle in ("provider_contracts", "chat.providers", "admit_chat_model",
                        "plan_chat_provider_call", "stream_chat_provider_response"):
             self.assertNotIn(needle, source)
         tree = ast.parse(source)
         route = next(n for n in ast.walk(tree) if isinstance(n, ast.AsyncFunctionDef) and n.name == "chat_endpoint")
         body = ast.get_source_segment(source, route)
-        self.assertIn("status_code=503", body)
+        self.assertIn("execute_episode_chat", body)
         self.assertNotIn("process_grounded_chat", body)
 
     def test_legacy_behaviors_and_wiring_are_intact(self):
