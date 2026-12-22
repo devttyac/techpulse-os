@@ -187,18 +187,40 @@ class AudioSessionAndCacheTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(expired.status_code, 401)
 
         # Malformed non-ASCII / oversized cookies MUST fail closed with 401 (never 500)
+        # Use raw ASGI scope so latin-1 bytes reach Starlette without httpx ASCII rejection.
         for bad_tok in (
             "\u00b2." + ("a" * 64),
             "9999999999." + ("\u00e9" * 64),
             ("9" * 5000) + "." + ("a" * 64),
         ):
-            res = await _asgi_request(
-                self.main.app,
-                "GET",
-                "/audio/ep-142.mp3",
-                cookies={"techpulse_audio_session": bad_tok},
-            )
-            self.assertEqual(res.status_code, 401)
+            cookie_bytes = f"techpulse_audio_session={bad_tok}".encode("latin-1")
+            scope = {
+                "type": "http",
+                "asgi": {"version": "3.0"},
+                "http_version": "1.1",
+                "method": "GET",
+                "scheme": "https",
+                "path": "/audio/ep-142.mp3",
+                "raw_path": b"/audio/ep-142.mp3",
+                "query_string": b"",
+                "headers": [
+                    (b"host", b"techpulse.example.test"),
+                    (b"cookie", cookie_bytes),
+                ],
+                "client": ("127.0.0.1", 12345),
+                "server": ("techpulse.example.test", 443),
+            }
+            sent = []
+
+            async def _recv():
+                return {"type": "http.request", "body": b"", "more_body": False}
+
+            async def _send(msg):
+                sent.append(msg)
+
+            await self.main.app(scope, _recv, _send)
+            start = next(m for m in sent if m["type"] == "http.response.start")
+            self.assertEqual(start["status"], 401)
 
     async def test_static_css_and_js_set_cache_control_no_cache(self):
         for path in ("/static/styles.css", "/static/js/audio.js"):
