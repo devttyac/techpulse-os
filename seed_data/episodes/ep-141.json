@@ -19,21 +19,24 @@
       "seconds": 0,
       "title": "1. Vector Cache Warming vs Real-Time Hybrid Search",
       "source_name": "Pinecone",
-      "source_url": "https://www.pinecone.io/blog/"
+      "source_url": "https://www.pinecone.io/blog/",
+      "domain": "ai"
     },
     {
-      "time": "01:30",
-      "seconds": 90,
+      "time": "01:00",
+      "seconds": 60,
       "title": "2. Context Window Compaction & Prompt Compression",
       "source_name": "OpenAI",
-      "source_url": "https://openai.com/research/"
+      "source_url": "https://openai.com/research/",
+      "domain": "ai"
     },
     {
-      "time": "03:10",
-      "seconds": 190,
+      "time": "01:55",
+      "seconds": 115,
       "title": "3. Automated Agent Benchmarking with LLM-as-a-Judge",
       "source_name": "Anthropic",
-      "source_url": "https://www.anthropic.com/research"
+      "source_url": "https://www.anthropic.com/research",
+      "domain": "gov"
     }
   ],
   "takeaways": {
@@ -196,7 +199,7 @@
   },
   "flashcards": [
     {
-      "domain": "\ud83e\udd16 Agentic RAG",
+      "domain": "🤖 Agentic RAG",
       "question": "What is the primary architectural trade-off between Semantic Caching and Real-Time Vector Similarity Search?",
       "answer": "Semantic caching achieves sub-5ms query times and saves API cost by matching cosine similarity against cached responses, but risks serving stale answers if underlying source documents update frequently.",
       "cite": "Source: Pinecone Research 2026",

@@ -274,6 +274,31 @@ test('Live status badge updates safely via textContent across READY/SYNCING/BLOC
   assert.equal(r.elements.get('live-status-text').textContent, 'OFFLINE');
   assert.equal(r.elements.get('live-status-badge').getAttribute('data-state'), 'offline');
 
+  // Recover to ready via pollRefreshStatus + healthz
+  mode = 'ready';
+  await r.context.pollRefreshStatus();
+  await r.context.TechPulse.health.checkServerHealthz();
+  assert.equal(r.elements.get('live-status-text').textContent, 'READY');
+  const rAuth = createDomRuntime(async (url) => {
+    if (url === '/api/refresh/status') return jsonReply(401, { detail: 'Unauthorized' });
+    if (url === '/healthz') return jsonReply(200, { status: 'healthy', scheduler_status: { status: 'ready' }, pipeline_status: { running: false, stage: 'idle' } });
+    return jsonReply(200, {});
+  });
+  await rAuth.context.TechPulse.health.checkServerHealthz();
+  await rAuth.context.pollRefreshStatus();
+  assert.equal(rAuth.elements.get('live-status-text').textContent, 'READY');
+
+  // BLOCKED scheduler in /healthz must beat READY refresh status (fixed precedence, CR-006)
+  const rPrec = createDomRuntime(async (url) => {
+    if (url === '/api/refresh/status') return jsonReply(200, { running: false, stage: 'idle', message: 'Ready' });
+    if (url === '/healthz') return jsonReply(200, { status: 'healthy', scheduler_status: { status: 'blocked' }, pipeline_status: { running: false, stage: 'idle' } });
+    return jsonReply(200, {});
+  });
+  await rPrec.context.TechPulse.health.checkServerHealthz();
+  assert.equal(rPrec.elements.get('live-status-text').textContent, 'BLOCKED');
+  await rPrec.context.pollRefreshStatus();
+  assert.equal(rPrec.elements.get('live-status-text').textContent, 'BLOCKED');
+
   mode = 'healthz_blocked';
   await r.context.TechPulse.health.checkServerHealthz();
   assert.equal(r.elements.get('live-status-text').textContent, 'BLOCKED');

@@ -225,6 +225,20 @@
 
   let renderedChapters = [];
   let activeChapterIndex = 0;
+  let lastSyncedRenderKey = '';
+
+  function safeEscapeHtml(value) {
+    const tp = global.TechPulse || {};
+    if (tp.api && typeof tp.api.escapeHtml === 'function') {
+      return tp.api.escapeHtml(value);
+    }
+    return String(value == null ? '' : value)
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#39;');
+  }
 
   function syncActiveChapter(currentSeconds, notifyBriefing = true) {
     const doc = global.document;
@@ -266,7 +280,9 @@
       const tp = global.TechPulse || {};
       const epId = tp.state && typeof tp.state.getCurrentEpisodeId === 'function' ? tp.state.getCurrentEpisodeId() : '';
       const ep = tp.state && typeof tp.state.getEpisode === 'function' ? tp.state.getEpisode(epId) : null;
-      if (ep && tp.briefings && typeof tp.briefings.renderSyncedBriefing === 'function') {
+      const renderKey = epId + ':' + idx;
+      if (ep && renderKey !== lastSyncedRenderKey && tp.briefings && typeof tp.briefings.renderSyncedBriefing === 'function') {
+        lastSyncedRenderKey = renderKey;
         tp.briefings.renderSyncedBriefing(ep, idx, renderedChapters);
       }
     }
@@ -279,8 +295,8 @@
     if (!container) return;
     const cueStatusEl = doc.getElementById('chapters-cue-status');
     const tp = global.TechPulse || {};
-    const esc = tp.api ? tp.api.escapeHtml : (s) => String(s || '');
-    const safe = tp.api ? tp.api.safeUrl : () => '#';
+    const esc = safeEscapeHtml;
+    const safe = tp.api && typeof tp.api.safeUrl === 'function' ? tp.api.safeUrl : () => '#';
     const isManaged = tp.episodes && typeof tp.episodes.isManagedEpisode === 'function'
       ? tp.episodes.isManagedEpisode(ep)
       : ep && ep.schema === 'techpulse-managed-episode-v1';
@@ -291,8 +307,12 @@
     if (!isManaged && display.state === 'invalid') {
       renderedChapters = [];
       activeChapterIndex = 0;
+      lastSyncedRenderKey = '';
       container.textContent = 'Chapter evidence unavailable: invalid story display contract.';
       if (cueStatusEl) cueStatusEl.textContent = 'Timing unavailable';
+      if (tp.briefings && typeof tp.briefings.renderSyncedBriefing === 'function') {
+        tp.briefings.renderSyncedBriefing(ep, 0, []);
+      }
       syncActiveChapter(null, true);
       return;
     }
@@ -349,7 +369,10 @@
           if (parts.length === 2 || parts[1] < 60) seconds = parts.reduce((total, part) => total * 60 + part, 0);
         }
       }
-      const seekable = aligned && audioPlayable && seconds !== null;
+      const totalSeconds = typeof ep.total_seconds === 'number' && Number.isFinite(ep.total_seconds) && ep.total_seconds > 0
+        ? ep.total_seconds
+        : null;
+      const seekable = aligned && audioPlayable && seconds !== null && (totalSeconds === null || seconds < totalSeconds);
       const jumpTime = seekable
         ? String(Math.floor(seconds / 60)).padStart(2, '0') + ':' + String(Math.floor(seconds % 60)).padStart(2, '0')
         : (audioPlayable && !aligned ? 'Timing unestablished' : 'Unavailable');
@@ -395,6 +418,7 @@
 
     renderedChapters = enriched;
     activeChapterIndex = 0;
+    lastSyncedRenderKey = '';
     syncActiveChapter(null, true);
   }
 
