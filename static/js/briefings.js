@@ -100,16 +100,37 @@
     if (domainKey && ch) {
       const domainJobs = getManagedJobsForDomain(ep, domainKey);
       if (domainJobs.length) {
-        const hasArticleId = typeof ch.article_id === 'string' && ch.article_id.trim().length > 0;
-        const hasVersionId = typeof ch.version_id === 'string' && ch.version_id.trim().length > 0;
+        let effectiveArticleId = typeof ch.article_id === 'string' && ch.article_id.trim().length > 0 ? ch.article_id.trim() : '';
+        let effectiveVersionId = typeof ch.version_id === 'string' && ch.version_id.trim().length > 0 ? ch.version_id.trim() : '';
+        if (
+          (!effectiveArticleId || !effectiveVersionId)
+          && Array.isArray(ch.cited_versions)
+          && ch.cited_versions.length === 1
+          && Array.isArray(ch.cited_versions[0])
+          && ch.cited_versions[0].length === 2
+        ) {
+          const [citedArticleId, citedVersionId] = ch.cited_versions[0];
+          const trimmedCitedArticleId = typeof citedArticleId === 'string' ? citedArticleId.trim() : '';
+          const trimmedCitedVersionId = typeof citedVersionId === 'string' ? citedVersionId.trim() : '';
+          if (trimmedCitedArticleId.length > 0 && trimmedCitedVersionId.length > 0) {
+            if (!effectiveArticleId && (!effectiveVersionId || effectiveVersionId === trimmedCitedVersionId)) {
+              effectiveArticleId = trimmedCitedArticleId;
+            }
+            if (!effectiveVersionId && (!effectiveArticleId || effectiveArticleId === trimmedCitedArticleId)) {
+              effectiveVersionId = trimmedCitedVersionId;
+            }
+          }
+        }
+        const hasArticleId = effectiveArticleId.length > 0;
+        const hasVersionId = effectiveVersionId.length > 0;
         if (hasArticleId) {
           job = domainJobs.find((j) => {
-            if (!j || !j.briefing || j.article_id !== ch.article_id) return false;
+            if (!j || !j.briefing || j.article_id !== effectiveArticleId) return false;
             const jobVersionId = typeof j.version_id === 'string' && j.version_id.trim().length > 0 ? j.version_id : '';
             if (isManaged) {
-              return hasVersionId && jobVersionId === ch.version_id;
+              return hasVersionId && jobVersionId === effectiveVersionId;
             }
-            return (!hasVersionId && !jobVersionId) || (hasVersionId && jobVersionId === ch.version_id);
+            return (!hasVersionId && !jobVersionId) || (hasVersionId && jobVersionId === effectiveVersionId);
           }) || null;
         } else if (!isManaged && ch.chapter_title) {
           job = domainJobs.find((j) => j && j.briefing && !j.article_id && j.article_title === ch.chapter_title) || null;
@@ -339,8 +360,12 @@
         Object.prototype.hasOwnProperty.call(ep.passages_by_id, opts.passageId)
       ) {
         const candidate = ep.passages_by_id[opts.passageId];
-        const articleOk = !opts.articleId || (candidate && candidate.article_id === opts.articleId);
-        const versionOk = !opts.versionId || (candidate && candidate.version_id === opts.versionId);
+        const articleOk = (unit && unit.article_id)
+          ? (candidate && candidate.article_id === unit.article_id)
+          : (!opts.articleId || (candidate && candidate.article_id === opts.articleId));
+        const versionOk = (unit && unit.version_id)
+          ? (candidate && candidate.version_id === unit.version_id)
+          : (!opts.versionId || (candidate && candidate.version_id === opts.versionId));
         if (candidate && articleOk && versionOk) {
           passage = candidate;
         }
