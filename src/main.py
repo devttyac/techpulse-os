@@ -306,6 +306,7 @@ async def _auth_safe_validation_exception_handler(request: Request, exc: Request
 SAFE_METHODS = {"GET", "HEAD", "OPTIONS"}
 AUDIO_SESSION_COOKIE_NAME = "techpulse_audio_session"
 AUDIO_SESSION_TTL_SECONDS = 3600
+_AUDIO_SESSION_TOKEN_RE = re.compile(r"([0-9]{1,12})\.([0-9a-f]{64})\Z")
 
 def _sign_audio_session_token(secret: str, exp: int) -> str:
     sig = hmac.new(
@@ -320,17 +321,16 @@ def _has_valid_audio_session(request: Request) -> bool:
     if not secret:
         return False
     raw = request.cookies.get(AUDIO_SESSION_COOKIE_NAME) or ""
-    parts = raw.split(".")
-    if len(parts) != 2:
+    if not isinstance(raw, str):
         return False
-    exp_str, sig_hex = parts
-    if not exp_str.isdigit() or len(sig_hex) != 64:
+    match = _AUDIO_SESSION_TOKEN_RE.fullmatch(raw)
+    if match is None:
         return False
-    exp = int(exp_str)
+    exp = int(match.group(1))
     if exp <= int(time.time()):
         return False
     expected = _sign_audio_session_token(secret, exp)
-    return hmac.compare_digest(raw, expected)
+    return hmac.compare_digest(raw.encode("ascii"), expected.encode("ascii"))
 
 def _audio_cookie_secure() -> bool:
     """Default Secure=True (fail-closed) unless private HTTP opt-in is explicitly configured."""

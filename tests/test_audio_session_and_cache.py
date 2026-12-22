@@ -100,6 +100,17 @@ class AudioSessionAndCacheTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("Path=/audio/", set_cookie)
         self.assertNotIn("; Secure", set_cookie)
 
+        with patch.dict(
+            os.environ,
+            {"HOST_URL": "http://127.0.0.1:18090", "TECHPULSE_PRIVATE_HTTP_OPT_IN": "0"},
+            clear=False,
+        ):
+            fail_closed = await _asgi_request(
+                self.main.app, "POST", "/api/audio-session", headers={"X-API-Key": self.secret}
+            )
+        self.assertEqual(fail_closed.status_code, 200)
+        self.assertIn("Secure", fail_closed.headers.get("set-cookie", ""))
+
     async def test_audio_cookie_allows_range_audio_only_and_never_api_routes(self):
         no_auth = await _asgi_request(self.main.app, "GET", "/audio/ep-142.mp3")
         self.assertEqual(no_auth.status_code, 401)
@@ -174,6 +185,20 @@ class AudioSessionAndCacheTests(unittest.IsolatedAsyncioTestCase):
             cookies={"techpulse_audio_session": expired_tok},
         )
         self.assertEqual(expired.status_code, 401)
+
+        # Malformed non-ASCII / oversized cookies MUST fail closed with 401 (never 500)
+        for bad_tok in (
+            "\u00b2." + ("a" * 64),
+            "9999999999." + ("\u00e9" * 64),
+            ("9" * 5000) + "." + ("a" * 64),
+        ):
+            res = await _asgi_request(
+                self.main.app,
+                "GET",
+                "/audio/ep-142.mp3",
+                cookies={"techpulse_audio_session": bad_tok},
+            )
+            self.assertEqual(res.status_code, 401)
 
     async def test_static_css_and_js_set_cache_control_no_cache(self):
         for path in ("/static/styles.css", "/static/js/audio.js"):

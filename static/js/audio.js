@@ -34,6 +34,7 @@
     }
     if (typeof global.fetch !== 'function') return Promise.resolve(false);
     audioSessionKey = key;
+    audioSessionAt = 0;
     audioSessionInflight = Promise.resolve()
       .then(() => global.fetch('/api/audio-session', {
         method: 'POST',
@@ -203,7 +204,11 @@
         showAudioStatus('Ready: ' + epId + ' — Main episode briefing', false);
       };
       if (readStoredKey()) {
-        ensureAudioSession().then(attach);
+        ensureAudioSession().then((ok) => {
+          if (seq !== audioInitSeq) return;
+          if (ok) attach();
+          else showAudioStatus('Episode audio unavailable.', true);
+        });
       } else {
         attach();
       }
