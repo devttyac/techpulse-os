@@ -5,9 +5,14 @@
   "title": "Deep Dive: Agentic RAG Architectures, Vector Cache Warming & Context Window Budgeting",
   "summary": "Explores production caching for vector databases, context window compression techniques, and automated LLM-as-a-Judge evaluation pipelines for high-throughput enterprise systems.",
   "hosts": "Host A (Principal AI Engineer) & Host B (LLMOps Lead)",
-  "duration": "11:30",
-  "total_seconds": 690,
+  "duration": "02:41",
+  "total_seconds": 161,
   "audio_url": "/audio/ep-141.mp3",
+  "audio_availability": {
+    "podcast": {
+      "status": "available"
+    }
+  },
   "chapters": [
     {
       "time": "00:00",

@@ -7,7 +7,74 @@
   'use strict';
 
   const STAGE_ORDER = ['discovery', 'transport', 'admission', 'curation', 'generation'];
+  const LIVE_STATUS_LABELS = {
+    checking: 'CHECKING',
+    ready: 'READY',
+    syncing: 'SYNCING',
+    blocked: 'BLOCKED',
+    offline: 'OFFLINE',
+  };
   let pollTimer = null;
+  let lastLiveState = 'checking';
+
+  function updateLiveStatusBadge(state, detail) {
+    const normalized = Object.prototype.hasOwnProperty.call(LIVE_STATUS_LABELS, state) ? state : 'offline';
+    lastLiveState = normalized;
+    const badge = el('live-status-badge');
+    const textEl = el('live-status-text');
+    if (badge && typeof badge.setAttribute === 'function') {
+      badge.setAttribute('data-state', normalized);
+      badge.setAttribute('title', detail ? String(detail) : LIVE_STATUS_LABELS[normalized]);
+    }
+    if (textEl) {
+      textEl.textContent = LIVE_STATUS_LABELS[normalized];
+    } else if (badge) {
+      badge.textContent = LIVE_STATUS_LABELS[normalized];
+    }
+    return normalized;
+  }
+
+  function deriveLiveStateFromRefresh(refreshState) {
+    if (!refreshState || typeof refreshState !== 'object') {
+      return { state: 'offline', detail: 'Refresh status unavailable' };
+    }
+    if (refreshState.running) {
+      return { state: 'syncing', detail: refreshState.message || 'Pipeline running' };
+    }
+    if (refreshState.stage === 'blocked') {
+      return { state: 'blocked', detail: refreshState.error || refreshState.message || 'Pipeline blocked' };
+    }
+    return { state: 'ready', detail: refreshState.message || 'Server ready' };
+  }
+
+  async function checkServerHealthz() {
+    const fetchApi = apiFetchFn();
+    if (typeof fetchApi !== 'function') {
+      return updateLiveStatusBadge('offline', 'Health endpoint unavailable');
+    }
+    try {
+      const res = await fetchApi('/healthz', { suppressErrorBanner: true, skipKeyPrompt: true });
+      if (!res || !res.ok) {
+        return updateLiveStatusBadge('offline', 'Server unreachable (HTTP ' + (res ? res.status : 'error') + ')');
+      }
+      const data = await res.json();
+      if (lastLiveState === 'syncing') return lastLiveState;
+      const schedStatus = data && data.scheduler_status && data.scheduler_status.status;
+      const pipeStage = data && data.pipeline_status && data.pipeline_status.stage;
+      if (data && data.pipeline_status && data.pipeline_status.running) {
+        return updateLiveStatusBadge('syncing', data.pipeline_status.message || 'Pipeline running');
+      }
+      if (schedStatus === 'blocked' || pipeStage === 'blocked' || lastLiveState === 'blocked') {
+        return updateLiveStatusBadge('blocked', schedStatus === 'blocked' ? 'Scheduler blocked' : 'Pipeline blocked');
+      }
+      if (data && data.status === 'healthy') {
+        return updateLiveStatusBadge('ready', 'Server healthy');
+      }
+      return updateLiveStatusBadge('offline', 'Health check reported non-healthy status');
+    } catch (e) {
+      return updateLiveStatusBadge('offline', 'Server unreachable');
+    }
+  }
 
   function el(id) {
     return global.document ? global.document.getElementById(id) : null;
@@ -267,9 +334,14 @@
     if (typeof fetchApi !== 'function') return null;
     try {
       const res = await fetchApi('/api/refresh/status', { suppressErrorBanner: true });
-      if (!res.ok) return null;
+      if (!res.ok) {
+        updateLiveStatusBadge('offline', 'Refresh status unavailable (HTTP ' + res.status + ')');
+        return null;
+      }
       const data = await res.json();
       updateRunControls(data);
+      const live = deriveLiveStateFromRefresh(data);
+      updateLiveStatusBadge(live.state, live.detail);
       if (data && data.source_health) {
         renderSourceHealth(data.source_health, data);
       } else {
@@ -278,6 +350,7 @@
       scheduleNextPoll(Boolean(data && data.running));
       return data;
     } catch (e) {
+      updateLiveStatusBadge('offline', 'Server unreachable');
       return null;
     }
   }
@@ -296,6 +369,7 @@
         const detail = body && body.detail;
         const reason = (detail && typeof detail === 'object' ? detail.reason : detail) || ('HTTP ' + res.status);
         renderLatestRunBanner(null, { stage: 'blocked', error: String(reason) });
+        updateLiveStatusBadge('blocked', String(reason));
         return { ok: false, status: res.status, reason };
       }
       if (body && body.state) updateRunControls(body.state);
@@ -334,6 +408,8 @@
   const TechPulse = global.TechPulse || {};
   TechPulse.health = {
     initHealth,
+    checkServerHealthz,
+    updateLiveStatusBadge,
     loadSourceHealth,
     renderSourceHealth,
     pollRefreshStatus,

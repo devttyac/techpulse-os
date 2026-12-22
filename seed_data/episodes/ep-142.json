@@ -5,9 +5,14 @@
   "title": "Full Technical Paper Readout: Multi-Agent Swarms, Azure Multi-Region Resiliency, Fabric Direct Lake & SPIFFE Zero Trust",
   "summary": "Complete unabridged full-text technical readouts covering Anthropic's Deterministic Main-as-Router Pattern, Azure Multi-Region Kubernetes Failover Architecture, Microsoft Fabric Direct Lake Memory Paging, and CNCF SPIFFE Workload Identity in Banking Perimeters.",
   "hosts": "Host A (Enterprise Cloud Architect) & Host B (Principal SRE & Governance Lead)",
-  "duration": "12:00",
-  "total_seconds": 720,
+  "duration": "08:46",
+  "total_seconds": 526,
   "audio_url": "/audio/ep-142.mp3",
+  "audio_availability": {
+    "podcast": {
+      "status": "available"
+    }
+  },
   "chapters": [
     {
       "time": "00:00",

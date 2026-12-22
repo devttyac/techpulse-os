@@ -14,6 +14,200 @@
 
   let lastPassageTriggerEl = null;
 
+  const CONSOLE_VIEWS = ['synced', 'domains', 'practice', 'passages'];
+
+  function switchConsoleView(viewName) {
+    const chosen = CONSOLE_VIEWS.includes(viewName) ? viewName : 'synced';
+    const doc = global.document;
+    if (!doc) return;
+    CONSOLE_VIEWS.forEach((v) => {
+      const tab = doc.getElementById('console-tab-' + v);
+      if (tab) tab.setAttribute('aria-selected', String(v === chosen));
+    });
+    const syncedEl = doc.getElementById('console-view-synced');
+    const domainsEl = doc.getElementById('console-view-domains');
+    const passagesEl = doc.getElementById('console-view-passages');
+    const practiceEl = doc.getElementById('practice-deck-section');
+    const showEl = (el, on) => {
+      if (!el || !el.classList) return;
+      if (on) el.classList.remove('hidden');
+      else el.classList.add('hidden');
+    };
+    showEl(syncedEl, chosen === 'synced');
+    showEl(domainsEl, chosen === 'domains');
+    showEl(passagesEl, chosen === 'passages');
+    if (practiceEl && practiceEl.classList) {
+      if (chosen === 'practice') {
+        practiceEl.classList.remove('hidden');
+        practiceEl.classList.add('is-expanded');
+      } else {
+        practiceEl.classList.remove('is-expanded');
+        if (chosen === 'synced') practiceEl.classList.remove('hidden');
+        else practiceEl.classList.add('hidden');
+      }
+    }
+  }
+
+  function renderSyncedBriefing(ep, activeIdx, chaptersList) {
+    const doc = global.document;
+    if (!doc || !ep) return;
+    const kickerEl = doc.getElementById('synced-story-kicker');
+    const sourceEl = doc.getElementById('synced-story-source');
+    const titleEl = doc.getElementById('synced-story-title');
+    const summaryEl = doc.getElementById('synced-story-summary');
+    const ptsEl = doc.getElementById('synced-story-points');
+    const actionsEl = doc.getElementById('synced-story-actions');
+    const upNextCard = doc.getElementById('up-next-card');
+    const upNextKicker = doc.getElementById('up-next-kicker');
+    const upNextTitle = doc.getElementById('up-next-title');
+    const upNextBtn = doc.getElementById('up-next-jump-btn');
+    if (!titleEl || !summaryEl) return;
+
+    const tp = global.TechPulse || {};
+    const esc = tp.api ? tp.api.escapeHtml : (s) => String(s || '');
+    const safe = tp.api ? tp.api.safeUrl : () => '#';
+    const styles = tp.DOMAIN_STYLES || {};
+    const chapters = Array.isArray(chaptersList) ? chaptersList : (Array.isArray(ep.chapters) ? ep.chapters : []);
+    const idx = Number.isInteger(activeIdx) && activeIdx >= 0 && activeIdx < chapters.length ? activeIdx : 0;
+    const ch = chapters[idx] || null;
+    const nextCh = idx + 1 < chapters.length ? chapters[idx + 1] : null;
+
+    let domainKey = (ch && (ch.primary_domain || ch.domain)) || 'ai';
+    let job = null;
+    const domainJobs = getManagedJobsForDomain(ep, domainKey);
+    if (domainJobs.length) {
+      job = domainJobs.find((j) => j && j.briefing && (
+        (ch && ch.article_id && j.article_id === ch.article_id) ||
+        (ch && ch.chapter_title && j.article_title === ch.chapter_title)
+      )) || domainJobs[0];
+    }
+    if (!job && ep.briefings_by_domain) {
+      for (const dk of (tp.DOMAIN_IDS || ['ai', 'cloud', 'data', 'sec', 'devops', 'arch', 'finops', 'gov'])) {
+        const list = getManagedJobsForDomain(ep, dk);
+        if (list.length && list[0] && list[0].briefing) {
+          job = list[0];
+          domainKey = dk;
+          break;
+        }
+      }
+    }
+
+    const domLabel = ((styles[domainKey] && styles[domainKey].label) || domainKey).toUpperCase();
+    const chTime = (ch && (ch._jumpTime || ch.time)) || '';
+    const nextTime = (nextCh && (nextCh._jumpTime || nextCh.time)) || '';
+    if (kickerEl) {
+      const range = chTime && nextTime && chTime !== 'Unavailable' && nextTime !== 'Unavailable'
+        ? chTime + ' \u2013 ' + nextTime
+        : (chTime && chTime !== 'Unavailable' ? chTime : '');
+      kickerEl.textContent = ['PLAYING NOW', range, domLabel].filter(Boolean).join(' \u00b7 ');
+    }
+
+    const briefing = job && job.briefing ? job.briefing : null;
+    const storyTitle = (ch && (ch._title || ch.chapter_title || ch.title)) ||
+      (briefing && briefing.article_title) ||
+      (job && job.article_title) ||
+      ep.title || 'Episode briefing';
+    const storySource = (ch && (ch._sourceName || ch.source_name || ch.sourceName)) ||
+      (briefing && briefing.publisher_name) ||
+      (job && job.publisher_name) || '';
+    const storyUrl = (ch && (ch._sourceUrl || ch.source_url || ch.sourceUrl)) ||
+      (briefing && briefing.publisher_url) ||
+      (job && job.publisher_url) || '';
+
+    if (sourceEl) sourceEl.textContent = storySource;
+    titleEl.textContent = storyTitle;
+
+    if (briefing && briefing.summary) {
+      summaryEl.textContent = briefing.summary;
+    } else if (ep.takeaways && ep.takeaways[domainKey] && Array.isArray(ep.takeaways[domainKey].bullets) && ep.takeaways[domainKey].bullets.length) {
+      summaryEl.textContent = ep.takeaways[domainKey].bullets[0];
+    } else {
+      summaryEl.textContent = 'Inspect All 8 Domains or Saved Passages for full evidence and attribution for this episode.';
+    }
+
+    if (ptsEl) {
+      const cards = [];
+      if (briefing && Array.isArray(briefing.takeaways) && briefing.takeaways.length) {
+        const tk = briefing.takeaways[0];
+        cards.push({ head: 'Key Takeaway', body: tk.text || '' });
+      }
+      if (briefing && briefing.interview_angle && briefing.interview_angle.question) {
+        cards.push({ head: 'Interview Framing', body: briefing.interview_angle.question });
+      } else if (briefing && briefing.practical_implication && briefing.practical_implication.text) {
+        cards.push({ head: 'Practical Implication', body: briefing.practical_implication.text });
+      } else if (ep.takeaways && ep.takeaways[domainKey] && ep.takeaways[domainKey].interview_framing) {
+        cards.push({ head: 'Interview Framing', body: ep.takeaways[domainKey].interview_framing });
+      }
+      ptsEl.innerHTML = cards.slice(0, 2).map((pt) =>
+        '<div class="bc-pt"><strong>' + esc(pt.head) + '</strong>' + esc(pt.body) + '</div>'
+      ).join('');
+    }
+
+    if (actionsEl) {
+      const btns = [];
+      const safeHref = safe(storyUrl);
+      const firstCit = ch && Array.isArray(ch.citations) && ch.citations[0]
+        ? ch.citations[0]
+        : (briefing && Array.isArray(briefing.takeaways) && briefing.takeaways[0] && Array.isArray(briefing.takeaways[0].citations) && briefing.takeaways[0].citations[0]) || null;
+      if (firstCit && firstCit.article_id && firstCit.version_id && firstCit.passage_id) {
+        btns.push('<button type="button" data-passage-article="' + esc(firstCit.article_id) + '" data-passage-version="' + esc(firstCit.version_id) + '" data-passage-id="' + esc(firstCit.passage_id) + '" data-passage-title="' + esc(storyTitle) + '" data-passage-pub="' + esc(storySource) + '" data-passage-url="' + esc(storyUrl) + '" class="tp-inspect-passage bc-tbtn bc-tbtn-accent">Inspect passage</button>');
+      }
+      if (safeHref !== '#') {
+        btns.push('<a href="' + esc(safeHref) + '" target="_blank" rel="noopener noreferrer" class="bc-tbtn">Read source</a>');
+      }
+      actionsEl.innerHTML = btns.join('');
+    }
+
+    if (upNextCard && upNextTitle && upNextKicker) {
+      if (nextCh) {
+        const nextDom = nextCh.primary_domain || nextCh.domain || '';
+        const nextDomLabel = ((styles[nextDom] && styles[nextDom].label) || nextDom).toUpperCase();
+        upNextKicker.textContent = ['UP NEXT', nextTime && nextTime !== 'Unavailable' ? nextTime : '', nextDomLabel].filter(Boolean).join(' \u00b7 ');
+        upNextTitle.textContent = nextCh._title || nextCh.chapter_title || nextCh.title || 'Next chapter';
+        if (upNextBtn) {
+          upNextBtn.disabled = !(nextCh._seekable && typeof nextCh._seconds === 'number');
+          upNextBtn.onclick = nextCh._seekable && typeof nextCh._seconds === 'number'
+            ? () => { if (typeof global.jumpTo === 'function') global.jumpTo(nextCh._seconds, nextTime); }
+            : null;
+        }
+        upNextCard.classList.remove('hidden');
+      } else {
+        upNextCard.classList.add('hidden');
+      }
+    }
+  }
+
+  function renderSavedPassages(ep) {
+    const doc = global.document;
+    if (!doc) return;
+    const listEl = doc.getElementById('saved-passages-list');
+    const countEl = doc.getElementById('saved-passages-count');
+    if (!listEl) return;
+    const units = collectSourceUnits(ep);
+    if (countEl) countEl.textContent = units.length + (units.length === 1 ? ' unit' : ' units');
+    if (!units.length) {
+      listEl.textContent = 'No saved supporting passages available for this episode.';
+      return;
+    }
+    const tp = global.TechPulse || {};
+    const esc = tp.api ? tp.api.escapeHtml : (s) => String(s || '');
+    listEl.innerHTML = units.map((u) => {
+      const pub = (u.publication && u.publication.publisher) || 'Publisher';
+      const pubUrl = (u.publication && u.publication.source_url) || '';
+      const title = u.title || u.article_title || 'Saved Source Unit';
+      const firstPassage = Array.isArray(u.passages) && u.passages[0] ? u.passages[0] : null;
+      const preview = firstPassage && firstPassage.text ? firstPassage.text.slice(0, 180) : 'No extracted passage preview.';
+      const btn = firstPassage && firstPassage.passage_id
+        ? '<button type="button" data-passage-article="' + esc(u.article_id || '') + '" data-passage-version="' + esc(u.version_id || '') + '" data-passage-id="' + esc(firstPassage.passage_id) + '" data-passage-title="' + esc(title) + '" data-passage-pub="' + esc(pub) + '" data-passage-url="' + esc(pubUrl) + '" class="tp-inspect-passage bc-tbtn bc-tbtn-accent flex-shrink-0">Inspect</button>'
+        : '';
+      return '<article class="bc-pt flex items-start justify-between gap-3">' +
+        '<div class="min-w-0"><strong>' + esc(title) + '</strong>' +
+        '<p class="text-[11px] font-mono theme-accent-text mb-1">' + esc(pub) + ' &middot; ' + esc(u.source_kind || 'source') + '</p>' +
+        '<p class="text-[11.5px] text-[var(--fg-muted)] tp-wrap">' + esc(preview) + '</p></div>' +
+        btn + '</article>';
+    }).join('');
+  }
+
   function switchTab(tabId) {
     const tp = global.TechPulse || {};
     const allTabs = tp.DOMAIN_IDS || ['ai', 'cloud', 'data', 'sec', 'devops', 'arch', 'finops', 'gov'];
@@ -511,6 +705,8 @@
         container.innerHTML = '<div class="p-5 rounded-xl theme-card-bg border space-y-2"><h4 class="text-sm font-semibold text-slate-200">' + esc(dom.toUpperCase()) + ' coverage</h4><p class="text-xs text-slate-400 tp-wrap">' + esc(explanation) + '</p></div>';
       }
     });
+    renderSyncedBriefing(ep, 0);
+    renderSavedPassages(ep);
   }
 
   function bindPassageDelegation() {
@@ -558,6 +754,9 @@
 
   const TechPulse = global.TechPulse || {};
   TechPulse.briefings = {
+    switchConsoleView,
+    renderSyncedBriefing,
+    renderSavedPassages,
     switchTab,
     updateAllDomainContent,
     renderManagedDomain,
@@ -572,6 +771,7 @@
   TechPulse.modules = { ...(TechPulse.modules || {}), briefings: true };
   global.TechPulse = TechPulse;
 
+  global.switchConsoleView = switchConsoleView;
   global.switchTab = switchTab;
   global.updateAllDomainContent = updateAllDomainContent;
   global.renderStoryDomain = renderStoryDomain;

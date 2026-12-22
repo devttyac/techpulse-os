@@ -195,6 +195,16 @@
     return res;
   }
 
+  const THEME_LABELS = {
+    'tokyo-night': 'Tokyo Night',
+    cyberpunk: 'Cyberpunk',
+    midnight: 'Midnight',
+    oled: 'OLED',
+    cobalt: 'Cobalt',
+    nordic: 'Nordic',
+    amber: 'Amber',
+  };
+
   function setTheme(themeName) {
     const chosen = THEMES.includes(themeName) ? themeName : 'tokyo-night';
     const doc = global.document;
@@ -205,14 +215,20 @@
       if (global.localStorage) global.localStorage.setItem('techpulse-theme', chosen);
     } catch (e) { /* storage unavailable */ }
     if (!doc) return;
+    const labelEl = doc.getElementById('theme-dropdown-label');
+    if (labelEl) labelEl.textContent = THEME_LABELS[chosen] || chosen;
+    const swatchEl = doc.getElementById('theme-dropdown-swatch');
+    if (swatchEl) swatchEl.className = 'studio-swatch swatch-' + chosen;
+    const dropdown = doc.getElementById('theme-dropdown');
+    if (dropdown && typeof dropdown.removeAttribute === 'function') dropdown.removeAttribute('open');
     THEMES.forEach((t) => {
       const btn = doc.getElementById('btn-theme-' + t);
       if (!btn) return;
       if (t === chosen) {
-        btn.className = 'theme-pill inline-flex items-center gap-1.5 px-2 sm:px-2.5 py-1 rounded-md text-[10px] sm:text-[11px] font-semibold whitespace-nowrap transition';
+        btn.className = 'theme-pill inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md text-[11px] font-semibold whitespace-nowrap transition';
         btn.setAttribute('aria-pressed', 'true');
       } else {
-        btn.className = 'theme-pill inline-flex items-center gap-1.5 px-2 sm:px-2.5 py-1 rounded-md text-[10px] sm:text-[11px] whitespace-nowrap transition';
+        btn.className = 'theme-pill inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md text-[11px] whitespace-nowrap transition';
         btn.setAttribute('aria-pressed', 'false');
       }
     });
