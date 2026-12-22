@@ -1075,26 +1075,24 @@
   display: block;
 }
 
-/* Expanded Practice Deck Mode */
+/* Expanded Practice Deck Mode (inside dedicated Practice Deck tab) */
 .bc-deck-foot.is-expanded {
-  flex: 1;
+  flex: none;
   margin-top: 0;
-  padding: 20px 22px;
-  display: flex;
-  flex-direction: column;
-  justify-content: center;
+  padding: 24px 26px;
+  display: block;
 }
 
 .bc-deck-foot.is-expanded .flashcard-front {
   flex-direction: column;
   align-items: stretch;
-  gap: 16px;
+  gap: 20px;
 }
 
 .bc-deck-foot.is-expanded #fc-question {
   font-family: "Iowan Old Style", "Palatino Linotype", Georgia, serif;
-  font-size: 20px;
-  line-height: 1.35;
+  font-size: 21px;
+  line-height: 1.38;
 }
 
 /* Broadcast Level Meter */

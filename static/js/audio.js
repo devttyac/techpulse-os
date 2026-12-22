@@ -375,14 +375,18 @@
         ? '<a href="' + esc(safeMainHref) + '" target="_blank" rel="noopener noreferrer" class="theme-accent-text hover:underline">Read</a>'
         : '';
 
+      const chapterLabel = /^\d+\.\s/.test(String(title).trim())
+        ? String(title)
+        : (idx + 1) + '. ' + String(title);
+
       return '<div ' + (c.story_id ? 'data-story-id="' + esc(c.story_id) + '" ' : '') +
         'data-chapter-index="' + idx + '" class="bc-seg' + (idx === 0 ? ' active' : '') + '">' +
         '<div class="bc-seg-head">' +
-        '<button type="button" ' + (seekable ? 'onclick="jumpTo(' + seconds + ', \'' + esc(jumpTime) + '\')"' : 'disabled aria-disabled="true"') +
+        '<button type="button" ' + (seekable ? 'data-seek-seconds="' + String(seconds) + '" data-seek-label="' + esc(jumpTime) + '"' : 'disabled aria-disabled="true"') +
         ' class="bc-seg-t">' + esc(jumpTime) + '</button>' +
         '<span class="text-[9px] font-mono text-[var(--fg-dim)] truncate">' + esc(sourceName) + '</span>' +
         '</div>' +
-        '<div class="bc-seg-lbl" title="' + esc(title) + '">' + (idx + 1) + '. ' + esc(title) + '</div>' +
+        '<div class="bc-seg-lbl" title="' + esc(title) + '">' + esc(chapterLabel) + '</div>' +
         (inspectBtns || readLinkHtml || extraLinks
           ? '<div class="bc-seg-meta">' + inspectBtns + readLinkHtml + extraLinks + '</div>'
           : '') +
@@ -400,6 +404,17 @@
     const chList = doc ? doc.getElementById('chapters-list') : null;
     if (chList && typeof chList.addEventListener === 'function') {
       chList.addEventListener('click', (event) => {
+        const seekBtn = event.target && typeof event.target.closest === 'function'
+          ? event.target.closest('button[data-seek-seconds]')
+          : null;
+        if (seekBtn && !seekBtn.disabled) {
+          const sec = Number(seekBtn.getAttribute('data-seek-seconds'));
+          const label = seekBtn.getAttribute('data-seek-label') || '';
+          if (Number.isFinite(sec) && sec >= 0 && typeof jumpTo === 'function') {
+            jumpTo(sec, label);
+          }
+          return;
+        }
         if (event.target && typeof event.target.closest === 'function' && event.target.closest('a, button')) return;
         const seg = event.target && typeof event.target.closest === 'function' ? event.target.closest('[data-chapter-index]') : null;
         if (!seg) return;

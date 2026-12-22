@@ -205,13 +205,15 @@ def run_smoke(
                 "python",
                 "-c",
                 (
+                    "import sys; "
                     "from src.auth.service import resolve_transport_policy, validate_proxy_and_client_ip; "
                     "p = resolve_transport_policy(); "
-                    f"ip = validate_proxy_and_client_ip(p, peer_ip={trusted_proxies!r}, "
+                    "ip = validate_proxy_and_client_ip(p, peer_ip=sys.argv[1], "
                     "headers={'x-forwarded-for': '203.0.113.9'}); "
                     "assert ip == '203.0.113.9', ip; "
                     "print('trusted_peer_ip=' + ip)"
                 ),
+                trusted_proxies,
             ]
         )
         print(f"[pass] live container trusted-proxy policy check -> {trusted_check.stdout.strip()}")
