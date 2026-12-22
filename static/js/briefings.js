@@ -96,10 +96,12 @@
     if (domainKey && ch) {
       const domainJobs = getManagedJobsForDomain(ep, domainKey);
       if (domainJobs.length) {
-        job = domainJobs.find((j) => j && j.briefing && (
-          (ch.article_id && j.article_id === ch.article_id) ||
-          (ch.chapter_title && j.article_title === ch.chapter_title)
-        )) || null;
+        const hasArticleId = typeof ch.article_id === 'string' && ch.article_id.trim().length > 0;
+        if (hasArticleId) {
+          job = domainJobs.find((j) => j && j.briefing && j.article_id === ch.article_id && (!ch.version_id || !j.version_id || j.version_id === ch.version_id)) || null;
+        } else if (ch.chapter_title) {
+          job = domainJobs.find((j) => j && j.briefing && !j.article_id && j.article_title === ch.chapter_title) || null;
+        }
       }
     }
 

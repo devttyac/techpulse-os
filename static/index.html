@@ -11,266 +11,14 @@
   <link rel="alternate icon" type="image/svg+xml" href="/static/favicon.svg">
   <link rel="apple-touch-icon" href="/favicon.svg">
 
-  <!-- Asset Error Bootstrap (available before styles.css and api.js load) -->
-  <script>
-    (function () {
-      var queue = [];
-      function activateBanner(kind, name) {
-        var doc = document;
-        var banner = doc.getElementById('asset-error-banner');
-        if (!banner) return false;
-        banner.textContent = kind === 'css'
-          ? 'Local stylesheet failed to load; showing critical fallback layout. Content remains readable.'
-          : 'Local interactive script failed to load (' + (name || 'module') + '); interactive features are unavailable.';
-        banner.classList.remove('hidden');
-        return true;
-      }
-      window.__tpAssetErrorQueue = queue;
-      window.__tpAssetError = function (kind, name) {
-        var item = { kind: String(kind || 'asset'), name: String(name || '') };
-        queue.push(item);
-        activateBanner(item.kind, item.name);
-      };
-      if (document.addEventListener) {
-        document.addEventListener('DOMContentLoaded', function () {
-          if (queue.length) {
-            var last = queue[queue.length - 1];
-            activateBanner(last.kind, last.name);
-          }
-        });
-      }
-    })();
-  </script>
+  <!-- Asset Error Bootstrap (available before critical.css, styles.css, and api.js load) -->
+  <script src="/static/js/bootstrap.js"></script>
 
   <!-- Minimal Critical Fallback Styles & Theme Custom Properties -->
-  <style>
-    :root {
-      color-scheme: dark;
-      --banner-error-bg: rgba(127, 29, 29, 0.85);
-      --banner-error-border: rgba(248, 113, 113, 0.6);
-      --banner-error-fg: #fecaca;
-    }
-    /* Real Tokyo Night (default) — deep indigo/navy-slate & electric blue */
-    :root[data-theme="tokyo-night"], :root {
-      color-scheme: dark;
-      --bg-base: #1a1b26;
-      --bg-panel: #24283b;
-      --bg-card: #1f2335;
-      --bg-card-hover: #2f3549;
-      --stage-top: #1f2335;
-      --stage-bottom: #1a1b26;
-      --fg-primary: #c0caf5;
-      --fg-muted: #9aa5ce;
-      --fg-dim: #7982a9;
-      --border-subtle: #343b58;
-      --border-control: #6d78a6;
-      --accent-1: #7aa2f7;
-      --accent-2: #5b87e5;
-      --accent-3: #7dcfff;
-      --accent-purple: #bb9af7;
-      --accent-text: #7aa2f7;
-      --sage: #73daca;
-      --btn-text: #1a1b26;
-      --accent-soft: rgba(122, 162, 247, 0.14);
-      --accent-border: rgba(122, 162, 247, 0.44);
-      --sage-soft: rgba(115, 218, 202, 0.14);
-      --sage-border: rgba(115, 218, 202, 0.38);
-      --glow-1: transparent;
-      --glow-2: transparent;
-      --border-gradient: none;
-    }
-    :root[data-theme="cyberpunk"] {
-      color-scheme: dark;
-      --bg-base: #121113;
-      --bg-panel: #19181B;
-      --bg-card: #201E22;
-      --bg-card-hover: #29262C;
-      --stage-top: #1B191E;
-      --stage-bottom: #121113;
-      --fg-primary: #F2EDE4;
-      --fg-muted: #B4ACB8;
-      --fg-dim: #8A8191;
-      --border-subtle: #37333C;
-      --border-control: #716A78;
-      --accent-1: #F06A56;
-      --accent-2: #D95845;
-      --accent-3: #E5B35C;
-      --accent-purple: #C792EA;
-      --accent-text: #F58978;
-      --sage: #6BBF9F;
-      --btn-text: #121113;
-      --accent-soft: rgba(240, 106, 86, 0.14);
-      --accent-border: rgba(240, 106, 86, 0.44);
-      --sage-soft: rgba(107, 191, 159, 0.14);
-      --sage-border: rgba(107, 191, 159, 0.38);
-      --glow-1: transparent;
-      --glow-2: transparent;
-      --border-gradient: none;
-    }
-    :root[data-theme="midnight"] {
-      color-scheme: dark;
-      --bg-base: #0D1118;
-      --bg-panel: #131922;
-      --bg-card: #19212D;
-      --bg-card-hover: #212B3A;
-      --stage-top: #141B26;
-      --stage-bottom: #0D1118;
-      --fg-primary: #EDF0F2;
-      --fg-muted: #AEB6C0;
-      --fg-dim: #7F8A99;
-      --border-subtle: #2B3647;
-      --border-control: #61738E;
-      --accent-1: #73B3E6;
-      --accent-2: #5292C7;
-      --accent-3: #9BB1CC;
-      --accent-purple: #A99AE6;
-      --accent-text: #8CC3EE;
-      --sage: #6CC4A1;
-      --btn-text: #0D1118;
-      --accent-soft: rgba(115, 179, 230, 0.14);
-      --accent-border: rgba(115, 179, 230, 0.44);
-      --sage-soft: rgba(108, 196, 161, 0.14);
-      --sage-border: rgba(108, 196, 161, 0.38);
-      --glow-1: transparent;
-      --glow-2: transparent;
-      --border-gradient: none;
-    }
-    :root[data-theme="oled"] {
-      color-scheme: dark;
-      --bg-base: #000000;
-      --bg-panel: #0C0E0D;
-      --bg-card: #131614;
-      --bg-card-hover: #1B201D;
-      --stage-top: #0C0E0D;
-      --stage-bottom: #000000;
-      --fg-primary: #EDF0F2;
-      --fg-muted: #AAB3AD;
-      --fg-dim: #7C8780;
-      --border-subtle: #29302C;
-      --border-control: #5E6B63;
-      --accent-1: #5EC29B;
-      --accent-2: #3FA37D;
-      --accent-3: #8CD6B9;
-      --accent-purple: #8AC4E8;
-      --accent-text: #78CFAF;
-      --sage: #5EC29B;
-      --btn-text: #000000;
-      --accent-soft: rgba(94, 194, 155, 0.14);
-      --accent-border: rgba(94, 194, 155, 0.44);
-      --sage-soft: rgba(94, 194, 155, 0.14);
-      --sage-border: rgba(94, 194, 155, 0.38);
-      --glow-1: transparent;
-      --glow-2: transparent;
-      --border-gradient: none;
-    }
-    :root[data-theme="cobalt"] {
-      color-scheme: dark;
-      --bg-base: #0E131D;
-      --bg-panel: #141B29;
-      --bg-card: #1B2435;
-      --bg-card-hover: #232F44;
-      --stage-top: #151D2C;
-      --stage-bottom: #0E131D;
-      --fg-primary: #EDF0F2;
-      --fg-muted: #AEB6C0;
-      --fg-dim: #808DA3;
-      --border-subtle: #2E3B52;
-      --border-control: #65789A;
-      --accent-1: #6CA9F0;
-      --accent-2: #528CD4;
-      --accent-3: #90C2F7;
-      --accent-purple: #B09CF0;
-      --accent-text: #85B9F4;
-      --sage: #6AC4A4;
-      --btn-text: #0E131D;
-      --accent-soft: rgba(108, 169, 240, 0.14);
-      --accent-border: rgba(108, 169, 240, 0.44);
-      --sage-soft: rgba(106, 196, 164, 0.14);
-      --sage-border: rgba(106, 196, 164, 0.38);
-      --glow-1: transparent;
-      --glow-2: transparent;
-      --border-gradient: none;
-    }
-    :root[data-theme="nordic"] {
-      color-scheme: dark;
-      --bg-base: #121517;
-      --bg-panel: #181C1F;
-      --bg-card: #1F2428;
-      --bg-card-hover: #282E33;
-      --stage-top: #191E22;
-      --stage-bottom: #121517;
-      --fg-primary: #EDF0F2;
-      --fg-muted: #AEB6C0;
-      --fg-dim: #818B94;
-      --border-subtle: #343B42;
-      --border-control: #68737D;
-      --accent-1: #76BAC2;
-      --accent-2: #569BA3;
-      --accent-3: #A3D5DB;
-      --accent-purple: #9FB0C8;
-      --accent-text: #8CC9D0;
-      --sage: #73C2A3;
-      --btn-text: #121517;
-      --accent-soft: rgba(118, 186, 194, 0.14);
-      --accent-border: rgba(118, 186, 194, 0.44);
-      --sage-soft: rgba(115, 194, 163, 0.14);
-      --sage-border: rgba(115, 194, 163, 0.38);
-      --glow-1: transparent;
-      --glow-2: transparent;
-      --border-gradient: none;
-    }
-    /* Warm Charcoal + Broadcast Amber (moved from Tokyo Night) */
-    :root[data-theme="amber"] {
-      color-scheme: dark;
-      --bg-base: #141210;
-      --bg-panel: #1C1917;
-      --bg-card: #221F1B;
-      --bg-card-hover: #2A2621;
-      --stage-top: #1E1A17;
-      --stage-bottom: #171412;
-      --fg-primary: #F5F1EB;
-      --fg-muted: #ADA499;
-      --fg-dim: #8A8075;
-      --border-subtle: #312B27;
-      --border-control: #756B5F;
-      --accent-1: #E5A94C;
-      --accent-2: #C88A32;
-      --accent-3: #F2C478;
-      --accent-purple: #D69E72;
-      --accent-text: #E5A94C;
-      --sage: #6BBF9F;
-      --btn-text: #141210;
-      --accent-soft: rgba(229, 169, 76, 0.14);
-      --accent-border: rgba(229, 169, 76, 0.42);
-      --sage-soft: rgba(107, 191, 159, 0.14);
-      --sage-border: rgba(107, 191, 159, 0.36);
-      --glow-1: transparent;
-      --glow-2: transparent;
-      --border-gradient: none;
-    }
-    body {
-      background-color: var(--bg-base);
-      color: var(--fg-primary);
-      font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
-      margin: 0;
-      line-height: 1.45;
-    }
-    a { color: var(--accent-text); }
-    .hidden { display: none; }
-    .tp-wrap { overflow-wrap: anywhere; word-break: normal; }
-    :focus-visible { outline: 2px solid var(--accent-1); outline-offset: 2px; }
-    #asset-error-banner {
-      background: var(--banner-error-bg);
-      border: 1px solid var(--banner-error-border);
-      color: var(--banner-error-fg);
-      padding: 0.75rem 1rem;
-      border-radius: 0.5rem;
-      margin: 0.5rem 1rem 0;
-    }
-  </style>
+  <link rel="stylesheet" href="/static/critical.css">
 
   <!-- Local Compiled Stylesheet (TP31: zero remote Tailwind CDN or Google Fonts) -->
-  <link rel="stylesheet" href="/static/styles.css" onerror="window.__tpAssetError && window.__tpAssetError('css', '/static/styles.css')">
+  <link rel="stylesheet" href="/static/styles.css" data-tp-asset-kind="css" data-tp-asset-name="/static/styles.css">
 </head>
 <body class="text-[var(--fg-primary)] min-h-screen antialiased">
 
@@ -318,21 +66,21 @@
               <span class="text-[var(--fg-muted)] hidden sm:inline">(7)</span>
             </summary>
             <div class="theme-dropdown-menu" role="group" aria-label="Color themes">
-              <button type="button" onclick="setTheme('tokyo-night')" id="btn-theme-tokyo-night" class="theme-pill inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md text-[11px] whitespace-nowrap transition"><span class="studio-swatch swatch-tokyo-night" aria-hidden="true"></span>Tokyo Night</button>
-              <button type="button" onclick="setTheme('cyberpunk')" id="btn-theme-cyberpunk" class="theme-pill inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md text-[11px] whitespace-nowrap transition"><span class="studio-swatch swatch-cyberpunk" aria-hidden="true"></span>Cyberpunk</button>
-              <button type="button" onclick="setTheme('midnight')" id="btn-theme-midnight" class="theme-pill inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md text-[11px] whitespace-nowrap transition"><span class="studio-swatch swatch-midnight" aria-hidden="true"></span>Midnight</button>
-              <button type="button" onclick="setTheme('oled')" id="btn-theme-oled" class="theme-pill inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md text-[11px] whitespace-nowrap transition"><span class="studio-swatch swatch-oled" aria-hidden="true"></span>OLED</button>
-              <button type="button" onclick="setTheme('cobalt')" id="btn-theme-cobalt" class="theme-pill inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md text-[11px] whitespace-nowrap transition"><span class="studio-swatch swatch-cobalt" aria-hidden="true"></span>Cobalt</button>
-              <button type="button" onclick="setTheme('nordic')" id="btn-theme-nordic" class="theme-pill inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md text-[11px] whitespace-nowrap transition"><span class="studio-swatch swatch-nordic" aria-hidden="true"></span>Nordic</button>
-              <button type="button" onclick="setTheme('amber')" id="btn-theme-amber" class="theme-pill inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md text-[11px] whitespace-nowrap transition"><span class="studio-swatch swatch-amber" aria-hidden="true"></span>Amber</button>
+              <button type="button" data-theme-choice="tokyo-night" id="btn-theme-tokyo-night" class="theme-pill inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md text-[11px] whitespace-nowrap transition"><span class="studio-swatch swatch-tokyo-night" aria-hidden="true"></span>Tokyo Night</button>
+              <button type="button" data-theme-choice="cyberpunk" id="btn-theme-cyberpunk" class="theme-pill inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md text-[11px] whitespace-nowrap transition"><span class="studio-swatch swatch-cyberpunk" aria-hidden="true"></span>Cyberpunk</button>
+              <button type="button" data-theme-choice="midnight" id="btn-theme-midnight" class="theme-pill inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md text-[11px] whitespace-nowrap transition"><span class="studio-swatch swatch-midnight" aria-hidden="true"></span>Midnight</button>
+              <button type="button" data-theme-choice="oled" id="btn-theme-oled" class="theme-pill inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md text-[11px] whitespace-nowrap transition"><span class="studio-swatch swatch-oled" aria-hidden="true"></span>OLED</button>
+              <button type="button" data-theme-choice="cobalt" id="btn-theme-cobalt" class="theme-pill inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md text-[11px] whitespace-nowrap transition"><span class="studio-swatch swatch-cobalt" aria-hidden="true"></span>Cobalt</button>
+              <button type="button" data-theme-choice="nordic" id="btn-theme-nordic" class="theme-pill inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md text-[11px] whitespace-nowrap transition"><span class="studio-swatch swatch-nordic" aria-hidden="true"></span>Nordic</button>
+              <button type="button" data-theme-choice="amber" id="btn-theme-amber" class="theme-pill inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md text-[11px] whitespace-nowrap transition"><span class="studio-swatch swatch-amber" aria-hidden="true"></span>Amber</button>
             </div>
           </details>
 
-          <button type="button" id="auth-status-btn" onclick="openAuthModal()" class="bc-tbtn" title="Sole-Admin Auth &amp; MFA" aria-label="Open authentication dialog">
+          <button type="button" id="auth-status-btn" data-tp-action="openAuthModal" class="bc-tbtn" title="Sole-Admin Auth &amp; MFA" aria-label="Open authentication dialog">
             <span id="auth-status-badge">Account / Auth</span>
           </button>
 
-          <button type="button" onclick="openSettingsModal()" class="bc-tbtn" title="Settings &amp; Storage Retention" aria-label="Open Settings">
+          <button type="button" data-tp-action="openSettingsModal" class="bc-tbtn" title="Settings &amp; Storage Retention" aria-label="Open Settings">
             <svg class="w-3.5 h-3.5 theme-accent-text" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M10.325 4.317c.426-1.756 2.924-1.756 3.35 0a1.724 1.724 0 002.573 1.066c1.543-.94 3.31.826 2.37 2.37a1.724 1.724 0 001.065 2.572c1.756.426 1.756 2.924 0 3.35a1.724 1.724 0 00-1.066 2.573c.94 1.543-.826 3.31-2.37 2.37a1.724 1.724 0 00-2.572 1.065c-.426 1.756-2.924 1.756-3.35 0a1.724 1.724 0 00-2.573-1.066c-1.543.94-3.31-.826-2.37-2.37a1.724 1.724 0 00-1.065-2.572c-1.756-.426-1.756-2.924 0-3.35a1.724 1.724 0 001.066-2.573c-.94-1.543.826-3.31 2.37-2.37.996.608 2.296.07 2.572-1.065z"/><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 12a3 3 0 11-6 0 3 3 0 016 0z"/></svg>
             <span class="hidden sm:inline">Settings</span>
           </button>
@@ -341,7 +89,7 @@
 
       <!-- Broadcast Hero Transport Row -->
       <div class="bc-stage-hero">
-        <button type="button" id="play-btn" onclick="togglePlay()" disabled aria-label="Play or pause main episode audio" class="bc-play-big theme-accent-btn hover:brightness-110 active:scale-95 transition disabled:opacity-45 disabled:cursor-not-allowed">
+        <button type="button" id="play-btn" data-tp-action="togglePlay" disabled aria-label="Play or pause main episode audio" class="bc-play-big theme-accent-btn hover:brightness-110 active:scale-95 transition disabled:opacity-45 disabled:cursor-not-allowed">
           <svg id="play-icon" class="w-5 h-5 sm:w-6 sm:h-6 ml-0.5" fill="currentColor" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5v14l11-7z"/></svg>
           <svg id="pause-icon" class="w-5 h-5 sm:w-6 sm:h-6 hidden" fill="currentColor" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 19h4V5H6v14zm8-14v14h4V5h-4z"/></svg>
         </button>
@@ -372,9 +120,9 @@
           </div>
           <div class="bc-tc-controls">
             <div class="inline-flex items-center bg-[var(--bg-base)] rounded px-0.5 py-0.5 border border-[var(--border-subtle)] font-mono tabular-nums text-[10px]">
-              <button type="button" onclick="setSpeed(1.0)" class="speed-btn px-1.5 py-0.5 rounded text-[var(--fg-primary)] font-bold bg-white/15 text-[10px]">1.0x</button>
-              <button type="button" onclick="setSpeed(1.25)" class="speed-btn px-1.5 py-0.5 rounded text-[var(--fg-muted)] hover:text-white text-[10px]">1.25x</button>
-              <button type="button" onclick="setSpeed(1.5)" class="speed-btn px-1.5 py-0.5 rounded text-[var(--fg-muted)] hover:text-white text-[10px]">1.5x</button>
+              <button type="button" data-playback-speed="1.0" class="speed-btn px-1.5 py-0.5 rounded text-[var(--fg-primary)] font-bold bg-white/15 text-[10px]">1.0x</button>
+              <button type="button" data-playback-speed="1.25" class="speed-btn px-1.5 py-0.5 rounded text-[var(--fg-muted)] hover:text-white text-[10px]">1.25x</button>
+              <button type="button" data-playback-speed="1.5" class="speed-btn px-1.5 py-0.5 rounded text-[var(--fg-muted)] hover:text-white text-[10px]">1.5x</button>
             </div>
             <details class="bc-audio-details">
               <summary class="cursor-pointer font-mono text-[10px] text-[var(--fg-muted)] hover:text-[var(--fg-primary)] select-none whitespace-nowrap">Controls &#9662;</summary>
@@ -397,7 +145,7 @@
           <div class="eq-bar"></div>
           <div class="eq-bar hidden xs:block"></div>
         </div>
-        <div class="bc-scrub-track" onclick="seekAudio(event)" role="presentation">
+        <div class="bc-scrub-track" data-tp-action="seekAudio" role="presentation">
           <div id="progress-bar" class="studio-progress-fill h-full w-0 rounded-sm"></div>
         </div>
         <span id="chapters-cue-status" class="text-[9.5px] font-mono tabular-nums text-[var(--fg-muted)] flex-shrink-0 whitespace-nowrap">Tap timestamp</span>
@@ -419,7 +167,7 @@
 
         <div class="mb-2">
           <label for="episode-select" class="sr-only">Select episode</label>
-          <select id="episode-select" onchange="changeEpisode(this.value)" disabled class="w-full bg-[var(--bg-base)] text-[var(--fg-primary)] font-mono text-[10.5px] rounded-md px-2 py-1.5 border studio-control focus:border-[var(--accent-1)] cursor-pointer transition truncate"></select>
+          <select id="episode-select" disabled class="w-full bg-[var(--bg-base)] text-[var(--fg-primary)] font-mono text-[10.5px] rounded-md px-2 py-1.5 border studio-control focus:border-[var(--accent-1)] cursor-pointer transition truncate"></select>
         </div>
 
         <div id="tape-shelf-list" class="bc-tape-list"></div>
@@ -443,19 +191,19 @@
             </div>
           </details>
 
-          <button type="button" onclick="exportEpisodeZip()" id="export-zip-btn" class="bc-op-btn group">
+          <button type="button" data-tp-action="exportEpisodeZip" id="export-zip-btn" class="bc-op-btn group">
             <span class="truncate font-medium" data-export-label="true">Export Saved Articles (ZIP)</span>
             <span class="font-mono text-[10px] theme-accent-text flex-shrink-0">.zip</span>
           </button>
-          <button type="button" onclick="retryEpisodeZipExport()" id="export-zip-retry-btn" class="hidden w-full py-1.5 px-2.5 rounded-md bg-amber-500/20 hover:bg-amber-500/30 text-amber-300 border border-amber-500/30 text-[10.5px] font-semibold">Retry Export</button>
+          <button type="button" data-tp-action="retryEpisodeZipExport" id="export-zip-retry-btn" class="hidden w-full py-1.5 px-2.5 rounded-md bg-amber-500/20 hover:bg-amber-500/30 text-amber-300 border border-amber-500/30 text-[10.5px] font-semibold">Retry Export</button>
           <p id="export-zip-status" role="status" class="hidden text-[10px] font-mono tp-wrap"></p>
 
           <div id="refresh-action-container" class="flex items-center gap-1.5">
-            <button type="button" onclick="typeof triggerManualRun === 'function' && triggerManualRun()" id="manual-run-btn" class="bc-op-btn flex-1 group">
+            <button type="button" data-tp-action="triggerManualRun" id="manual-run-btn" class="bc-op-btn flex-1 group">
               <span class="truncate font-medium">Check Readiness</span>
               <span class="font-mono text-[10px] text-[var(--fg-muted)] group-hover:text-[var(--fg-primary)] flex-shrink-0">Run</span>
             </button>
-            <button type="button" onclick="typeof cancelManualRun === 'function' && cancelManualRun()" id="cancel-run-btn" class="hidden py-1.5 px-2 rounded-md bg-rose-500/20 hover:bg-rose-500/30 text-rose-300 border border-rose-500/30 text-[10.5px] font-semibold flex-shrink-0" title="Stop &amp; Cancel Ingestion">Stop</button>
+            <button type="button" data-tp-action="cancelManualRun" id="cancel-run-btn" class="hidden py-1.5 px-2 rounded-md bg-rose-500/20 hover:bg-rose-500/30 text-rose-300 border border-rose-500/30 text-[10.5px] font-semibold flex-shrink-0" title="Stop &amp; Cancel Ingestion">Stop</button>
           </div>
           <p id="latest-check-banner" class="hidden rounded-md border border-[var(--accent-border)] bg-[var(--accent-soft)] px-2.5 py-1.5 text-[10px] theme-accent-text tp-wrap" role="status"></p>
         </section>
@@ -465,10 +213,10 @@
       <section class="bc-console" aria-label="Briefing console">
         <div class="bc-con-tabs">
           <nav class="bc-tabs" role="tablist" aria-label="Console views">
-            <button type="button" role="tab" aria-selected="true" id="console-tab-synced" onclick="switchConsoleView('synced')" class="bc-console-tab">Synced Briefing</button>
-            <button type="button" role="tab" aria-selected="false" id="console-tab-domains" onclick="switchConsoleView('domains')" class="bc-console-tab">All 8 Domains</button>
-            <button type="button" role="tab" aria-selected="false" id="console-tab-practice" onclick="switchConsoleView('practice')" class="bc-console-tab">Practice Deck</button>
-            <button type="button" role="tab" aria-selected="false" id="console-tab-passages" onclick="switchConsoleView('passages')" class="bc-console-tab">Saved Passages</button>
+            <button type="button" role="tab" aria-selected="true" id="console-tab-synced" data-console-view="synced" class="bc-console-tab">Synced Briefing</button>
+            <button type="button" role="tab" aria-selected="false" id="console-tab-domains" data-console-view="domains" class="bc-console-tab">All 8 Domains</button>
+            <button type="button" role="tab" aria-selected="false" id="console-tab-practice" data-console-view="practice" class="bc-console-tab">Practice Deck</button>
+            <button type="button" role="tab" aria-selected="false" id="console-tab-passages" data-console-view="passages" class="bc-console-tab">Saved Passages</button>
           </nav>
           <span id="console-ch-counter" class="font-mono text-[10px] text-[var(--fg-muted)] flex-shrink-0 tabular-nums">Ch 0 of 0</span>
         </div>
@@ -500,14 +248,14 @@
           <!-- VIEW 2: ALL 8 DOMAINS -->
           <div id="console-view-domains" class="hidden space-y-4">
             <div class="grid grid-cols-2 sm:grid-cols-4 gap-1.5" role="tablist" aria-label="Technology domains">
-              <button type="button" role="tab" aria-selected="true" onclick="switchTab('ai')" id="tab-btn-ai" class="tab-btn px-2.5 py-2 rounded-md text-[11px] font-semibold transition text-center truncate">AI &amp; Agents</button>
-              <button type="button" role="tab" aria-selected="false" onclick="switchTab('cloud')" id="tab-btn-cloud" class="tab-btn px-2.5 py-2 rounded-md text-[11px] font-semibold transition text-center truncate">Cloud &amp; Platforms</button>
-              <button type="button" role="tab" aria-selected="false" onclick="switchTab('data')" id="tab-btn-data" class="tab-btn px-2.5 py-2 rounded-md text-[11px] font-semibold transition text-center truncate">Data &amp; Lakehouse</button>
-              <button type="button" role="tab" aria-selected="false" onclick="switchTab('sec')" id="tab-btn-sec" class="tab-btn px-2.5 py-2 rounded-md text-[11px] font-semibold transition text-center truncate">Zero Trust</button>
-              <button type="button" role="tab" aria-selected="false" onclick="switchTab('devops')" id="tab-btn-devops" class="tab-btn px-2.5 py-2 rounded-md text-[11px] font-semibold transition text-center truncate">SRE &amp; eBPF</button>
-              <button type="button" role="tab" aria-selected="false" onclick="switchTab('arch')" id="tab-btn-arch" class="tab-btn px-2.5 py-2 rounded-md text-[11px] font-semibold transition text-center truncate">Distributed</button>
-              <button type="button" role="tab" aria-selected="false" onclick="switchTab('finops')" id="tab-btn-finops" class="tab-btn px-2.5 py-2 rounded-md text-[11px] font-semibold transition text-center truncate">FinOps</button>
-              <button type="button" role="tab" aria-selected="false" onclick="switchTab('gov')" id="tab-btn-gov" class="tab-btn px-2.5 py-2 rounded-md text-[11px] font-semibold transition text-center truncate">AI Governance</button>
+              <button type="button" role="tab" aria-selected="true" data-domain-tab="ai" id="tab-btn-ai" class="tab-btn px-2.5 py-2 rounded-md text-[11px] font-semibold transition text-center truncate">AI &amp; Agents</button>
+              <button type="button" role="tab" aria-selected="false" data-domain-tab="cloud" id="tab-btn-cloud" class="tab-btn px-2.5 py-2 rounded-md text-[11px] font-semibold transition text-center truncate">Cloud &amp; Platforms</button>
+              <button type="button" role="tab" aria-selected="false" data-domain-tab="data" id="tab-btn-data" class="tab-btn px-2.5 py-2 rounded-md text-[11px] font-semibold transition text-center truncate">Data &amp; Lakehouse</button>
+              <button type="button" role="tab" aria-selected="false" data-domain-tab="sec" id="tab-btn-sec" class="tab-btn px-2.5 py-2 rounded-md text-[11px] font-semibold transition text-center truncate">Zero Trust</button>
+              <button type="button" role="tab" aria-selected="false" data-domain-tab="devops" id="tab-btn-devops" class="tab-btn px-2.5 py-2 rounded-md text-[11px] font-semibold transition text-center truncate">SRE &amp; eBPF</button>
+              <button type="button" role="tab" aria-selected="false" data-domain-tab="arch" id="tab-btn-arch" class="tab-btn px-2.5 py-2 rounded-md text-[11px] font-semibold transition text-center truncate">Distributed</button>
+              <button type="button" role="tab" aria-selected="false" data-domain-tab="finops" id="tab-btn-finops" class="tab-btn px-2.5 py-2 rounded-md text-[11px] font-semibold transition text-center truncate">FinOps</button>
+              <button type="button" role="tab" aria-selected="false" data-domain-tab="gov" id="tab-btn-gov" class="tab-btn px-2.5 py-2 rounded-md text-[11px] font-semibold transition text-center truncate">AI Governance</button>
             </div>
 
             <div id="tab-content" class="space-y-4">
@@ -531,8 +279,8 @@
                 <span id="fc-hypothetical-badge" class="hidden px-1.5 py-0.5 rounded bg-purple-500/20 text-purple-300 border border-purple-500/30 font-mono text-[9.5px] font-bold"></span>
               </div>
               <div class="flex items-center gap-1.5 flex-shrink-0">
-                <button type="button" id="fc-prev" onclick="prevFlashcard(event)" disabled aria-label="Previous practice card" class="bc-tbtn px-2.5 py-1 disabled:opacity-35">&lsaquo;</button>
-                <button type="button" id="fc-next" onclick="nextFlashcard(event)" disabled aria-label="Next practice card" class="bc-tbtn px-2.5 py-1 disabled:opacity-35">&rsaquo;</button>
+                <button type="button" id="fc-prev" data-tp-action="prevFlashcard" disabled aria-label="Previous practice card" class="bc-tbtn px-2.5 py-1 disabled:opacity-35">&lsaquo;</button>
+                <button type="button" id="fc-next" data-tp-action="nextFlashcard" disabled aria-label="Next practice card" class="bc-tbtn px-2.5 py-1 disabled:opacity-35">&rsaquo;</button>
               </div>
             </div>
 
@@ -542,7 +290,7 @@
                 <div id="fc-front-face" class="flashcard-front flex flex-col gap-5">
                   <p id="fc-question" class="text-[19px] font-medium text-[var(--fg-primary)] leading-snug tp-wrap">No practice cards available for this episode.</p>
                   <div class="flex items-center justify-end pt-3 border-t border-[var(--border-subtle)]">
-                    <button type="button" id="fc-flip" onclick="flipFlashcard()" disabled aria-disabled="true" aria-pressed="false" class="bc-tbtn bc-tbtn-accent px-4 py-1.5 disabled:opacity-40">Flip Card</button>
+                    <button type="button" id="fc-flip" data-tp-action="flipFlashcard" disabled aria-disabled="true" aria-pressed="false" class="bc-tbtn bc-tbtn-accent px-4 py-1.5 disabled:opacity-40">Flip Card</button>
                   </div>
                 </div>
 
@@ -550,7 +298,7 @@
                 <div id="fc-back-face" aria-hidden="true" class="flashcard-back hidden space-y-4">
                   <div class="flex items-center justify-between gap-2 text-[10px] font-mono">
                     <span class="bc-sage-text font-bold uppercase tracking-wider">Supported Talking Points</span>
-                    <button type="button" id="fc-flip-back" onclick="flipFlashcard()" tabindex="-1" class="bc-tbtn py-1 px-2.5 text-[10px]">Show Question</button>
+                    <button type="button" id="fc-flip-back" data-tp-action="flipFlashcard" tabindex="-1" class="bc-tbtn py-1 px-2.5 text-[10px]">Show Question</button>
                   </div>
                   <p id="fc-answer" class="text-[13.5px] text-[var(--fg-primary)] leading-relaxed tp-wrap"></p>
                   <div class="flex flex-wrap items-center justify-between gap-2 text-[10px] font-mono pt-3 border-t border-[var(--border-subtle)]">
@@ -589,7 +337,7 @@
           <div class="flex items-center gap-1.5 font-mono text-[10px] text-[var(--fg-muted)] flex-shrink-0">
             <button type="button" id="chat-activity-toggle" aria-expanded="false" aria-controls="chat-activity-panel" class="hover:text-[var(--fg-primary)] transition">Activity</button>
             <span aria-hidden="true">&middot;</span>
-            <button type="button" id="chat-clear-btn" onclick="typeof clearChat === 'function' && clearChat()" class="hover:text-[var(--fg-primary)] transition">Clear</button>
+            <button type="button" id="chat-clear-btn" data-tp-action="clearChat" class="hover:text-[var(--fg-primary)] transition">Clear</button>
           </div>
         </div>
 
@@ -617,11 +365,11 @@
 
         <!-- Chat Input & Stop / Retry Controls -->
         <div class="pt-2.5 flex-shrink-0 space-y-1.5">
-          <form id="chat-form" onsubmit="if (typeof handleChatSubmit === 'function') { return handleChatSubmit(event); } return false;" class="bc-p-inp">
+          <form id="chat-form" class="bc-p-inp">
             <label for="chat-input" class="sr-only">Ask a grounded question about this episode</label>
             <input id="chat-input" type="text" aria-label="Ask a grounded question about this episode" placeholder="Ask about this episode..." class="bc-chat-input placeholder:text-slate-400">
             <div class="flex items-center gap-1 flex-shrink-0">
-              <button type="button" id="chat-mic-btn" onclick="typeof toggleChatMic === 'function' && toggleChatMic()" class="p-1.5 rounded bg-transparent hover:bg-[var(--bg-card-hover)] text-[var(--fg-muted)] hover:text-[var(--fg-primary)] transition" title="Voice Input" aria-label="Voice Input">
+              <button type="button" id="chat-mic-btn" data-tp-action="toggleChatMic" class="p-1.5 rounded bg-transparent hover:bg-[var(--bg-card-hover)] text-[var(--fg-muted)] hover:text-[var(--fg-primary)] transition" title="Voice Input" aria-label="Voice Input">
                 <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 11a7 7 0 01-7 7m0 0a7 7 0 01-7-7m7 7v4m0 0H8m4 0h4m-4-8a3 3 0 01-3-3V5a3 3 0 116 0v6a3 3 0 01-3 3z"/></svg>
               </button>
               <button type="submit" id="chat-send-btn" class="bc-send-btn theme-accent-btn active:scale-95 transition" aria-label="Send message">Send</button>
@@ -646,7 +394,7 @@
           <h3 id="passage-modal-title" class="text-sm sm:text-base font-bold text-[var(--fg-primary)] tp-wrap">Saved Supporting Passage</h3>
           <p id="passage-modal-publisher" class="text-[11px] theme-accent-text font-mono mt-0.5"></p>
         </div>
-        <button type="button" id="passage-modal-close" onclick="closePassageModal()" aria-label="Close saved passage viewer" class="text-[var(--fg-muted)] hover:text-white text-lg font-bold px-2 py-0.5">&times;</button>
+        <button type="button" id="passage-modal-close" data-tp-action="closePassageModal" aria-label="Close saved passage viewer" class="text-[var(--fg-muted)] hover:text-white text-lg font-bold px-2 py-0.5">&times;</button>
       </div>
       <div class="space-y-3 text-xs">
         <div class="rounded-lg bg-[var(--bg-base)] border border-[var(--border-subtle)] p-3 space-y-1 font-mono text-[10px] text-[var(--fg-primary)]">
@@ -664,7 +412,7 @@
         </div>
         <div class="flex items-center justify-end gap-2 pt-2 border-t border-[var(--border-subtle)]">
           <a id="passage-modal-publisher-link" href="#" target="_blank" rel="noopener noreferrer" class="hidden px-3 py-1.5 rounded-lg bg-[var(--accent-soft)] hover:brightness-110 theme-accent-text border border-[var(--accent-border)] text-xs font-semibold">Read original at publisher</a>
-          <button type="button" onclick="closePassageModal()" class="px-3 py-1.5 rounded-lg bg-[var(--bg-card)] hover:bg-[var(--bg-card-hover)] border studio-control text-[var(--fg-primary)] text-xs font-semibold">Close</button>
+          <button type="button" data-tp-action="closePassageModal" class="px-3 py-1.5 rounded-lg bg-[var(--bg-card)] hover:bg-[var(--bg-card-hover)] border studio-control text-[var(--fg-primary)] text-xs font-semibold">Close</button>
         </div>
       </div>
     </div>
@@ -678,7 +426,7 @@
           <h3 id="auth-modal-title" class="text-sm sm:text-base font-bold text-[var(--fg-primary)]">Sole-Admin Authentication &amp; MFA</h3>
           <p class="text-[11px] text-[var(--fg-muted)]">Cookie-backed admin session (no secret browser storage)</p>
         </div>
-        <button type="button" id="auth-modal-close" onclick="typeof closeAuthModal === 'function' && closeAuthModal()" aria-label="Close auth modal" class="text-[var(--fg-muted)] hover:text-white text-lg font-bold p-1">&times;</button>
+        <button type="button" id="auth-modal-close" data-tp-action="closeAuthModal" aria-label="Close auth modal" class="text-[var(--fg-muted)] hover:text-white text-lg font-bold p-1">&times;</button>
       </div>
 
       <div id="auth-acceptance-notice" class="hidden rounded-lg border border-amber-500/40 bg-amber-500/10 p-3 text-[11px] text-amber-200 tp-wrap"></div>
@@ -788,7 +536,7 @@
             <p class="text-[11px] text-[var(--fg-muted)]">Configure retention, schedule/zone, and provider credential sources</p>
           </div>
         </div>
-        <button type="button" onclick="typeof closeSettingsModal === 'function' && closeSettingsModal()" aria-label="Close settings modal" class="text-[var(--fg-muted)] hover:text-white text-lg font-bold p-1">&times;</button>
+        <button type="button" data-tp-action="closeSettingsModal" aria-label="Close settings modal" class="text-[var(--fg-muted)] hover:text-white text-lg font-bold p-1">&times;</button>
       </div>
 
       <div class="space-y-4 text-xs">
@@ -803,7 +551,7 @@
           <div id="storage-bytes-by-class" class="text-[10px] font-mono text-[var(--fg-muted)] tp-wrap"></div>
           <div id="settings-lifecycle-status" class="text-[10px] font-mono text-amber-300 tp-wrap"></div>
           <div class="pt-1 flex justify-end">
-            <button type="button" onclick="typeof runStorageCleanup === 'function' && runStorageCleanup()" id="btn-purge-storage" class="px-3 py-1.5 rounded-md bg-rose-500/20 hover:bg-rose-500/30 text-rose-300 border border-rose-500/30 text-[11px] font-semibold transition active:scale-95 flex items-center gap-1.5">
+            <button type="button" data-tp-action="runStorageCleanup" id="btn-purge-storage" class="px-3 py-1.5 rounded-md bg-rose-500/20 hover:bg-rose-500/30 text-rose-300 border border-rose-500/30 text-[11px] font-semibold transition active:scale-95 flex items-center gap-1.5">
               <span>Purge Excess Episodes</span>
             </button>
           </div>
@@ -909,10 +657,10 @@
 
         <!-- Action Buttons -->
         <div class="pt-3 border-t border-[var(--border-subtle)] flex flex-wrap items-center justify-between gap-2">
-          <button type="button" onclick="typeof resetPipelineState === 'function' && resetPipelineState()" id="btn-reset-pipeline" class="px-3 py-1.5 rounded-lg bg-[var(--bg-card)] hover:bg-[var(--bg-card-hover)] text-[var(--fg-muted)] hover:text-white border studio-control text-[11px] font-semibold transition active:scale-95">Reset Ingestion Lock</button>
+          <button type="button" data-tp-action="resetPipelineState" id="btn-reset-pipeline" class="px-3 py-1.5 rounded-lg bg-[var(--bg-card)] hover:bg-[var(--bg-card-hover)] text-[var(--fg-muted)] hover:text-white border studio-control text-[11px] font-semibold transition active:scale-95">Reset Ingestion Lock</button>
           <div class="flex items-center gap-2">
             <span id="settings-status-msg" class="text-[11px] font-mono text-emerald-400 tp-wrap"></span>
-            <button type="button" onclick="typeof saveSettings === 'function' && saveSettings()" id="btn-save-settings" class="px-4 py-2 rounded-lg theme-accent-btn font-bold text-xs active:scale-95 transition">Save Settings</button>
+            <button type="button" data-tp-action="saveSettings" id="btn-save-settings" class="px-4 py-2 rounded-lg theme-accent-btn font-bold text-xs active:scale-95 transition">Save Settings</button>
           </div>
         </div>
       </div>
@@ -920,15 +668,16 @@
   </div>
 
   <!-- Local Modular JS (TP30, TP31, TP39, TP40) -->
-  <script src="/static/js/api.js" onerror="window.__tpAssetError && window.__tpAssetError('js', 'api.js')"></script>
-  <script src="/static/js/episodes.js" onerror="window.__tpAssetError && window.__tpAssetError('js', 'episodes.js')"></script>
-  <script src="/static/js/audio.js" onerror="window.__tpAssetError && window.__tpAssetError('js', 'audio.js')"></script>
-  <script src="/static/js/briefings.js" onerror="window.__tpAssetError && window.__tpAssetError('js', 'briefings.js')"></script>
-  <script src="/static/js/practice.js" onerror="window.__tpAssetError && window.__tpAssetError('js', 'practice.js')"></script>
-  <script src="/static/js/export.js" onerror="window.__tpAssetError && window.__tpAssetError('js', 'export.js')"></script>
-  <script src="/static/js/chat.js" onerror="window.__tpAssetError && window.__tpAssetError('js', 'chat.js')"></script>
-  <script src="/static/js/auth.js" onerror="window.__tpAssetError && window.__tpAssetError('js', 'auth.js')"></script>
-  <script src="/static/js/settings.js" onerror="window.__tpAssetError && window.__tpAssetError('js', 'settings.js')"></script>
-  <script src="/static/js/health.js" onerror="window.__tpAssetError && window.__tpAssetError('js', 'health.js')"></script>
+  <script src="/static/js/api.js" data-tp-asset-kind="js" data-tp-asset-name="api.js"></script>
+  <script src="/static/js/episodes.js" data-tp-asset-kind="js" data-tp-asset-name="episodes.js"></script>
+  <script src="/static/js/audio.js" data-tp-asset-kind="js" data-tp-asset-name="audio.js"></script>
+  <script src="/static/js/briefings.js" data-tp-asset-kind="js" data-tp-asset-name="briefings.js"></script>
+  <script src="/static/js/practice.js" data-tp-asset-kind="js" data-tp-asset-name="practice.js"></script>
+  <script src="/static/js/export.js" data-tp-asset-kind="js" data-tp-asset-name="export.js"></script>
+  <script src="/static/js/chat.js" data-tp-asset-kind="js" data-tp-asset-name="chat.js"></script>
+  <script src="/static/js/auth.js" data-tp-asset-kind="js" data-tp-asset-name="auth.js"></script>
+  <script src="/static/js/settings.js" data-tp-asset-kind="js" data-tp-asset-name="settings.js"></script>
+  <script src="/static/js/health.js" data-tp-asset-kind="js" data-tp-asset-name="health.js"></script>
+  <script src="/static/js/ui-bindings.js" data-tp-asset-kind="js" data-tp-asset-name="ui-bindings.js"></script>
 </body>
 </html>
