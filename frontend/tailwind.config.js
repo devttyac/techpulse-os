@@ -18,6 +18,14 @@ module.exports = {
           'Arial',
           'sans-serif',
         ],
+        serif: [
+          '"Iowan Old Style"',
+          '"Palatino Linotype"',
+          '"Book Antiqua"',
+          'Georgia',
+          'ui-serif',
+          'serif',
+        ],
         mono: [
           'ui-monospace',
           'SFMono-Regular',

@@ -209,10 +209,10 @@
       const btn = doc.getElementById('btn-theme-' + t);
       if (!btn) return;
       if (t === chosen) {
-        btn.className = 'theme-pill px-2.5 py-1.5 rounded-lg text-xs font-bold bg-white/20 text-white transition shadow-sm whitespace-nowrap';
+        btn.className = 'theme-pill inline-flex items-center gap-1.5 px-2 sm:px-2.5 py-1 rounded-md text-[10px] sm:text-[11px] font-semibold whitespace-nowrap transition';
         btn.setAttribute('aria-pressed', 'true');
       } else {
-        btn.className = 'theme-pill px-2.5 py-1.5 rounded-lg text-xs text-slate-400 hover:text-white transition whitespace-nowrap';
+        btn.className = 'theme-pill inline-flex items-center gap-1.5 px-2 sm:px-2.5 py-1 rounded-md text-[10px] sm:text-[11px] whitespace-nowrap transition';
         btn.setAttribute('aria-pressed', 'false');
       }
     });
