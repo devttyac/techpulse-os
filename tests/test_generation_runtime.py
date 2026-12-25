@@ -499,7 +499,7 @@ class GenerationRuntimeTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(projected["audio_url"], "")
 
     async def test_pi_r1_hardening_regressions(self):
-        # PI-PR3B-001 & PI-PR3B-002: unsafe Unicode filtered from caveats & SSML tags neutralized in spoken_text.
+        # Unsafe Unicode filtered from caveats & SSML tags neutralized in spoken_text.
         u_bad, _ = _make_unit(
             "art-unsafe",
             "Alder Labs",
@@ -520,7 +520,7 @@ class GenerationRuntimeTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(ValueError):
             gen_runtime._sanitize_spoken_plain_text("bad\x1b[31m text")
 
-        # PI-PR3B-003: non-gold and tampered-digest T57 receipts rejected by loader and acquire.
+        # Non-gold and tampered-digest T57 receipts rejected by loader and acquire.
         with tempfile.TemporaryDirectory(prefix="tp-t57-neg-") as rdir:
             base = Path(rdir)
             non_gold = json.loads(_t57_to_json(self.t57))
@@ -538,14 +538,14 @@ class GenerationRuntimeTests(unittest.IsolatedAsyncioTestCase):
             os.chmod(tm_file, 0o600)
             self.assertIsNone(gen_runtime.load_t57_receipt_file(str(tm_file)))
 
-            # PI-PR3B-007: TECHPULSE_CHAT_T57_RECEIPT_FILE must NOT satisfy load_generation_t57_receipt.
+            # TECHPULSE_CHAT_T57_RECEIPT_FILE must NOT satisfy load_generation_t57_receipt.
             good_file = base / "good.json"
             good_file.write_text(_t57_to_json(self.t57), encoding="utf-8")
             os.chmod(good_file, 0o600)
             self.assertIsNone(gen_runtime.load_generation_t57_receipt({"TECHPULSE_CHAT_T57_RECEIPT_FILE": str(good_file)}))
             self.assertIsNotNone(gen_runtime.load_generation_t57_receipt({"TECHPULSE_GENERATION_T57_RECEIPT_FILE": str(good_file)}))
 
-            # PI-PR3B-009: unsafe Unicode in TTS pin string fields rejected.
+            # Unsafe Unicode in TTS pin string fields rejected.
             bad_pin = json.loads(_tts_pin_to_json(self.tts_pin))
             bad_pin["probe_evidence_ref"] = "ref\u202ebad"
             bp_file = base / "bp.json"
@@ -553,7 +553,7 @@ class GenerationRuntimeTests(unittest.IsolatedAsyncioTestCase):
             os.chmod(bp_file, 0o600)
             self.assertIsNone(gen_runtime.load_tts_pin_receipt_file(str(bp_file), expected_wheel_sha256=SYNTH_WHEEL_SHA))
 
-        # PI-PR3B-010: out-of-window and unparseable publication dates fail closed.
+        # Out-of-window and unparseable publication dates fail closed.
         class _Ctx:
             lower_utc = datetime(2026, 12, 21, 0, 0, tzinfo=timezone.utc)
             started_utc = datetime(2026, 12, 22, 12, 0, tzinfo=timezone.utc)
@@ -563,7 +563,7 @@ class GenerationRuntimeTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(gen_runtime._is_within_window(u_bad_date, _Ctx()))
         self.assertTrue(gen_runtime._is_within_window(self.unit_a, _Ctx()))
 
-        # PI-PR3B-010: unit with ONLY a qualification block (linked to an unusable short block) must NOT promote qualification to fact claim.
+        # Unit with ONLY a qualification block (linked to an unusable short block) must NOT promote qualification to fact claim.
         u_qual_only, _ = _make_unit(
             "art-qonly",
             "Qual",
@@ -579,7 +579,7 @@ class GenerationRuntimeTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaisesRegex(ValueError, "no_supported_passages"):
             gen_runtime._build_deterministic_briefing_draft(_Req())
 
-        # PI-PR3B-R2-001: unsafe Unicode in qualification block fails closed in briefing & narration drafts.
+        # Unsafe Unicode in qualification block fails closed in briefing & narration drafts.
         class _UnsafeQualReq:
             unit = u_bad
             article_title = "Unsafe Qual"
@@ -609,7 +609,7 @@ class GenerationRuntimeTests(unittest.IsolatedAsyncioTestCase):
                 )
             )
 
-        # PI-PR3B-R2-002: tampered verifier_binding_sha256 / relabeled verifier_sha256 rejected.
+        # Tampered verifier_binding_sha256 / relabeled verifier_sha256 rejected.
         with tempfile.TemporaryDirectory(prefix="tp-t57-bind-") as bdir:
             bfile = Path(bdir) / "relabel.json"
             relabel = json.loads(_t57_to_json(self.t57))
@@ -623,7 +623,7 @@ class GenerationRuntimeTests(unittest.IsolatedAsyncioTestCase):
             os.chmod(bfile, 0o600)
             self.assertIsNone(gen_runtime.load_t57_receipt_file(str(bfile)))
 
-        # PI-PR3B-R2-003: non-canonical passage_id misses fail closed; adjacent qualification required for supported.
+        # Non-canonical passage_id misses fail closed; adjacent qualification required for supported.
         from src.generation.support_contracts import AtomicVerificationContext
         bad_ref = CitationRef(self.unit_b.article_id, self.unit_b.version_id, "b1", 0, len(self.unit_b.blocks[1].text), self.unit_b.blocks[1].text)
         bad_ctx = AtomicVerificationContext(
@@ -646,7 +646,7 @@ class GenerationRuntimeTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(qual_res.verdict, "insufficient")
         self.assertEqual(qual_res.reason, "missing_adjacent_qualification")
 
-        # PI-PR3B-R2-004: single-call fullwidth U+FF1C / U+FF1E markup normalized & stripped.
+        # Single-call fullwidth U+FF1C / U+FF1E markup normalized & stripped.
         fw_cleaned = gen_runtime._sanitize_spoken_plain_text("Hello \uff1cscript\uff1ealert(1)\uff1c/script\uff1e world.")
         self.assertNotIn("<", fw_cleaned)
         self.assertNotIn(">", fw_cleaned)
@@ -654,7 +654,7 @@ class GenerationRuntimeTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("\uff1e", fw_cleaned)
         self.assertNotIn("script", fw_cleaned.lower())
 
-        # PI-PR3B-R2-006: keyset pagination returns cursor beyond first page.
+        # Keyset pagination returns cursor beyond first page.
         class _FakeCursor:
             def __init__(self, rows):
                 self._rows = rows
@@ -675,7 +675,7 @@ class GenerationRuntimeTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(p2, ["c" * 64])
         self.assertIsNone(cur2)
 
-        # PI-PR3B-R3-004: U+2028-only qualification block fails closed before str.strip() filtering (defense-in-depth).
+        # U+2028-only qualification block fails closed before str.strip() filtering (defense-in-depth).
         from types import SimpleNamespace
         fake_sep_unit = SimpleNamespace(
             blocks=(
@@ -690,7 +690,7 @@ class GenerationRuntimeTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaisesRegex(ValueError, "unsafe_qualification_unicode"):
             gen_runtime._build_deterministic_briefing_draft(_SepQualReq())
 
-        # PI-PR3B-R3-001: all-invalid full page still returns non-null next_cursor for continuation.
+        # All-invalid full page still returns non-null next_cursor for continuation.
         class _InvalidPageDb:
             def execute(self, sql, params=()):
                 self.last_sql = sql

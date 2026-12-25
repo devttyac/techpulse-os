@@ -1,4 +1,4 @@
-"""TP25 / AC-TP25 fixture-only tests for generic deployment preflight, serve, and healthcheck."""
+"""Fixture-only tests for generic deployment preflight, serve, and healthcheck."""
 
 import asyncio
 import base64
@@ -716,7 +716,15 @@ class DeploymentConfigTests(unittest.TestCase):
         ):
             self.assertIn(required_name, compose)
 
-        personal_pat = re.compile(r"10\.0\.0\.50|192\.168\.|100\.x\.y\.z|aaronchan|devtty\.site")
+        personal_pat = re.compile(
+            r"\b10\.\d{1,3}\.\d{1,3}\.\d{1,3}\b"
+            r"|192\.168\."
+            r"|\b172\.(?:1[6-9]|2\d|3[0-1])\.\d{1,3}\.\d{1,3}\b"
+            r"|\b100\.(?:6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.\d{1,3}\.\d{1,3}\b"
+            r"|100\.x\.y\.z"
+            r"|/(?:Users|home)/[A-Za-z0-9._-]+"
+            r"|[A-Za-z0-9-]+\.(?:local|ts\.net|home\.arpa)\b"
+        )
         scan_targets = [
             REPO_ROOT / ".env.example",
             REPO_ROOT / "Dockerfile",

@@ -288,7 +288,7 @@ test('Live status badge updates safely via textContent across READY/SYNCING/BLOC
   await rAuth.context.pollRefreshStatus();
   assert.equal(rAuth.elements.get('live-status-text').textContent, 'READY');
 
-  // BLOCKED scheduler in /healthz must beat READY refresh status (fixed precedence, CR-006)
+  // BLOCKED scheduler in /healthz must beat READY refresh status (fixed precedence)
   const rPrec = createDomRuntime(async (url) => {
     if (url === '/api/refresh/status') return jsonReply(200, { running: false, stage: 'idle', message: 'Ready' });
     if (url === '/healthz') return jsonReply(200, { status: 'healthy', scheduler_status: { status: 'blocked' }, pipeline_status: { running: false, stage: 'idle' } });
@@ -303,7 +303,7 @@ test('Live status badge updates safely via textContent across READY/SYNCING/BLOC
   await r.context.TechPulse.health.checkServerHealthz();
   assert.equal(r.elements.get('live-status-text').textContent, 'BLOCKED');
 
-  // CR-002: syncing -> ready and offline -> ready recover via pollRefreshStatus() alone
+  // syncing -> ready and offline -> ready recover via pollRefreshStatus() alone
   let hzState = 'syncing';
   let rfState = 'ready';
   const rRec = createDomRuntime(async (url) => {
@@ -331,7 +331,7 @@ test('Live status badge updates safely via textContent across READY/SYNCING/BLOC
   await rRec.context.pollRefreshStatus();
   assert.equal(rRec.elements.get('live-status-text').textContent, 'READY');
 
-  // Re-review 2 CR-001: stale /healthz running=true must NOT pin badge to SYNCING when /api/refresh/status reports running=false
+  // stale /healthz running=true must NOT pin badge to SYNCING when /api/refresh/status reports running=false
   hzState = 'syncing';
   rfState = 'ready';
   const rStale = createDomRuntime(async (url) => {
@@ -344,7 +344,7 @@ test('Live status badge updates safely via textContent across READY/SYNCING/BLOC
   await rStale.context.pollRefreshStatus();
   assert.equal(rStale.elements.get('live-status-text').textContent, 'READY');
 
-  // CR-003: failed poll schedules bounded retry timer and recovers to READY
+  // failed poll schedules bounded retry timer and recovers to READY
   const timers = [];
   let failOnce = true;
   const rRetry = createDomRuntime(async (url) => {

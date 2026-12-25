@@ -523,7 +523,7 @@ test('identity-only chapters and invalid numeric cues never manufacture zero-sec
   assert.equal(r.elements.get('native-audio').currentTime, 15);
 });
 
-test('CR-001: switching from populated episode to chapterless episode resets synced briefing and Up Next', async () => {
+test('switching from populated episode to chapterless episode resets synced briefing and Up Next', async () => {
   const withCh = storyEpisode(['ai', 'data']);
   const noCh = episode('ep-no-ch');
   noCh.chapters = [];
@@ -537,7 +537,7 @@ test('CR-001: switching from populated episode to chapterless episode resets syn
   assert.equal(r.elements.get('up-next-jump-btn').disabled, true);
 });
 
-test('CR-002: unaligned episode preserves user-selected chapter during playback timeupdate', async () => {
+test('unaligned episode preserves user-selected chapter during playback timeupdate', async () => {
   const ep = storyEpisode(['ai', 'data']);
   ep.audio_availability = { podcast: { status: 'available', cue_alignment_status: 'unaligned' }, domains: {} };
   ep.chapters = [
@@ -667,7 +667,7 @@ test('TP45 retirement: offline keyword chat responder and Host A/B defaults are 
   assert.doesNotMatch(combined, /Offline Keyword Fallback|SEED_EPISODES|playArticleAudio|domainAudioUrl|rateRecall|Host A|Host B|openPodcastModal/);
 });
 
-test('D1-PI-01: synced briefing never falls back to untrusted headline equality when article_id is present', async () => {
+test('synced briefing never falls back to untrusted headline equality when article_id is present', async () => {
   const ep = episode('ep-952', ['ai']);
   ep.schema = 'techpulse-managed-episode-v1';
   ep.chapters = [{
@@ -702,7 +702,7 @@ test('D1-PI-01: synced briefing never falls back to untrusted headline equality 
   assert.doesNotMatch(actions, /art-other-111|p-wrong/);
 });
 
-test('PI-ADV-002/003: managed episodes require exact article_id+version_id and reject headline fallback or partial unit match', async () => {
+test('managed episodes require exact article_id+version_id and reject headline fallback or partial unit match', async () => {
   const ep = episode('ep-953', ['ai']);
   ep.schema = 'techpulse-managed-episode-v1';
   ep.chapters = [{
@@ -728,7 +728,7 @@ test('PI-ADV-002/003: managed episodes require exact article_id+version_id and r
   assert.equal(r.context.TechPulse.briefings.findSourceUnit(ep, 'art-1', 'v-new'), null);
 });
 
-test('D1-PI-02: openPassageModal blocks prototype keys, skips mismatched unit fallback, and refuses quotedSpan when passageId is missing', async () => {
+test('openPassageModal blocks prototype keys, skips mismatched unit fallback, and refuses quotedSpan when passageId is missing', async () => {
   const ep = episode('ep-954', ['ai']);
   ep.schema = 'techpulse-managed-episode-v1';
   ep.source_units = [{
