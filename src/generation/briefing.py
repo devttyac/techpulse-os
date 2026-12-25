@@ -1,9 +1,9 @@
-"""TP16 grounded article/domain briefing generator and practice-card projection.
+"""Grounded article/domain briefing generator and practice-card projection.
 
-Implements Design C07 and AC-TP16:
+Generates isolated, claim-validated article briefings and read-only practice cards:
 - Generates one isolated versioned job per selected article within an explicit
   job budget, with no automatic retry.
-- Validates every factual/consequential claim through TP15
+- Validates every factual/consequential claim through
   validate_grounded_claims() against the exact saved SourceUnit version and
   requires a passing T57EvaluationReceipt before emitting completed briefings.
 - Preserves typed source scope (repository-file != whole-repo; transcript !=

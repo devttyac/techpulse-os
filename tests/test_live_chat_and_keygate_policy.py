@@ -397,7 +397,7 @@ class LiveChatRuntimeTests(unittest.IsolatedAsyncioTestCase):
         os.chmod(dup, 0o600)
         self.assertIsNone(chat_runtime.load_t57_receipt_file(str(dup)))
 
-        # PI-PR3A-15 negative cases: .. traversal, parent symlink, NaN, deep nesting, sha mismatch, bad blocking_reasons.
+        # Negative cases: .. traversal, parent symlink, NaN, deep nesting, sha mismatch, bad blocking_reasons.
         self.assertIsNone(chat_runtime.load_t57_receipt_file(str(self.root / "sub" / ".." / "t57_receipt.json")))
         real_dir = self.root / "real_dir"
         real_dir.mkdir()
@@ -481,7 +481,7 @@ class LiveChatRuntimeTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual(res_missing.verdict, "insufficient")
 
-        # D2-PI-01: past-tense negator ("excluded"), multi-clause negation flip, and entity/role swap.
+        # Past-tense negator ("excluded"), multi-clause negation flip, and entity/role swap.
         unit_mc, _ = _make_unit(
             "art-mc",
             "Cedar Labs",
@@ -517,7 +517,7 @@ class LiveChatRuntimeTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(res_swap.verdict, "insufficient")
         self.assertEqual(res_swap.reason, "token_order_mismatch")
 
-        # D2-PI-R5-01: cross-sentence entity/negation splicing must fail closed.
+        # Cross-sentence entity/negation splicing must fail closed.
         res_splice = chat_runtime.default_quote_claim_verifier(
             AtomicVerificationContext(
                 ClaimUnit("n8", "Alice never drops checkpoints.", "fact", (cite_mc,), (), unit_mc.publication.publisher),
@@ -527,7 +527,7 @@ class LiveChatRuntimeTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(res_splice.verdict, "insufficient")
         self.assertEqual(res_splice.reason, "claim_terms_not_in_cited_source")
 
-        # D2-PI-R5-02: comma/contrast conjunction clause splitting and "no" retention.
+        # Comma/contrast conjunction clause splitting and "no" retention.
         unit_comma, _ = _make_unit(
             "art-comma",
             "Delta Labs",
@@ -545,7 +545,7 @@ class LiveChatRuntimeTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual(res_comma_neg.verdict, "contradicted")
 
-        # D2-PI-R6-01: en-dash (U+2013) contrast separator must split clauses too.
+        # En-dash (U+2013) contrast separator must split clauses too.
         unit_endash, _ = _make_unit(
             "art-endash",
             "Delta Labs",
@@ -563,7 +563,7 @@ class LiveChatRuntimeTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual(res_endash_neg.verdict, "contradicted")
 
-        # D2-PI-04: two unpunctuated citations from separate sentences must not fuse into one clause.
+        # Two unpunctuated citations from separate sentences must not fuse into one clause.
         span_1_start = block_mc.text.index("Alice paid Bob")
         span_1 = CitationRef(unit_mc.article_id, unit_mc.version_id, cite_mc.passage_id, span_1_start, span_1_start + len("Alice paid Bob"), "Alice paid Bob")
         span_2_start = block_mc.text.index("never drops checkpoints")
@@ -576,7 +576,7 @@ class LiveChatRuntimeTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual(res_fused.verdict, "insufficient")
 
-        # D2-PI-05: spaced ASCII hyphen and "whereas" must split clauses.
+        # Spaced ASCII hyphen and "whereas" must split clauses.
         for cid, sep in (("n12", " - "), ("n13", " whereas ")):
             u_sep, _ = _make_unit(f"art-{cid}", "Delta Labs", f"https://delta.example.com/{cid}", [("b1", "paragraph", f"PineDB caches reads{sep}OakStore has no cache.", None)])
             res_sep = chat_runtime.default_quote_claim_verifier(
@@ -587,7 +587,7 @@ class LiveChatRuntimeTests(unittest.IsolatedAsyncioTestCase):
             )
             self.assertEqual(res_sep.verdict, "contradicted")
 
-        # D2-PI-06: comparators must bind per matched clause, not globally across joined_source.
+        # Comparators must bind per matched clause, not globally across joined_source.
         u_cmp, _ = _make_unit("art-cmp", "Echo Labs", "https://echo.example.com/cmp", [("b1", "paragraph", "Latency is > 50ms. Throughput is < 100 rps.", None)])
         res_cmp = chat_runtime.default_quote_claim_verifier(
             AtomicVerificationContext(
@@ -598,7 +598,7 @@ class LiveChatRuntimeTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(res_cmp.verdict, "insufficient")
         self.assertEqual(res_cmp.reason, "claim_comparators_not_in_cited_source")
 
-        # D2-PI-R8-01: decimal dots inside numbers must not split clauses.
+        # Decimal dots inside numbers must not split clauses.
         u_dec, _ = _make_unit("art-dec", "Fox Labs", "https://fox.example.com/dec", [("b1", "paragraph", "Latency is 1.5s. Error rate is 2.9%.", None)])
         res_dec = chat_runtime.default_quote_claim_verifier(
             AtomicVerificationContext(
@@ -608,7 +608,7 @@ class LiveChatRuntimeTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual(res_dec.verdict, "insufficient")
 
-        # D2-PI-02 / D2-PI-R5-03: mutating _APOSTROPHE_TRANS must change the verifier hash input.
+        # Mutating _APOSTROPHE_TRANS must change the verifier hash input.
         import hashlib, inspect
         base_hash = chat_runtime.VERIFIER_CODE_SHA256
         mutated_tuple = (
@@ -713,7 +713,7 @@ class LiveChatRuntimeTests(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual((await client.post("/api/chat", headers=headers, json={"query": "PineDB?", "episode_id": "ep-143", "extra": "nope"})).status_code, 422)
                     self.assertEqual((await client.post("/api/chat", headers=headers, json={"query": "x" * 4001, "episode_id": "ep-143"})).status_code, 422)
 
-                    # PI-PR3A-09 & PI-PR3A-15: 422 strips echoed input and sets Cache-Control: no-store.
+                    # 422 responses strip echoed input and set Cache-Control: no-store.
                     for bad_q in ("PineDB\u202e secret", "PineDB\u2028 secret"):
                         r422 = await client.post("/api/chat", headers=headers, json={"query": bad_q, "episode_id": "ep-143"})
                         self.assertEqual(r422.status_code, 422)

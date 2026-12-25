@@ -1,4 +1,4 @@
-"""Unit tests for TP13 / AC-TP13 semantic judgment, history comparison, and caches."""
+"""Unit tests for semantic judgment, history comparison, and caches."""
 
 from dataclasses import replace
 from datetime import datetime

@@ -1,4 +1,4 @@
-"""Unit and fixture acceptance tests for TP18 / AC-TP18 episode-bound chat context."""
+"""Unit and fixture acceptance tests for episode-bound chat context."""
 
 from copy import deepcopy
 from dataclasses import replace

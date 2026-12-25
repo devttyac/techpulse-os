@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "description": "Independent TP12 / AC-TP12 fixture cases for whole-article eight-domain eligibility, F03 candidate binding, timezone recomputation, and complete block/caveat coverage.",
+  "description": "Independent fixture cases for whole-article eight-domain eligibility, candidate binding, timezone recomputation, and complete block/caveat coverage.",
   "candidate": {
     "schema_version": 1,
     "candidate_id": "qwen3-1.7b-eval-fixture-01",

@@ -1,4 +1,4 @@
-"""TP19 model-admission gate.
+"""Model-admission gate.
 
 Decides whether one exact provider/model/version/API/capability tuple may be
 offered for chat. The gate is pure: it never writes Settings, never enables a
@@ -6,7 +6,7 @@ call and never reads the environment. It returns an ``AdmissionDecision`` and,
 only when every gate passes, a ``Settings.record_model_approval``-compatible
 review dict for TP44 to persist.
 
-Rules enforced (Design C11/C15, AC-TP19):
+Rules enforced:
 - ``real_article`` evidence must be ``real_saved_complete_article`` bound to a
   saved SourceUnit article/version/content sha256 and the complete-body coverage
   manifest. The saved SourceUnit is mandatory: it is rebuilt with

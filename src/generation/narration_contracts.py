@@ -1,6 +1,6 @@
-"""TP17 immutable contracts for one-presenter grounded episode narration.
+"""Immutable contracts for one-presenter grounded episode narration.
 
-Implements Design C06 + C08 and AC-TP17:
+Defines the narration contract for single-presenter scripts and story cues:
 - Single presenter + voice_id bound in NarrationRecipe (retires Host A/B alternation).
 - Story-to-multiple-article joins (1..N admitted SourceUnit versions per story),
   distinct same-domain stories, cross-article citations on related stories, and
@@ -8,7 +8,7 @@ Implements Design C06 + C08 and AC-TP17:
 - Flexible 10-20 minute target (within_target, sparse_shorter without filler,
   grounded_over_target with duration_variance_note without truncation).
 - Validated recipe/citation/cue contract with measured_start_seconds=None until
-  TP21 measured audio (or plain_audio_only when timing is unestablished).
+  measured audio synthesis (or plain_audio_only when timing is unestablished).
 - Fail-closed NarrationGenerationFailure(status="podcast_unavailable") on any
   validation, T57, host, grounding, or association failure.
 """

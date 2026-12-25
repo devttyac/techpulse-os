@@ -582,7 +582,7 @@ def evaluate_tts_pin(
     approved_licenses: tuple[str, ...] | frozenset[str] = (),
     is_synthetic_fixture: object = False,
 ) -> "TTSPinEvaluationReceipt":
-    """Evaluate a TTS dependency pin fail-closed (E15 / AC-TP21).
+    """Evaluate a TTS dependency pin fail-closed.
 
     Requires exact package name, exact pinned version (no range specifiers),
     64-hex wheel/artifact SHA-256, approved license, passed isolated probe,

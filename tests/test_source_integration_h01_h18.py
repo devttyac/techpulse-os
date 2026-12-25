@@ -1575,7 +1575,7 @@ class SourceIntegrationH01H18Tests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(priv_cfg.listen_port, 9001)
         compose = render_compose_model(priv_cfg)
         self.assertIn("9001", compose)
-        self.assertNotIn("homelab.devtty.site", compose)
+        self.assertNotIn("homelab.example.invalid", compose)
 
         pub_cfg = validate_deployment_config({
             "HOST_URL": "https://techpulse.example.test",

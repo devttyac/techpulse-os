@@ -363,7 +363,7 @@ model obedience, speech fidelity, deployment success or a broad security posture
 
 A future pinned PI-tool integration would need application-specific offline
 assertions that prove the task was completed, plus separately approved native
-Gemini live exercises. The current vault-only tool supports Anthropic and
+Gemini live exercises. The current local evaluation tool supports Anthropic and
 OpenAI-compatible endpoints, not native Gemini. Its hardened mock demonstrates
 the harness only: three adapter tool cases were N/A, benign controls were skipped,
 and an empty reply can score RESILIENT while abandoning the task. No tool download,
@@ -581,7 +581,7 @@ PR #45 locks offline source-integration replay, obsolete-expectation auditing, f
 | **`TP50`** (Final-head freeze & review) | `T56`, `T76`, `T78`, `T79`, `T80`, `T82` (PENDING) | Immutable final head post-`TP47`/`TP49` |
 | **`TP34`** (Owner-authorized deployment & client proof) | `T16`, `T40`, `T64`, `T67`, `T70`, `T71`, `T78`, `T80`, `T81`, `T84` (PENDING) | Private & public install profiles, current-instance preflight, new & eligible-retained browser play/seek |
 | **`TP48`** (Supervised `#198–203` restoration) | `T24`, `T38`, `T51`, `T64`, `T74`, `T77`, `T84` (PENDING) | Before-state backups, staged TTS restoration, 6-episode browser play & chapter seek |
-| **`TP51`** (Complete-system disposition) | `T01`–`T84` complete reconciliation + `DP-VERIFY` (PENDING) | Final whole-system acceptance after all downstream gates pass |
+| **Final system disposition** (Complete-system acceptance) | Complete test reconciliation and final verification (PENDING) | Final whole-system acceptance after all downstream gates pass |
 
 ### 12.2 `TP32` `H01`–`H18` Cross-Component Source Integration Matrix
 
@@ -655,16 +655,16 @@ All 19 entries in `requirements.txt` are exact-pinned (`==`) and verified agains
 
 #### Candidate Pre-Hosted Lock Boundary & Post-PR #45 Queue
 
-- **Candidate boundary:** PR #45 locks the pre-hosted candidate baseline for code review, `DP-VERIFY`, and 9-domain security review (`A1` pre-enablement merge boundary). Local Python `3.14.11` and Node `v24` results do not substitute for hosted `CI Test Suite` (`Python 3.11` + `Node 24` + `docker build`), `TP47` hosted PI checks, or live acceptance.
+- **Candidate boundary:** PR #45 locks the pre-hosted candidate baseline for code review, final verification, and 9-domain security review (`A1` pre-enablement merge boundary). Local Python `3.14.11` and Node `v24` results do not substitute for hosted `CI Test Suite` (`Python 3.11` + `Node 24` + `docker build`), `TP47` hosted PI checks, or live acceptance.
 - **Queued after PR #45 (strictly outside PR #45 scope):**
   1. Optional `llm-keygate` add-on PR (if separately approved before deployment).
-  2. `readme-orchestrator` (`/readme-craft`) dual-audience `README.md` upgrade (`README.md` remains untouched in PR #45).
+  2. Dual-audience `README.md` upgrade (`README.md` remains untouched in PR #45).
   3. `TP47` — Wire `prompt-injection:` reusable workflow (`pi-smoke.yml@72434438`), run 5 failure canaries (`T79`), enable mandatory PI check & branch protection (`T80`), and review `PI HOLD`.
   4. `TP49` — Shared-host full-pipeline measurement (`T14`, `T15`, `T55`, `T75`) and owner-selected `T76` retention/rotation limits (`L`/`R`).
   5. `TP50` — Final-head freeze and conformance review post-`TP47`/`TP49`.
   6. `TP34` — Owner-authorized deployment to supported private/public installations and generic client acceptance (`T81`, `T84`).
   7. `TP48` — Supervised `#198–203` audio restoration and 6-episode browser play/seek (`T24`, `T38`, `T51`, `T84`).
-  8. `TP51` — Complete-system `T01`–`T84` reconciliation and final `DP-VERIFY`.
+  8. Complete-system reconciliation and final verification.
 
 ---
 

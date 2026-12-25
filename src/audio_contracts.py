@@ -200,7 +200,7 @@ def main_audio_artifact_id(episode_id: str, version_tag: str) -> str:
 
 @dataclass(frozen=True)
 class TTSPinEvaluationReceipt:
-    """Immutable receipt from separate TTS package/pin/probe evaluation (E15 / AC-TP21)."""
+    """Immutable receipt from separate TTS package/pin/probe evaluation."""
 
     schema_version: int
     evaluation_id: str

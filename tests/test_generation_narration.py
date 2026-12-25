@@ -1,4 +1,4 @@
-"""Unit and fixture acceptance tests for TP17 / AC-TP17 one-presenter narration."""
+"""Unit and fixture acceptance tests for one-presenter narration."""
 
 from dataclasses import asdict, replace
 import hashlib

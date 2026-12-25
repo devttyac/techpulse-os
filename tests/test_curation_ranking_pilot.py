@@ -1,4 +1,4 @@
-"""Unit tests for TP14 / AC-TP14 curation ranking, caps, and 80/40 pilot gate."""
+"""Unit tests for curation ranking, caps, and 80/40 pilot gate."""
 
 from dataclasses import replace
 from datetime import datetime
