@@ -1,4 +1,4 @@
-"""Unit and fixture acceptance tests for TP16 / AC-TP16 article briefings & practice reuse."""
+"""Unit and fixture acceptance tests for article briefings & practice reuse."""
 
 from dataclasses import asdict, replace
 import hashlib

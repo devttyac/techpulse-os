@@ -1,6 +1,6 @@
-"""TP19 provider adapters: direct Gemini and optional OpenRouter, httpx only.
+"""Provider adapters: direct Gemini and optional OpenRouter, httpx only.
 
-Implements Design C09 steps 5-7 / C11 / C15 and AC-TP19:
+Enforces preflight checks, strict per-call budgets, and single-attempt streaming:
 - One preflight (``plan_provider_call``) runs before any HTTP: request digest and
   dispatch gate, the 1 call / 20,000 input / 2,048 output+thinking / US$0.05 caps,
   worst-case cost from injected price evidence, and request-start credential
@@ -10,8 +10,8 @@ Implements Design C09 steps 5-7 / C11 / C15 and AC-TP19:
   no SDK. The API key travels only in a request header.
 - A stream is ``complete`` only with an explicit normal finish, observed usage,
   the requested model and no cap breach. Every other ending is a distinct failed
-  outcome. Output is an unvalidated draft; TP15/TP18 validate it and TP20 owns
-  persistence.
+  outcome. Output is an unvalidated draft; the support validator and durable event
+  store handle validation and persistence.
 - Errors are sanitized categories; no response body, header or key is echoed.
 """
 

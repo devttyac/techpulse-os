@@ -1,4 +1,4 @@
-"""Fixture-only acceptance tests for TP19 / AC-TP19 provider adapters, admission and budget.
+"""Fixture-only acceptance tests for provider adapters, admission and budget.
 
 Every test uses ``httpx.MockTransport`` and canned SSE bytes. No live network, SDK,
 LLM call, environment key read or local model is used; a socket guard fails the

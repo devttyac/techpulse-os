@@ -1,4 +1,4 @@
-"""Fixture-only acceptance tests for TP20 / AC-TP20 durable chat events, Stop, timeout and retry.
+"""Fixture-only acceptance tests for durable chat events, Stop, timeout and retry.
 
 Every test uses temporary stores, ``httpx.MockTransport`` and canned SSE bytes. No live
 network, SDK, LLM call, environment key read or local model is used; a socket guard fails

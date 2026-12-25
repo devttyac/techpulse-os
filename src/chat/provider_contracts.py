@@ -1,6 +1,6 @@
-"""TP19 immutable provider-call, stream-event, observed-result and admission contracts.
+"""Immutable provider-call, stream-event, observed-result and admission contracts.
 
-Implements the contract layer for Design C09/C11/C15 and AC-TP19:
+Defines the contract layer for provider call planning, streaming events, and admission:
 - ``ProviderCallPlan`` binds one provider/model call to the request-start
   settings snapshot, adapter/price/credential revisions and the fixed
   1 call / 20,000 input / 2,048 output+thinking / US$0.05 budget.
