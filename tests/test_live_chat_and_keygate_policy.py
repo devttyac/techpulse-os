@@ -672,9 +672,20 @@ class LiveChatRuntimeTests(unittest.IsolatedAsyncioTestCase):
                 (real_lstat.st_mode, real_lstat.st_ino, real_lstat.st_dev,
                  1, os.geteuid() + 1234, 0, real_lstat.st_size, 0, 0, 0)
             )
-            with patch("src.settings.os.lstat", side_effect=lambda p: fake_stat if Path(p) == bfile else os.stat(p)):
+            real_stat = os.stat
+            leaf_stat_checked = 0
+
+            def _fake_leaf_stat(path, *, dir_fd=None, follow_symlinks=True):
+                nonlocal leaf_stat_checked
+                if path == bfile.name and dir_fd is not None and follow_symlinks is False:
+                    leaf_stat_checked += 1
+                    return fake_stat
+                return real_stat(path, dir_fd=dir_fd, follow_symlinks=follow_symlinks)
+
+            with patch("src.settings.os.stat", side_effect=_fake_leaf_stat):
                 _, rejected = _load_runtime_bindings_override({"TECHPULSE_RUNTIME_MODEL_BINDINGS_FILE": str(bfile)})
             self.assertFalse(rejected)
+            self.assertGreaterEqual(leaf_stat_checked, 1)
             real_fstat = os.fstat
             leaf_checked = 0
 

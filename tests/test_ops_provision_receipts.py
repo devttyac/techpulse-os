@@ -12,7 +12,7 @@ import stat
 import sys
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
@@ -1379,6 +1379,104 @@ class OpsProvisionReceiptsTests(unittest.TestCase):
                         chat_out=str(out_file),
                     )
                 self.assertFalse(out_file.exists())
+
+    def test_cross_check_tts_wheel_digest_pep610_hashes_and_conflicts(self):
+        expected = pr.DEFAULT_WHEEL_SHA256
+        other = "b" * 64
+
+        def _fake_dist(direct_url_obj):
+            dist = MagicMock()
+            dist.read_text.return_value = json.dumps(direct_url_obj)
+            return dist
+
+        # Modern PEP 610 archive_info.hashes.sha256 match.
+        with patch.object(
+            pr.importlib.metadata,
+            "distribution",
+            return_value=_fake_dist({"archive_info": {"hashes": {"sha256": expected.upper()}}}),
+        ):
+            self.assertTrue(pr._cross_check_installed_tts_wheel_digest(expected))
+
+        # Legacy hash with uppercase algorithm prefix match.
+        with patch.object(
+            pr.importlib.metadata,
+            "distribution",
+            return_value=_fake_dist({"archive_info": {"hash": f"SHA256={expected}"}}),
+        ):
+            self.assertTrue(pr._cross_check_installed_tts_wheel_digest(expected))
+
+        # Mismatched hashes.sha256 fails closed even when legacy hash matches.
+        with patch.object(
+            pr.importlib.metadata,
+            "distribution",
+            return_value=_fake_dist({
+                "archive_info": {
+                    "hash": f"sha256={expected}",
+                    "hashes": {"sha256": other},
+                }
+            }),
+        ):
+            with self.assertRaises(pr.ProvisionError) as mismatch_ctx:
+                pr._cross_check_installed_tts_wheel_digest(expected)
+            self.assertEqual(mismatch_ctx.exception.code, "tts_wheel_digest_mismatch")
+
+        # Malformed hashes / sha256 types fail closed.
+        for bad_archive in (
+            {"hashes": "not-a-dict"},
+            {"hashes": {"sha256": 12345}},
+            {"hashes": {"sha256": "not-hex"}},
+            {"hash": "no-equals-sign"},
+        ):
+            with self.subTest(bad_archive=bad_archive):
+                with patch.object(
+                    pr.importlib.metadata,
+                    "distribution",
+                    return_value=_fake_dist({"archive_info": bad_archive}),
+                ):
+                    with self.assertRaises(pr.ProvisionError) as inv_ctx:
+                        pr._cross_check_installed_tts_wheel_digest(expected)
+                    self.assertEqual(inv_ctx.exception.code, "tts_wheel_metadata_invalid")
+
+    def test_verify_rejects_partial_bindings_file_missing_default_keys(self):
+        partial = {
+            k: "rev-1"
+            for k in MODEL_BINDINGS
+            if k not in ("api_endpoint", "model_version", "budget_revision")
+        }
+        pfile = self.root / "partial_bindings.json"
+        pfile.write_text(json.dumps(partial), encoding="utf-8")
+        os.chmod(pfile, 0o600)
+        ok, payload = pr.verify_receipts(bindings_file=str(pfile))
+        self.assertFalse(ok)
+        self.assertFalse(payload["checks"]["bindings_file"])
+
+    def test_t57_both_rejects_case_colliding_output_paths(self):
+        cases_path = self.root / "cases_casefold.json"
+        cases_path.write_text(json.dumps(_build_t57_cases_payload()), encoding="utf-8")
+        os.chmod(cases_path, 0o600)
+        with self.assertRaises(pr.ProvisionError) as ctx:
+            pr.provision_t57(
+                target="both",
+                cases_file=str(cases_path),
+                evaluation_id="casefold-check",
+                human_frozen_gold=True,
+                chat_out=str(self.root / "receipt.json"),
+                generation_out=str(self.root / "RECEIPT.json"),
+            )
+        self.assertEqual(ctx.exception.code, "duplicate_t57_output_paths")
+
+    def test_handle_rollback_failure_emits_stderr_for_base_exception(self):
+        stderr_buf = io.StringIO()
+        with patch.object(sys, "stderr", stderr_buf):
+            pr._handle_rollback_failure(KeyboardInterrupt("SENSITIVE-INTERRUPTED"), ["chat", "generation"])
+        emitted = stderr_buf.getvalue().strip()
+        self.assertNotIn("SENSITIVE-INTERRUPTED", emitted)
+        parsed = json.loads(emitted)
+        self.assertFalse(parsed["ok"])
+        self.assertEqual(parsed["error"], "rollback_failed")
+        self.assertEqual(parsed["exception_type"], "KeyboardInterrupt")
+        self.assertTrue(parsed["rollback_failed"])
+        self.assertEqual(parsed["rollback_failed_targets"], ["chat", "generation"])
 
 
 if __name__ == "__main__":
