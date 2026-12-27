@@ -161,13 +161,6 @@ def _load_runtime_bindings_override(environ: Optional[Mapping[str, str]]) -> tup
         dir_fd = -1
         fd = -1
         try:
-            ls = os.lstat(candidate)
-            if _stat.S_ISLNK(ls.st_mode) or not _stat.S_ISREG(ls.st_mode):
-                return merged, False
-            if (ls.st_mode & 0o022) != 0 or ls.st_uid not in allowed_uids:
-                return merged, False
-            if ls.st_size <= 0 or ls.st_size > MAX_RUNTIME_BINDINGS_BYTES:
-                return merged, False
             dir_fd = os.open(candidate.anchor, anchor_flags)
             root_st = os.fstat(dir_fd)
             if not _stat.S_ISDIR(root_st.st_mode) or root_st.st_uid not in allowed_uids:
@@ -183,6 +176,13 @@ def _load_runtime_bindings_override(environ: Optional[Mapping[str, str]]) -> tup
                     return merged, False
                 if (pst.st_mode & 0o022) != 0 and not (pst.st_mode & _stat.S_ISVTX):
                     return merged, False
+            ls = os.stat(candidate.name, dir_fd=dir_fd, follow_symlinks=False)
+            if _stat.S_ISLNK(ls.st_mode) or not _stat.S_ISREG(ls.st_mode):
+                return merged, False
+            if (ls.st_mode & 0o022) != 0 or ls.st_uid not in allowed_uids:
+                return merged, False
+            if ls.st_size <= 0 or ls.st_size > MAX_RUNTIME_BINDINGS_BYTES:
+                return merged, False
             fd = os.open(candidate.name, leaf_flags, dir_fd=dir_fd)
             os.close(dir_fd)
             dir_fd = -1

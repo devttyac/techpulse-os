@@ -544,6 +544,20 @@ def _handle_rollback_failure(primary: BaseException, failed_labels: list[str]) -
                 "primary_error_type": type(primary).__name__,
             },
         ) from primary
+    # Non-Exception BaseException (e.g. KeyboardInterrupt / SystemExit): emit a
+    # sanitized static rollback indicator to stderr so callers never lose visibility.
+    payload = {
+        "ok": False,
+        "error": "rollback_failed",
+        "exception_type": type(primary).__name__,
+        "rollback_failed": True,
+        "rollback_failed_targets": list(failed_labels),
+    }
+    try:
+        sys.stderr.write(json.dumps(payload, sort_keys=True, separators=(",", ":")) + "\n")
+        sys.stderr.flush()
+    except Exception:
+        pass
 
 
 def _validate_exact_safe_str(raw: object, code: str, *, max_len: int = 16384) -> str:
@@ -799,7 +813,12 @@ def provision_t57(
     else:
         gen_path = None
     if target == "both" and chat_path is not None and gen_path is not None:
-        if posixpath.normpath(str(chat_path)) == posixpath.normpath(str(gen_path)):
+        chat_norm = posixpath.normpath(str(chat_path))
+        gen_norm = posixpath.normpath(str(gen_path))
+        if chat_norm == gen_norm or (
+            posixpath.dirname(chat_norm) == posixpath.dirname(gen_norm)
+            and posixpath.basename(chat_norm).casefold() == posixpath.basename(gen_norm).casefold()
+        ):
             raise ProvisionError("duplicate_t57_output_paths")
 
     cases_bytes = _read_bounded_bytes_path(cases_path, MAX_CASES_FILE_BYTES)
@@ -860,7 +879,7 @@ def provision_t57(
             parent_fd = _open_parent_dirfd(path, create_missing=True)
             try:
                 dir_st = os.fstat(parent_fd)
-                target_key = (dir_st.st_dev, dir_st.st_ino, path.name)
+                target_key = (dir_st.st_dev, dir_st.st_ino, path.name.casefold())
                 if target_key in seen_targets:
                     raise ProvisionError("duplicate_t57_output_paths")
                 seen_targets.add(target_key)
@@ -901,6 +920,16 @@ def provision_t57(
                     "total_cases": reloaded.total_cases,
                     "matched_cases": reloaded.matched_cases,
                 }
+            # Final post-write cross-check ensuring multi-target runs did not clobber an earlier target.
+            if len(opened) > 1:
+                for label, path, _parent_fd, _data, expected_digest, loader_fn, _existed, _prior_bytes, _prior_mode in opened:
+                    rechecked = loader_fn(str(path))
+                    if (
+                        rechecked is None
+                        or not rechecked.adoption_eligible
+                        or rechecked.receipt_digest != expected_digest
+                    ):
+                        raise ProvisionError(f"{label}_t57_reload_verification_failed")
         except BaseException as exc:
             failed_labels = _perform_rollback(replaced_targets)
             _handle_rollback_failure(exc, failed_labels)
@@ -955,10 +984,14 @@ def _run_isolated_tts_probe(voice: str, probe_text: str) -> tuple[bool, float, s
 
 
 def _cross_check_installed_tts_wheel_digest(expected_wheel_sha256: str) -> bool:
-    """Verify installed edge-tts direct_url.json archive hash when present.
+    """Verify installed edge-tts direct_url.json archive hash(es) when present.
 
-    Returns True if a direct_url.json sha256 archive hash was present and matched,
-    or False when direct_url.json does not record an archive hash.
+    Validates both PEP 610 ``archive_info.hashes.sha256`` and legacy
+    ``archive_info.hash`` (case-insensitive ``sha256=`` prefix). Fails closed
+    if metadata is malformed, if either digest disagrees with
+    ``expected_wheel_sha256``, or if both fields are present and conflict.
+    Returns True only when at least one valid sha256 field matched with zero
+    conflicts, or False when neither field is recorded.
     """
     try:
         dist = importlib.metadata.distribution(gen_runtime.EXPECTED_TTS_PACKAGE_NAME)
@@ -973,19 +1006,44 @@ def _cross_check_installed_tts_wheel_digest(expected_wheel_sha256: str) -> bool:
         return False
     if type(archive_info) is not dict:
         raise ProvisionError("tts_wheel_metadata_invalid")
-    raw_hash = archive_info.get("hash")
-    if raw_hash is None:
-        return False
-    if type(raw_hash) is not str:
-        raise ProvisionError("tts_wheel_metadata_invalid")
-    if raw_hash.startswith("sha256="):
-        recorded = raw_hash[len("sha256="):].strip().lower()
-        if not is_sha256_hex(recorded):
+
+    recorded_digests: list[str] = []
+
+    raw_hashes = archive_info.get("hashes")
+    if raw_hashes is not None:
+        if type(raw_hashes) is not dict:
             raise ProvisionError("tts_wheel_metadata_invalid")
-        if not hmac.compare_digest(recorded, expected_wheel_sha256):
+        if "sha256" in raw_hashes and raw_hashes["sha256"] is not None:
+            sha_val = raw_hashes["sha256"]
+            if type(sha_val) is not str:
+                raise ProvisionError("tts_wheel_metadata_invalid")
+            norm_sha = sha_val.strip().lower()
+            if not is_sha256_hex(norm_sha):
+                raise ProvisionError("tts_wheel_metadata_invalid")
+            recorded_digests.append(norm_sha)
+
+    raw_hash = archive_info.get("hash")
+    if raw_hash is not None:
+        if type(raw_hash) is not str:
+            raise ProvisionError("tts_wheel_metadata_invalid")
+        stripped_hash = raw_hash.strip()
+        if "=" not in stripped_hash:
+            raise ProvisionError("tts_wheel_metadata_invalid")
+        algo, _, val = stripped_hash.partition("=")
+        if algo.strip().lower() == "sha256":
+            norm_legacy = val.strip().lower()
+            if not is_sha256_hex(norm_legacy):
+                raise ProvisionError("tts_wheel_metadata_invalid")
+            recorded_digests.append(norm_legacy)
+
+    if not recorded_digests:
+        return False
+    for digest in recorded_digests:
+        if not hmac.compare_digest(digest, expected_wheel_sha256):
             raise ProvisionError("tts_wheel_digest_mismatch")
-        return True
-    return False
+    if len(recorded_digests) > 1 and not hmac.compare_digest(recorded_digests[0], recorded_digests[1]):
+        raise ProvisionError("tts_wheel_digest_mismatch")
+    return True
 
 
 def provision_tts_pin(
@@ -1411,13 +1469,32 @@ def verify_receipts(
 
     if bindings_file is not None:
         validated_bindings_path = _validate_safe_abs_path(bindings_file)
+        file_keys_ok = False
+        try:
+            parsed_bindings = _read_bounded_json_path(
+                validated_bindings_path, MAX_RUNTIME_BINDINGS_BYTES
+            )
+            if (
+                type(parsed_bindings) is dict
+                and all(type(k) is str for k in parsed_bindings)
+                and set(parsed_bindings.keys()) == MODEL_BINDINGS
+            ):
+                file_keys_ok = all(
+                    type(parsed_bindings[k]) is str
+                    and bool(parsed_bindings[k].strip())
+                    and len(parsed_bindings[k]) <= 256
+                    and not _has_unsafe_unicode(parsed_bindings[k])
+                    for k in MODEL_BINDINGS
+                )
+        except ProvisionError:
+            file_keys_ok = False
         merged, has_override = _load_runtime_bindings_override(
             {RUNTIME_BINDINGS_FILE_ENV_VAR: str(validated_bindings_path)}
         )
         all_present = all(
             type(merged.get(k)) is str and bool(merged[k].strip()) for k in MODEL_BINDINGS
         )
-        checks["bindings_file"] = bool(has_override and all_present)
+        checks["bindings_file"] = bool(file_keys_ok and has_override and all_present)
 
     if storage_dir is not None:
         storage_path = _validate_safe_abs_path(storage_dir)
