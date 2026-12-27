@@ -469,3 +469,119 @@ test('PR 2 settings.js resets statusEl class to rose when provider info is missi
   assert.ok(gemStatus.className.includes('text-rose-300'));
   assert.ok(!gemStatus.className.includes('sage'));
 });
+
+test('PR 2 briefings.js legacy renderSyncedBriefing shows takeaways and remaining chapter feed safely', () => {
+  const code = fs.readFileSync(path.join(REPO_ROOT, 'static', 'js', 'briefings.js'), 'utf8');
+  const ids = [
+    'synced-story-kicker', 'synced-story-source', 'synced-story-title',
+    'synced-story-summary', 'synced-story-points', 'synced-story-actions',
+    'up-next-card', 'up-next-kicker', 'up-next-title', 'up-next-jump-btn',
+    'synced-episode-feed', 'synced-feed-count', 'synced-feed-list',
+  ];
+  const els = new Map(ids.map((id) => [id, makeEl(id)]));
+  els.get('synced-episode-feed').classList.add('hidden');
+  const doc = {
+    getElementById: (id) => els.get(id) || null,
+    createElement: (tag) => makeEl('', tag),
+    addEventListener() {},
+    querySelectorAll: () => [],
+  };
+  const ctx = {
+    console,
+    document: doc,
+    Math, Number, String, Array, Object, Boolean, JSON, RegExp, Date, Promise, Set, Map, WeakMap,
+    TechPulse: {
+      DOMAIN_IDS: ['ai', 'cloud', 'data', 'sec', 'devops', 'arch', 'finops', 'gov'],
+      DOMAIN_STYLES: { ai: { label: 'AI & Agents' }, cloud: { label: 'Cloud & Platforms' } },
+      api: {
+        safeUrl: (u) => (typeof u === 'string' && u.startsWith('https://') ? u : '#'),
+        escapeHtml: (s) => String(s == null ? '' : s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;'),
+      },
+      episodes: { isManagedEpisode: () => false, readStoryDisplay: () => ({ state: 'absent', byId: new Map() }) },
+    },
+  };
+  ctx.globalThis = ctx;
+  ctx.window = ctx;
+  vm.runInNewContext(code, ctx, { filename: 'briefings.js' });
+
+  const ep = {
+    id: 'ep-139',
+    title: 'Legacy Ep',
+    chapters: [
+      { title: '1. AI Routing', domain: 'ai', time: '00:00', _jumpTime: '00:00', _seekable: true, _seconds: 0 },
+      { title: '2. <script>alert(1)</script> Cloud', domain: 'cloud', time: '01:15', _jumpTime: '01:15', _seekable: true, _seconds: 75 },
+    ],
+    takeaways: {
+      ai: {
+        title: 'Deterministic Main-as-Router',
+        bullets: ['Decoupled planning stops drift.', 'Dry-run gates protect writes.'],
+        interview_framing: 'Frame routing as an enterprise control.',
+      },
+      cloud: {
+        title: 'Multi-Region Resiliency',
+        bullets: ['<img src=x onerror=alert(1)> Active-active failover.'],
+      },
+    },
+  };
+  ctx.TechPulse.briefings.renderSyncedBriefing(ep, 0, ep.chapters);
+  assert.equal(els.get('synced-story-summary').textContent, 'Deterministic Main-as-Router');
+  assert.ok(els.get('synced-story-points').innerHTML.includes('Decoupled planning stops drift.'));
+  assert.ok(els.get('synced-story-points').innerHTML.includes('Interview Framing'));
+  assert.ok(els.get('synced-story-actions').innerHTML.includes('Read Briefing'));
+  assert.equal(els.get('synced-episode-feed').classList.contains('hidden'), false);
+  assert.equal(els.get('synced-feed-count').textContent, '1 more in this episode');
+  const feedHtml = els.get('synced-feed-list').innerHTML;
+  assert.ok(!feedHtml.includes('<script>'));
+  assert.ok(!feedHtml.includes('<img '));
+  assert.ok(feedHtml.includes('&lt;script&gt;'));
+  assert.ok(feedHtml.includes('data-feed-chapter-index="1"'));
+});
+
+test('PR 2 briefings.js switchTab all shows populated domains and switchConsoleView defaults to all', () => {
+  const code = fs.readFileSync(path.join(REPO_ROOT, 'static', 'js', 'briefings.js'), 'utf8');
+  const domains = ['ai', 'cloud', 'data', 'sec', 'devops', 'arch', 'finops', 'gov'];
+  const els = new Map();
+  ['console-view-synced', 'console-view-domains', 'console-view-passages', 'practice-deck-section',
+    'console-tab-synced', 'console-tab-domains', 'console-tab-passages', 'console-tab-practice',
+    'tab-btn-all'].forEach((id) => els.set(id, makeEl(id)));
+  domains.forEach((d) => {
+    els.set('tab-btn-' + d, makeEl('tab-btn-' + d));
+    const panel = makeEl('content-' + d);
+    if (d !== 'ai') panel.classList.add('hidden');
+    els.set('content-' + d, panel);
+  });
+  const doc = { getElementById: (id) => els.get(id) || null, createElement: (tag) => makeEl('', tag), addEventListener() {}, querySelectorAll: () => [] };
+  const ep = {
+    id: 'ep-139',
+    takeaways: {
+      ai: { title: 'AI', bullets: ['b1'] },
+      sec: { title: 'Sec', bullets: ['b2'] },
+    },
+  };
+  const ctx = {
+    console,
+    document: doc,
+    Math, Number, String, Array, Object, Boolean, JSON, RegExp, Date, Promise, Set, Map, WeakMap,
+    TechPulse: {
+      DOMAIN_IDS: domains,
+      state: { getCurrentEpisode: () => ep },
+      episodes: {},
+      api: { safeUrl: (u) => u },
+    },
+  };
+  ctx.globalThis = ctx;
+  ctx.window = ctx;
+  vm.runInNewContext(code, ctx, { filename: 'briefings.js' });
+
+  ctx.TechPulse.briefings.switchConsoleView('domains');
+  assert.equal(els.get('tab-btn-all').getAttribute('aria-selected'), 'true');
+  assert.equal(els.get('content-ai').classList.contains('hidden'), false);
+  assert.equal(els.get('content-sec').classList.contains('hidden'), false);
+  assert.equal(els.get('content-cloud').classList.contains('hidden'), true);
+
+  ctx.TechPulse.briefings.switchTab('ai');
+  assert.equal(els.get('tab-btn-all').getAttribute('aria-selected'), 'false');
+  assert.equal(els.get('tab-btn-ai').getAttribute('aria-selected'), 'true');
+  assert.equal(els.get('content-ai').classList.contains('hidden'), false);
+  assert.equal(els.get('content-sec').classList.contains('hidden'), true);
+});

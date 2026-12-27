@@ -29,6 +29,8 @@
       .replace(/'/g, '&#39;');
   }
 
+  let selectedDomainTab = null;
+
   function switchConsoleView(viewName) {
     const chosen = CONSOLE_VIEWS.includes(viewName) ? viewName : 'synced';
     const doc = global.document;
@@ -50,6 +52,9 @@
     showEl(domainsEl, chosen === 'domains');
     showEl(passagesEl, chosen === 'passages');
     showEl(practiceEl, chosen === 'practice');
+    if (chosen === 'domains' && selectedDomainTab === null) {
+      switchTab('all');
+    }
   }
 
   function renderSyncedBriefing(ep, activeIdx, chaptersList) {
@@ -65,6 +70,9 @@
     const upNextKicker = doc.getElementById('up-next-kicker');
     const upNextTitle = doc.getElementById('up-next-title');
     const upNextBtn = doc.getElementById('up-next-jump-btn');
+    const feedWrap = doc.getElementById('synced-episode-feed');
+    const feedCount = doc.getElementById('synced-feed-count');
+    const feedList = doc.getElementById('synced-feed-list');
     if (!titleEl || !summaryEl) return;
 
     const tp = global.TechPulse || {};
@@ -84,6 +92,8 @@
         upNextBtn.disabled = true;
       }
       if (upNextCard) upNextCard.classList.add('hidden');
+      if (feedWrap) feedWrap.classList.add('hidden');
+      if (feedList) feedList.innerHTML = '';
       return;
     }
     const idx = Number.isInteger(activeIdx) && activeIdx >= 0 && activeIdx < chapters.length ? activeIdx : 0;
@@ -94,49 +104,51 @@
       ? tp.episodes.isManagedEpisode(ep)
       : ep.schema === 'techpulse-managed-episode-v1';
 
-    const rawDomain = ch ? (ch.primary_domain || ch.domain || '') : '';
-    const domainKey = typeof rawDomain === 'string' && rawDomain.trim() ? rawDomain.trim() : '';
-    let job = null;
-    if (domainKey && ch) {
-      const domainJobs = getManagedJobsForDomain(ep, domainKey);
-      if (domainJobs.length) {
-        let effectiveArticleId = typeof ch.article_id === 'string' && ch.article_id.trim().length > 0 ? ch.article_id.trim() : '';
-        let effectiveVersionId = typeof ch.version_id === 'string' && ch.version_id.trim().length > 0 ? ch.version_id.trim() : '';
-        if (
-          (!effectiveArticleId || !effectiveVersionId)
-          && Array.isArray(ch.cited_versions)
-          && ch.cited_versions.length === 1
-          && Array.isArray(ch.cited_versions[0])
-          && ch.cited_versions[0].length === 2
-        ) {
-          const [citedArticleId, citedVersionId] = ch.cited_versions[0];
-          const trimmedCitedArticleId = typeof citedArticleId === 'string' ? citedArticleId.trim() : '';
-          const trimmedCitedVersionId = typeof citedVersionId === 'string' ? citedVersionId.trim() : '';
-          if (trimmedCitedArticleId.length > 0 && trimmedCitedVersionId.length > 0) {
-            if (!effectiveArticleId && (!effectiveVersionId || effectiveVersionId === trimmedCitedVersionId)) {
-              effectiveArticleId = trimmedCitedArticleId;
-            }
-            if (!effectiveVersionId && (!effectiveArticleId || effectiveArticleId === trimmedCitedArticleId)) {
-              effectiveVersionId = trimmedCitedVersionId;
-            }
-          }
-        }
-        const hasArticleId = effectiveArticleId.length > 0;
-        const hasVersionId = effectiveVersionId.length > 0;
-        if (hasArticleId) {
-          job = domainJobs.find((j) => {
-            if (!j || !j.briefing || j.article_id !== effectiveArticleId) return false;
-            const jobVersionId = typeof j.version_id === 'string' && j.version_id.trim().length > 0 ? j.version_id : '';
-            if (isManaged) {
-              return hasVersionId && jobVersionId === effectiveVersionId;
-            }
-            return (!hasVersionId && !jobVersionId) || (hasVersionId && jobVersionId === effectiveVersionId);
-          }) || null;
-        } else if (!isManaged && ch.chapter_title) {
-          job = domainJobs.find((j) => j && j.briefing && !j.article_id && j.article_title === ch.chapter_title) || null;
+    const matchChapterJob = (chapterItem) => {
+      const rDom = chapterItem ? (chapterItem.primary_domain || chapterItem.domain || '') : '';
+      const dKey = typeof rDom === 'string' && rDom.trim() ? rDom.trim() : '';
+      let effArt = chapterItem && typeof chapterItem.article_id === 'string' && chapterItem.article_id.trim().length > 0
+        ? chapterItem.article_id.trim() : '';
+      let effVer = chapterItem && typeof chapterItem.version_id === 'string' && chapterItem.version_id.trim().length > 0
+        ? chapterItem.version_id.trim() : '';
+      if (
+        (!effArt || !effVer)
+        && chapterItem
+        && Array.isArray(chapterItem.cited_versions)
+        && chapterItem.cited_versions.length === 1
+        && Array.isArray(chapterItem.cited_versions[0])
+        && chapterItem.cited_versions[0].length === 2
+      ) {
+        const [citedArticleId, citedVersionId] = chapterItem.cited_versions[0];
+        const trimmedCitedArticleId = typeof citedArticleId === 'string' ? citedArticleId.trim() : '';
+        const trimmedCitedVersionId = typeof citedVersionId === 'string' ? citedVersionId.trim() : '';
+        if (trimmedCitedArticleId.length > 0 && trimmedCitedVersionId.length > 0) {
+          if (!effArt && (!effVer || effVer === trimmedCitedVersionId)) effArt = trimmedCitedArticleId;
+          if (!effVer && (!effArt || effArt === trimmedCitedArticleId)) effVer = trimmedCitedVersionId;
         }
       }
-    }
+      const hasArt = effArt.length > 0;
+      const hasVer = effVer.length > 0;
+      let matched = null;
+      if (dKey && chapterItem) {
+        const domainJobs = getManagedJobsForDomain(ep, dKey);
+        if (domainJobs.length) {
+          if (hasArt) {
+            matched = domainJobs.find((j) => {
+              if (!j || !j.briefing || j.article_id !== effArt) return false;
+              const jobVersionId = typeof j.version_id === 'string' && j.version_id.trim().length > 0 ? j.version_id : '';
+              if (isManaged) return hasVer && jobVersionId === effVer;
+              return (!hasVer && !jobVersionId) || (hasVer && jobVersionId === effVer);
+            }) || null;
+          } else if (!isManaged && chapterItem.chapter_title) {
+            matched = domainJobs.find((j) => j && j.briefing && !j.article_id && j.article_title === chapterItem.chapter_title) || null;
+          }
+        }
+      }
+      return { domainKey: dKey, effectiveArticleId: effArt, hasArticleId: hasArt, job: matched };
+    };
+
+    const { domainKey, effectiveArticleId, hasArticleId, job } = matchChapterJob(ch);
 
     const domLabel = domainKey ? (((styles[domainKey] && styles[domainKey].label) || domainKey).toUpperCase()) : '';
     const chTime = (ch && (ch._jumpTime || ch.time)) || '';
@@ -159,9 +171,19 @@
       : null;
 
     const briefing = job && job.briefing ? job.briefing : null;
+    const legacyTakeaway = (!isManaged && !hasArticleId && display.state !== 'valid' && domainKey && ep.takeaways && typeof ep.takeaways === 'object' && ep.takeaways[domainKey] && typeof ep.takeaways[domainKey] === 'object')
+      ? ep.takeaways[domainKey]
+      : null;
+    const legacyBullets = legacyTakeaway && Array.isArray(legacyTakeaway.bullets)
+      ? legacyTakeaway.bullets.filter((b) => typeof b === 'string' && b.trim()).map((b) => b.trim())
+      : [];
+    const legacyFraming = legacyTakeaway && typeof legacyTakeaway.interview_framing === 'string' && legacyTakeaway.interview_framing.trim()
+      ? legacyTakeaway.interview_framing.trim()
+      : '';
     const storyTitle = (ch && (ch._title || ch.chapter_title || ch.title)) ||
       (briefing && briefing.article_title) ||
       (job && job.article_title) ||
+      (legacyTakeaway && legacyTakeaway.title) ||
       ep.title || 'Episode briefing';
     const storySource = (ch && (ch._sourceName || ch.source_name || ch.sourceName)) ||
       (briefing && briefing.publisher_name) ||
@@ -177,6 +199,9 @@
       summaryEl.textContent = briefing.summary;
     } else if (manifestStory && (manifestStory.summary || manifestStory.excerpt)) {
       summaryEl.textContent = manifestStory.summary || manifestStory.excerpt;
+    } else if (legacyTakeaway && (legacyBullets.length || (typeof legacyTakeaway.title === 'string' && legacyTakeaway.title.trim()))) {
+      const ltTitle = typeof legacyTakeaway.title === 'string' ? legacyTakeaway.title.trim() : '';
+      summaryEl.textContent = (ltTitle && ltTitle !== storyTitle) ? ltTitle : legacyBullets[0];
     } else {
       summaryEl.textContent = 'No matched briefing summary recorded for this chapter. Open All 8 Domains or Saved Passages for available evidence.';
     }
@@ -184,15 +209,29 @@
     if (ptsEl) {
       const cards = [];
       if (briefing && Array.isArray(briefing.takeaways) && briefing.takeaways.length) {
-        const tk = briefing.takeaways[0];
-        cards.push({ head: 'Key Takeaway', body: tk.text || '' });
+        briefing.takeaways.slice(0, 3).forEach((tk, tkIdx) => {
+          if (tk && tk.text) {
+            cards.push({ head: tkIdx === 0 ? 'Key Takeaway' : 'Takeaway #' + (tkIdx + 1), body: tk.text });
+          }
+        });
+      }
+      if (briefing && briefing.practical_implication && briefing.practical_implication.text) {
+        cards.push({ head: 'Practical Implication', body: briefing.practical_implication.text });
       }
       if (briefing && briefing.interview_angle && briefing.interview_angle.question) {
         cards.push({ head: 'Interview Framing', body: briefing.interview_angle.question });
-      } else if (briefing && briefing.practical_implication && briefing.practical_implication.text) {
-        cards.push({ head: 'Practical Implication', body: briefing.practical_implication.text });
       }
-      ptsEl.innerHTML = cards.slice(0, 2).map((pt) =>
+      if (!briefing && legacyTakeaway) {
+        const ltTitle = typeof legacyTakeaway.title === 'string' ? legacyTakeaway.title.trim() : '';
+        const startBullet = (ltTitle && ltTitle !== storyTitle) ? 0 : 1;
+        legacyBullets.slice(startBullet, startBullet + 3).forEach((b, bIdx) => {
+          cards.push({ head: bIdx === 0 ? 'Key Takeaway' : 'Takeaway #' + (bIdx + 1), body: b });
+        });
+        if (legacyFraming) {
+          cards.push({ head: 'Interview Framing', body: legacyFraming });
+        }
+      }
+      ptsEl.innerHTML = cards.slice(0, 4).map((pt) =>
         '<div class="bc-pt"><strong>' + esc(pt.head) + '</strong>' + esc(pt.body) + '</div>'
       ).join('');
     }
@@ -200,11 +239,16 @@
     if (actionsEl) {
       const btns = [];
       const safeHref = safe(storyUrl);
+      const epIdAttr = esc(ep.id || '');
+      const readerArticleId = (briefing && (effectiveArticleId || (job && job.article_id))) || '';
+      if (readerArticleId || legacyTakeaway) {
+        btns.push('<button type="button" data-reader-episode="' + epIdAttr + '" data-reader-article="' + esc(readerArticleId) + '" data-reader-domain="' + esc(domainKey) + '" data-reader-title="' + esc(storyTitle) + '" data-reader-pub="' + esc(storySource) + '" data-reader-url="' + esc(storyUrl) + '" class="tp-open-article bc-tbtn bc-tbtn-accent">' + (readerArticleId ? 'Read Full Article' : 'Read Briefing') + '</button>');
+      }
       const firstCit = ch && Array.isArray(ch.citations) && ch.citations[0]
         ? ch.citations[0]
         : (briefing && Array.isArray(briefing.takeaways) && briefing.takeaways[0] && Array.isArray(briefing.takeaways[0].citations) && briefing.takeaways[0].citations[0]) || null;
       if (firstCit && firstCit.article_id && firstCit.version_id && firstCit.passage_id) {
-        btns.push('<button type="button" data-passage-article="' + esc(firstCit.article_id) + '" data-passage-version="' + esc(firstCit.version_id) + '" data-passage-id="' + esc(firstCit.passage_id) + '" data-passage-title="' + esc(storyTitle) + '" data-passage-pub="' + esc(storySource) + '" data-passage-url="' + esc(storyUrl) + '" class="tp-inspect-passage bc-tbtn bc-tbtn-accent">Inspect passage</button>');
+        btns.push('<button type="button" data-passage-article="' + esc(firstCit.article_id) + '" data-passage-version="' + esc(firstCit.version_id) + '" data-passage-id="' + esc(firstCit.passage_id) + '" data-passage-title="' + esc(storyTitle) + '" data-passage-pub="' + esc(storySource) + '" data-passage-url="' + esc(storyUrl) + '" class="tp-inspect-passage bc-tbtn">Inspect passage</button>');
       }
       if (safeHref !== '#') {
         btns.push('<a href="' + esc(safeHref) + '" target="_blank" rel="noopener noreferrer" class="bc-tbtn">Read source</a>');
@@ -227,6 +271,58 @@
         upNextCard.classList.remove('hidden');
       } else {
         upNextCard.classList.add('hidden');
+      }
+    }
+
+    if (feedWrap && feedList) {
+      const otherEntries = chapters
+        .map((item, cIdx) => ({ item, cIdx }))
+        .filter(({ item, cIdx }) => item && cIdx !== idx);
+      if (otherEntries.length) {
+        if (feedCount) {
+          feedCount.textContent = otherEntries.length + (otherEntries.length === 1 ? ' more in this episode' : ' more in this episode');
+        }
+        feedList.innerHTML = otherEntries.map(({ item, cIdx }) => {
+          const m = matchChapterJob(item);
+          const fDom = m.domainKey;
+          const fDomLabel = fDom ? ((styles[fDom] && styles[fDom].label) || fDom).toUpperCase() : '';
+          const fTime = item._jumpTime || item.time || '';
+          const fTimeOk = Boolean(fTime && fTime !== 'Unavailable' && fTime !== 'Timing unestablished');
+          const fBrief = m.job && m.job.briefing ? m.job.briefing : null;
+          const fLegacy = (!isManaged && !m.hasArticleId && display.state !== 'valid' && fDom && ep.takeaways && typeof ep.takeaways === 'object' && ep.takeaways[fDom] && typeof ep.takeaways[fDom] === 'object')
+            ? ep.takeaways[fDom]
+            : null;
+          const fLegacyFirst = fLegacy && Array.isArray(fLegacy.bullets)
+            ? fLegacy.bullets.find((b) => typeof b === 'string' && b.trim()) || ''
+            : '';
+          const fTitle = item._title || item.chapter_title || item.title || (fBrief && fBrief.article_title) || 'Chapter ' + (cIdx + 1);
+          const fSource = item._sourceName || item.source_name || item.sourceName || (fBrief && fBrief.publisher_name) || '';
+          const fUrl = item._sourceUrl || item.source_url || item.sourceUrl || (fBrief && fBrief.publisher_url) || '';
+          const fPreview = (fBrief && fBrief.summary) || fLegacyFirst || '';
+          const fArtId = (fBrief && (m.effectiveArticleId || (m.job && m.job.article_id))) || '';
+          const fSafeUrl = safe(fUrl);
+          const fReadBtn = (fArtId || fLegacy)
+            ? '<button type="button" data-reader-episode="' + esc(ep.id || '') + '" data-reader-article="' + esc(fArtId) + '" data-reader-domain="' + esc(fDom) + '" data-reader-title="' + esc(fTitle) + '" data-reader-pub="' + esc(fSource) + '" data-reader-url="' + esc(fUrl) + '" class="tp-open-article bc-tbtn text-[10px] py-1 px-2">Read</button>'
+            : (fSafeUrl !== '#' ? '<a href="' + esc(fSafeUrl) + '" target="_blank" rel="noopener noreferrer" class="bc-tbtn text-[10px] py-1 px-2">Source</a>' : '');
+          const fJumpSec = item._seekable && typeof item._seconds === 'number' ? String(item._seconds) : '';
+          const fJumpBtn = '<button type="button" data-feed-chapter-index="' + cIdx + '"' +
+            (fJumpSec ? ' data-feed-seek-seconds="' + esc(fJumpSec) + '" data-feed-seek-label="' + esc(fTime) + '"' : '') +
+            ' class="bc-tbtn text-[10px] py-1 px-2">Jump</button>';
+          return '<article class="rounded-lg bg-[var(--bg-card)] border border-[var(--border-subtle)] p-3.5 space-y-1.5">' +
+            '<div class="flex items-center justify-between gap-2 text-[9.5px] font-mono text-[var(--fg-muted)]">' +
+            '<span class="truncate">' + esc([fTimeOk ? fTime : ('Ch ' + (cIdx + 1)), fDomLabel].filter(Boolean).join(' \u00b7 ')) + '</span>' +
+            '<span class="truncate">' + esc(fSource) + '</span>' +
+            '</div>' +
+            '<h4 class="font-serif text-[15px] font-medium text-[var(--fg-primary)] leading-snug tp-wrap">' + esc((/^\d+\.\s/.test(String(fTitle).trim()) ? String(fTitle) : (cIdx + 1) + '. ' + String(fTitle))) + '</h4>' +
+            (fPreview ? '<p class="text-[11.5px] text-[var(--fg-muted)] leading-relaxed tp-wrap">' + esc(String(fPreview).slice(0, 220)) + '</p>' : '') +
+            '<div class="flex items-center justify-end gap-1.5 pt-1">' + fReadBtn + fJumpBtn + '</div>' +
+            '</article>';
+        }).join('');
+        feedWrap.classList.remove('hidden');
+      } else {
+        if (feedCount) feedCount.textContent = '';
+        feedList.innerHTML = '';
+        feedWrap.classList.add('hidden');
       }
     }
   }
@@ -261,17 +357,60 @@
     }).join('');
   }
 
+  function _isDomainPopulated(ep, dom) {
+    if (!ep || typeof ep !== 'object') return false;
+    const tp = global.TechPulse || {};
+    if (tp.episodes && typeof tp.episodes.hasDomainContent === 'function') {
+      try { if (tp.episodes.hasDomainContent(ep, dom)) return true; } catch (e) { /* fall through */ }
+    }
+    if (ep.briefings_by_domain && Array.isArray(ep.briefings_by_domain[dom]) && ep.briefings_by_domain[dom].length > 0) return true;
+    if (ep.takeaways && ep.takeaways[dom] && typeof ep.takeaways[dom] === 'object') {
+      const tk = ep.takeaways[dom];
+      if ((Array.isArray(tk.bullets) && tk.bullets.length > 0) || (typeof tk.title === 'string' && tk.title.trim())) return true;
+    }
+    return false;
+  }
+
   function switchTab(tabId) {
     const tp = global.TechPulse || {};
     const allTabs = tp.DOMAIN_IDS || ['ai', 'cloud', 'data', 'sec', 'devops', 'arch', 'finops', 'gov'];
     const doc = global.document;
     if (!doc) return;
+    selectedDomainTab = tabId;
+    const allBtn = doc.getElementById('tab-btn-all');
+    const tabCls = 'tab-btn px-2.5 sm:px-3 py-2 rounded-lg text-[11px] sm:text-xs font-semibold transition text-center truncate';
+    if (tabId === 'all') {
+      const ep = tp.state && typeof tp.state.getCurrentEpisode === 'function' ? tp.state.getCurrentEpisode() : null;
+      const populated = allTabs.filter((t) => _isDomainPopulated(ep, t));
+      const showSet = new Set(populated.length ? populated : allTabs);
+      allTabs.forEach((t) => {
+        const c = doc.getElementById('content-' + t);
+        if (c && c.classList) {
+          if (showSet.has(t)) c.classList.remove('hidden');
+          else c.classList.add('hidden');
+        }
+        const btn = doc.getElementById('tab-btn-' + t);
+        if (btn) {
+          btn.className = tabCls;
+          btn.setAttribute('aria-selected', 'false');
+        }
+      });
+      if (allBtn) {
+        allBtn.className = tabCls;
+        allBtn.setAttribute('aria-selected', 'true');
+      }
+      return;
+    }
+    if (allBtn) {
+      allBtn.className = tabCls;
+      allBtn.setAttribute('aria-selected', 'false');
+    }
     allTabs.forEach((t) => {
       const c = doc.getElementById('content-' + t);
       if (c) c.classList.add('hidden');
       const btn = doc.getElementById('tab-btn-' + t);
       if (btn) {
-        btn.className = 'tab-btn px-2.5 sm:px-3 py-2 rounded-lg text-[11px] sm:text-xs font-semibold transition text-center truncate';
+        btn.className = tabCls;
         btn.setAttribute('aria-selected', 'false');
       }
     });
@@ -279,7 +418,7 @@
     if (activeContent) activeContent.classList.remove('hidden');
     const activeBtn = doc.getElementById('tab-btn-' + tabId);
     if (activeBtn) {
-      activeBtn.className = 'tab-btn px-2.5 sm:px-3 py-2 rounded-lg text-[11px] sm:text-xs font-semibold transition text-center truncate';
+      activeBtn.className = tabCls;
       activeBtn.setAttribute('aria-selected', 'true');
     }
   }
@@ -907,6 +1046,31 @@
       readerCloseBtn.addEventListener('click', closeArticleReader);
     }
     doc.addEventListener('click', (event) => {
+      const feedJump = event.target && typeof event.target.closest === 'function'
+        ? event.target.closest('[data-feed-chapter-index]')
+        : null;
+      if (feedJump) {
+        const idx = Number(feedJump.getAttribute('data-feed-chapter-index'));
+        const tp = global.TechPulse || {};
+        const list = doc.getElementById('chapters-list');
+        if (list && typeof list.querySelector === 'function' && Number.isInteger(idx) && idx >= 0) {
+          const seg = list.querySelector('[data-chapter-index="' + idx + '"]');
+          if (seg && typeof seg.click === 'function') {
+            seg.click();
+            return;
+          }
+        }
+        const seekRaw = feedJump.getAttribute('data-feed-seek-seconds');
+        const seekLabel = feedJump.getAttribute('data-feed-seek-label') || '';
+        if (seekRaw !== null && seekRaw !== '' && Number.isFinite(Number(seekRaw)) && typeof global.jumpTo === 'function') {
+          global.jumpTo(Number(seekRaw), seekLabel);
+        }
+        const curEp = tp.state && typeof tp.state.getCurrentEpisode === 'function' ? tp.state.getCurrentEpisode() : null;
+        if (curEp && Array.isArray(curEp.chapters) && Number.isInteger(idx) && idx >= 0 && idx < curEp.chapters.length) {
+          renderSyncedBriefing(curEp, idx, curEp.chapters);
+        }
+        return;
+      }
       const readerTarget = event.target && typeof event.target.closest === 'function'
         ? event.target.closest('.tp-open-article')
         : null;
