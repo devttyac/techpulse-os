@@ -3,10 +3,23 @@
 Subcommands:
   t57           Evaluate a human-frozen gold T57 case suite and write distinct
                 chat (17-key) and/or generation (18-key) verifier-bound receipts.
+                Note: --human-frozen-gold is an operator-attested provenance
+                boundary unless paired with --cases-sha256 (still operator-supplied;
+                no detached cryptographic signature verification is performed).
   tts-pin       Run an isolated edge-tts==7.4.2 probe and write a verified
                 non-synthetic TTSPinEvaluationReceipt.
+                Note: DEFAULT_WHEEL_SHA256 matches the DEPLOYMENT.md pin for
+                edge-tts==7.4.2 (py3-none-any). Supply --wheel-file to hash the
+                installed/downloaded wheel archive directly on disk; otherwise
+                wheel_sha256 is checked against direct_url.json when present and
+                otherwise treated as an operator/manifest-attested digest.
   approve-model Write a 0600 runtime model bindings file and commit a revision-bound
                 TP44 model approval via SettingsService.
+                Note: review_file gate references that are absolute paths and any
+                supplied --report-file are hashed on disk against artifact_sha256
+                and report_sha256 (fail-closed on missing or mismatched digests).
+                Symbolic gate references and omitted --report-file remain
+                operator-attested anchors.
   verify        Read-only verification of receipts, runtime bindings, and settings.
 """
 
@@ -15,6 +28,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import hashlib
+import hmac
 import importlib.metadata
 import io
 import json
@@ -71,10 +85,12 @@ DEFAULT_BINDINGS_OUT = "/app/data/receipts/runtime_model_bindings.json"
 
 MAX_CASES_FILE_BYTES = 2 * 1024 * 1024
 MAX_REVIEW_FILE_BYTES = 64 * 1024
+MAX_EVIDENCE_FILE_BYTES = 16 * 1024 * 1024
 TTS_PROBE_TIMEOUT_SECONDS = 30.0
 
 _LINE_BREAK_CONTROLS = frozenset({"\u0085", "\u2028", "\u2029"})
 _SHA256_RE = re.compile(r"[0-9a-f]{64}\Z")
+_VOICE_RE = re.compile(r"[A-Za-z0-9_-]{1,128}\Z")
 _APPROVAL_GATE_NAMES = frozenset({
     "real_article_pass_ref",
     "price_pass_ref",
@@ -86,12 +102,13 @@ _APPROVAL_GATE_NAMES = frozenset({
     "pi_pass_ref",
 })
 _REVIEW_REQUIRED_KEYS = frozenset({
+    "decision",
+    "reviewed_settings_revision",
     "approval_ref",
     "approval_event",
     "bindings",
     *_APPROVAL_GATE_NAMES,
 })
-_REVIEW_OPTIONAL_KEYS = frozenset({"decision", "reviewed_settings_revision"})
 _APPROVAL_EVENT_KEYS = frozenset({
     "review_stage",
     "verdict",
@@ -132,8 +149,9 @@ _CITATION_KEYS = frozenset({
 class ProvisionError(RuntimeError):
     """Fail-closed operator provisioning error carrying only a safe static code."""
 
-    def __init__(self, code: str):
+    def __init__(self, code: str, *, extra: Mapping[str, Any] | None = None):
         self.code = code
+        self.extra: dict[str, Any] = dict(extra) if extra else {}
         super().__init__(code)
 
 
@@ -172,8 +190,10 @@ def _has_unsafe_unicode(text: str) -> bool:
 def _validate_safe_str(raw: object, code: str, *, max_len: int = 256) -> str:
     if type(raw) is not str:
         raise ProvisionError(code)
+    if len(raw) > max_len or _has_unsafe_unicode(raw):
+        raise ProvisionError(code)
     cleaned = raw.strip()
-    if not cleaned or len(cleaned) > max_len or _has_unsafe_unicode(raw):
+    if not cleaned:
         raise ProvisionError(code)
     return cleaned
 
@@ -187,8 +207,13 @@ def _validate_safe_abs_path(raw: object) -> Path:
         raise ProvisionError("unsafe_path_chars")
     if not raw.startswith("/") or raw.startswith("//"):
         raise ProvisionError("path_not_absolute")
-    if ".." in raw.split("/"):
+    if raw.endswith("/"):
+        raise ProvisionError("invalid_path")
+    segments = raw.split("/")
+    if ".." in segments:
         raise ProvisionError("path_traversal")
+    if "." in segments:
+        raise ProvisionError("invalid_path")
     candidate = Path(raw)
     if not candidate.is_absolute() or ".." in candidate.parts or not candidate.name:
         raise ProvisionError("invalid_path")
@@ -291,8 +316,12 @@ def _stat_dirfd_optional(parent_fd: int, name: str) -> os.stat_result | None:
         raise ProvisionError("target_stat_failed") from exc
 
 
-def _read_bounded_bytes_dirfd(parent_fd: int, name: str, max_bytes: int) -> bytes:
-    """Read a regular, safe-mode, owner/root-owned file relative to a pinned dir_fd."""
+def _read_bounded_bytes_and_mode_dirfd(
+    parent_fd: int,
+    name: str,
+    max_bytes: int,
+) -> tuple[bytes, int]:
+    """Read a regular, safe-mode, owner/root-owned file and its permission bits via dir_fd."""
     allowed_uids = (0, os.geteuid())
     leaf_flags = (
         os.O_RDONLY
@@ -332,7 +361,7 @@ def _read_bounded_bytes_dirfd(parent_fd: int, name: str, max_bytes: int) -> byte
             total += len(chunk)
         if total == 0 or total > max_bytes:
             raise ProvisionError("file_size_out_of_bounds")
-        return b"".join(chunks)
+        return b"".join(chunks), stat.S_IMODE(fs.st_mode)
     except ProvisionError:
         raise
     except OSError as exc:
@@ -345,15 +374,39 @@ def _read_bounded_bytes_dirfd(parent_fd: int, name: str, max_bytes: int) -> byte
                 pass
 
 
-def _read_bounded_json_path(path: Path, max_bytes: int) -> dict[str, Any]:
+def _read_bounded_bytes_dirfd(parent_fd: int, name: str, max_bytes: int) -> bytes:
+    """Read a regular, safe-mode, owner/root-owned file relative to a pinned dir_fd."""
+    data, _mode = _read_bounded_bytes_and_mode_dirfd(parent_fd, name, max_bytes)
+    return data
+
+
+def _read_bounded_bytes_path(path: Path, max_bytes: int) -> bytes:
     parent_fd = _open_parent_dirfd(path, create_missing=False)
     try:
-        raw = _read_bounded_bytes_dirfd(parent_fd, path.name, max_bytes)
+        return _read_bounded_bytes_dirfd(parent_fd, path.name, max_bytes)
     finally:
         try:
             os.close(parent_fd)
         except OSError:
             pass
+
+
+def _verify_file_sha256_path(
+    path: Path,
+    expected_sha256: str,
+    *,
+    max_bytes: int,
+    mismatch_code: str,
+) -> str:
+    raw = _read_bounded_bytes_path(path, max_bytes)
+    actual = hashlib.sha256(raw).hexdigest()
+    if not hmac.compare_digest(actual, expected_sha256):
+        raise ProvisionError(mismatch_code)
+    return actual
+
+
+def _read_bounded_json_path(path: Path, max_bytes: int) -> dict[str, Any]:
+    raw = _read_bounded_bytes_path(path, max_bytes)
     return _parse_strict_json(raw)
 
 
@@ -361,19 +414,27 @@ def _snapshot_target_dirfd(
     parent_fd: int,
     target_name: str,
     max_bytes: int,
-) -> tuple[bool, bytes | None]:
-    """Snapshot an existing target file prior to mutation, failing closed on unsafe targets."""
+) -> tuple[bool, bytes | None, int | None]:
+    """Snapshot an existing target file and mode prior to mutation, failing closed on unsafe targets."""
     st = _stat_dirfd_optional(parent_fd, target_name)
     if st is None:
-        return False, None
+        return False, None, None
     if stat.S_ISLNK(st.st_mode) or not stat.S_ISREG(st.st_mode):
         raise ProvisionError("target_not_regular_file")
-    prior = _read_bounded_bytes_dirfd(parent_fd, target_name, max_bytes)
-    return True, prior
+    prior, prior_mode = _read_bounded_bytes_and_mode_dirfd(parent_fd, target_name, max_bytes)
+    return True, prior, prior_mode
 
 
-def _atomic_write_0600_dirfd(parent_fd: int, target_name: str, data: bytes) -> None:
-    """Atomically write bytes with mode 0600 via dir_fd-pinned temp file and fsync."""
+def _atomic_write_mode_dirfd(
+    parent_fd: int,
+    target_name: str,
+    data: bytes,
+    *,
+    mode: int = 0o600,
+    on_replaced: Callable[[], None] | None = None,
+) -> None:
+    """Atomically write bytes with explicit mode via dir_fd-pinned temp file and fsync."""
+    safe_mode = mode & 0o777
     tmp_name = f".{target_name}.tmp-{secrets.token_hex(8)}"
     flags = (
         os.O_WRONLY
@@ -385,8 +446,8 @@ def _atomic_write_0600_dirfd(parent_fd: int, target_name: str, data: bytes) -> N
     fd = -1
     replaced = False
     try:
-        fd = os.open(tmp_name, flags, 0o600, dir_fd=parent_fd)
-        os.fchmod(fd, 0o600)
+        fd = os.open(tmp_name, flags, safe_mode, dir_fd=parent_fd)
+        os.fchmod(fd, safe_mode)
         view = memoryview(data)
         written = 0
         while written < len(view):
@@ -399,6 +460,8 @@ def _atomic_write_0600_dirfd(parent_fd: int, target_name: str, data: bytes) -> N
         fd = -1
         os.replace(tmp_name, target_name, src_dir_fd=parent_fd, dst_dir_fd=parent_fd)
         replaced = True
+        if on_replaced is not None:
+            on_replaced()
         os.fsync(parent_fd)
     except ProvisionError:
         raise
@@ -417,26 +480,70 @@ def _atomic_write_0600_dirfd(parent_fd: int, target_name: str, data: bytes) -> N
                 pass
 
 
+def _atomic_write_0600_dirfd(
+    parent_fd: int,
+    target_name: str,
+    data: bytes,
+    *,
+    on_replaced: Callable[[], None] | None = None,
+) -> None:
+    """Atomically write bytes with mode 0600 via dir_fd-pinned temp file and fsync."""
+    _atomic_write_mode_dirfd(
+        parent_fd, target_name, data, mode=0o600, on_replaced=on_replaced
+    )
+
+
 def _rollback_target_dirfd(
     parent_fd: int,
     target_name: str,
     existed: bool,
     prior_bytes: bytes | None,
+    prior_mode: int | None = None,
 ) -> None:
-    """Restore prior file contents (0600) or unlink a newly created target file."""
-    if existed and prior_bytes is not None:
-        _atomic_write_0600_dirfd(parent_fd, target_name, prior_bytes)
+    """Restore prior file contents and mode (never group/other-writable) or unlink new target."""
+    if existed:
+        if prior_bytes is None:
+            raise ProvisionError("rollback_missing_prior_bytes")
+        restore_mode = 0o600 if prior_mode is None else (prior_mode & 0o777 & ~0o022)
+        _atomic_write_mode_dirfd(parent_fd, target_name, prior_bytes, mode=restore_mode)
     else:
         try:
             os.unlink(target_name, dir_fd=parent_fd)
         except FileNotFoundError:
-            pass
-        except OSError:
-            pass
+            return
+        os.fsync(parent_fd)
+
+
+def _perform_rollback(
+    replaced_targets: list[tuple[str, int, str, bool, bytes | None, int | None]],
+) -> list[str]:
+    """Attempt rollback of every replaced target; return safe static labels that failed."""
+    failed_labels: list[str] = []
+    for label, parent_fd, name, existed, prior_bytes, prior_mode in reversed(replaced_targets):
         try:
-            os.fsync(parent_fd)
-        except OSError:
-            pass
+            _rollback_target_dirfd(parent_fd, name, existed, prior_bytes, prior_mode)
+        except BaseException:
+            failed_labels.append(label)
+    return failed_labels
+
+
+def _handle_rollback_failure(primary: BaseException, failed_labels: list[str]) -> None:
+    """Attach safe static rollback failure metadata without leaking raw exception messages."""
+    if not failed_labels:
+        return
+    if isinstance(primary, ProvisionError):
+        primary.extra["rollback_failed"] = True
+        primary.extra["rollback_failed_targets"] = list(failed_labels)
+        raise primary
+    if isinstance(primary, Exception):
+        raise ProvisionError(
+            "rollback_failed",
+            extra={
+                "rollback_failed": True,
+                "rollback_failed_targets": list(failed_labels),
+                "primary_error_type": type(primary).__name__,
+            },
+        ) from primary
 
 
 def _validate_exact_safe_str(raw: object, code: str, *, max_len: int = 16384) -> str:
@@ -659,14 +766,29 @@ def provision_t57(
     human_frozen_gold: bool,
     chat_out: str = DEFAULT_CHAT_T57_OUT,
     generation_out: str = DEFAULT_GEN_T57_OUT,
+    cases_sha256: str | None = None,
 ) -> dict[str, Any]:
-    """Evaluate human-frozen T57 cases and atomically write distinct receipt files."""
+    """Evaluate human-frozen T57 cases and atomically write distinct receipt files.
+
+    Operator-attested boundary: ``human_frozen_gold=True`` is an operator-attested
+    provenance assertion (no detached cryptographic signature verification is
+    performed). Optionally pass ``cases_sha256`` to pin the exact SHA-256 digest
+    of ``cases_file`` before parsing.
+    """
     if type(target) is not str or target not in ("chat", "generation", "both"):
         raise ProvisionError("invalid_t57_target")
     if human_frozen_gold is not True:
         raise ProvisionError("human_frozen_gold_required")
     eval_id = _validate_safe_str(evaluation_id, "invalid_evaluation_id")
     cases_path = _validate_safe_abs_path(cases_file)
+
+    expected_cases_sha: str | None = None
+    if cases_sha256 is not None:
+        if type(cases_sha256) is not str:
+            raise ProvisionError("invalid_cases_sha256")
+        expected_cases_sha = cases_sha256.strip().lower()
+        if not is_sha256_hex(expected_cases_sha):
+            raise ProvisionError("invalid_cases_sha256")
 
     if target in ("chat", "both"):
         chat_path = _validate_safe_abs_path(chat_out)
@@ -680,7 +802,11 @@ def provision_t57(
         if posixpath.normpath(str(chat_path)) == posixpath.normpath(str(gen_path)):
             raise ProvisionError("duplicate_t57_output_paths")
 
-    cases_data = _read_bounded_json_path(cases_path, MAX_CASES_FILE_BYTES)
+    cases_bytes = _read_bounded_bytes_path(cases_path, MAX_CASES_FILE_BYTES)
+    actual_cases_sha = hashlib.sha256(cases_bytes).hexdigest()
+    if expected_cases_sha is not None and not hmac.compare_digest(actual_cases_sha, expected_cases_sha):
+        raise ProvisionError("cases_digest_mismatch")
+    cases_data = _parse_strict_json(cases_bytes)
     cases = _parse_t57_cases(cases_data)
 
     prepared: list[tuple[str, Path, bytes, str, Callable[[str], T57EvaluationReceipt | None], int]] = []
@@ -727,7 +853,7 @@ def provision_t57(
             gen_runtime.MAX_T57_RECEIPT_BYTES,
         ))
 
-    opened: list[tuple[str, Path, int, bytes, str, Callable[[str], T57EvaluationReceipt | None], bool, bytes | None]] = []
+    opened: list[tuple[str, Path, int, bytes, str, Callable[[str], T57EvaluationReceipt | None], bool, bytes | None, int | None]] = []
     seen_targets: set[tuple[int, int, str]] = set()
     try:
         for label, path, data, expected_digest, loader_fn, max_bytes in prepared:
@@ -738,21 +864,30 @@ def provision_t57(
                 if target_key in seen_targets:
                     raise ProvisionError("duplicate_t57_output_paths")
                 seen_targets.add(target_key)
-                existed, prior_bytes = _snapshot_target_dirfd(parent_fd, path.name, max_bytes)
+                existed, prior_bytes, prior_mode = _snapshot_target_dirfd(parent_fd, path.name, max_bytes)
             except BaseException:
                 try:
                     os.close(parent_fd)
                 except OSError:
                     pass
                 raise
-            opened.append((label, path, parent_fd, data, expected_digest, loader_fn, existed, prior_bytes))
+            opened.append((label, path, parent_fd, data, expected_digest, loader_fn, existed, prior_bytes, prior_mode))
 
-        written: list[tuple[int, str, bool, bytes | None]] = []
+        replaced_targets: list[tuple[str, int, str, bool, bytes | None, int | None]] = []
         outputs: dict[str, dict[str, Any]] = {}
         try:
-            for label, path, parent_fd, data, expected_digest, loader_fn, existed, prior_bytes in opened:
-                written.append((parent_fd, path.name, existed, prior_bytes))
-                _atomic_write_0600_dirfd(parent_fd, path.name, data)
+            for label, path, parent_fd, data, expected_digest, loader_fn, existed, prior_bytes, prior_mode in opened:
+                def _mark_replaced(
+                    _label: str = label,
+                    _parent_fd: int = parent_fd,
+                    _name: str = path.name,
+                    _existed: bool = existed,
+                    _prior_bytes: bytes | None = prior_bytes,
+                    _prior_mode: int | None = prior_mode,
+                ) -> None:
+                    replaced_targets.append((_label, _parent_fd, _name, _existed, _prior_bytes, _prior_mode))
+
+                _atomic_write_0600_dirfd(parent_fd, path.name, data, on_replaced=_mark_replaced)
                 reloaded = loader_fn(str(path))
                 if (
                     reloaded is None
@@ -766,17 +901,21 @@ def provision_t57(
                     "total_cases": reloaded.total_cases,
                     "matched_cases": reloaded.matched_cases,
                 }
-        except BaseException:
-            for parent_fd, name, existed, prior_bytes in reversed(written):
-                try:
-                    _rollback_target_dirfd(parent_fd, name, existed, prior_bytes)
-                except BaseException:
-                    pass
+        except BaseException as exc:
+            failed_labels = _perform_rollback(replaced_targets)
+            _handle_rollback_failure(exc, failed_labels)
             raise
 
-        return {"command": "t57", "target": target, "evaluation_id": eval_id, "receipts": outputs}
+        return {
+            "command": "t57",
+            "target": target,
+            "evaluation_id": eval_id,
+            "cases_sha256": actual_cases_sha,
+            "cases_sha256_pinned": expected_cases_sha is not None,
+            "receipts": outputs,
+        }
     finally:
-        for _label, _path, parent_fd, _data, _digest, _loader, _existed, _prior in opened:
+        for _label, _path, parent_fd, _data, _digest, _loader, _existed, _prior, _mode in opened:
             try:
                 os.close(parent_fd)
             except OSError:
@@ -815,17 +954,59 @@ def _run_isolated_tts_probe(voice: str, probe_text: str) -> tuple[bool, float, s
         return False, 0.0, "", 0
 
 
+def _cross_check_installed_tts_wheel_digest(expected_wheel_sha256: str) -> bool:
+    """Verify installed edge-tts direct_url.json archive hash when present.
+
+    Returns True if a direct_url.json sha256 archive hash was present and matched,
+    or False when direct_url.json does not record an archive hash.
+    """
+    try:
+        dist = importlib.metadata.distribution(gen_runtime.EXPECTED_TTS_PACKAGE_NAME)
+    except importlib.metadata.PackageNotFoundError as exc:
+        raise ProvisionError("tts_package_missing") from exc
+    raw_direct_url = dist.read_text("direct_url.json")
+    if raw_direct_url is None:
+        return False
+    parsed = _parse_strict_json(raw_direct_url.encode("utf-8"))
+    archive_info = parsed.get("archive_info")
+    if archive_info is None:
+        return False
+    if type(archive_info) is not dict:
+        raise ProvisionError("tts_wheel_metadata_invalid")
+    raw_hash = archive_info.get("hash")
+    if raw_hash is None:
+        return False
+    if type(raw_hash) is not str:
+        raise ProvisionError("tts_wheel_metadata_invalid")
+    if raw_hash.startswith("sha256="):
+        recorded = raw_hash[len("sha256="):].strip().lower()
+        if not is_sha256_hex(recorded):
+            raise ProvisionError("tts_wheel_metadata_invalid")
+        if not hmac.compare_digest(recorded, expected_wheel_sha256):
+            raise ProvisionError("tts_wheel_digest_mismatch")
+        return True
+    return False
+
+
 def provision_tts_pin(
     *,
     out: str = DEFAULT_TTS_PIN_OUT,
     evaluation_id: str,
     wheel_sha256: str = DEFAULT_WHEEL_SHA256,
+    wheel_file: str | None = None,
     license_spdx: str = DEFAULT_LICENSE_SPDX,
     voice: str = DEFAULT_VOICE,
     probe_text: str = DEFAULT_PROBE_TEXT,
     probe_runner: ProbeRunner | None = None,
 ) -> dict[str, Any]:
-    """Verify edge-tts==7.4.2 via probe and atomically write TTSPinEvaluationReceipt."""
+    """Verify edge-tts==7.4.2 via probe and atomically write TTSPinEvaluationReceipt.
+
+    ``DEFAULT_WHEEL_SHA256`` matches the ``DEPLOYMENT.md`` pin for
+    ``edge-tts==7.4.2`` (``py3-none-any``). Pass ``wheel_file`` to hash the
+    wheel archive directly on disk; otherwise ``wheel_sha256`` is cross-checked
+    against installed ``direct_url.json`` when present and otherwise remains an
+    operator/manifest-attested digest.
+    """
     out_path = _validate_safe_abs_path(out)
     eval_id = _validate_safe_str(evaluation_id, "invalid_evaluation_id")
     if type(wheel_sha256) is not str:
@@ -836,8 +1017,21 @@ def provision_tts_pin(
     lic = _validate_safe_str(license_spdx, "invalid_license_spdx")
     if lic not in DEFAULT_APPROVED_TTS_LICENSES:
         raise ProvisionError("unapproved_tts_license")
-    voice_id = _validate_safe_str(voice, "invalid_voice")
+    voice_id = _validate_safe_str(voice, "invalid_voice", max_len=128)
+    if not _VOICE_RE.fullmatch(voice_id):
+        raise ProvisionError("invalid_voice")
     text = _validate_safe_str(probe_text, "invalid_probe_text", max_len=500)
+
+    wheel_verified_on_disk = False
+    if wheel_file is not None:
+        wheel_path = _validate_safe_abs_path(wheel_file)
+        _verify_file_sha256_path(
+            wheel_path,
+            wheel_sha,
+            max_bytes=MAX_EVIDENCE_FILE_BYTES,
+            mismatch_code="tts_wheel_digest_mismatch",
+        )
+        wheel_verified_on_disk = True
 
     try:
         installed_version = importlib.metadata.version(gen_runtime.EXPECTED_TTS_PACKAGE_NAME)
@@ -845,6 +1039,8 @@ def provision_tts_pin(
         raise ProvisionError("tts_package_missing") from exc
     if installed_version != gen_runtime.EXPECTED_TTS_PACKAGE_VERSION:
         raise ProvisionError("tts_package_version_mismatch")
+    if _cross_check_installed_tts_wheel_digest(wheel_sha):
+        wheel_verified_on_disk = True
 
     runner = _run_isolated_tts_probe if probe_runner is None else probe_runner
     result = runner(voice_id, text)
@@ -915,11 +1111,15 @@ def provision_tts_pin(
 
     parent_fd = _open_parent_dirfd(out_path, create_missing=True)
     try:
-        existed, prior_bytes = _snapshot_target_dirfd(
+        existed, prior_bytes, prior_mode = _snapshot_target_dirfd(
             parent_fd, out_path.name, gen_runtime.MAX_TTS_PIN_RECEIPT_BYTES
         )
+        replaced_targets: list[tuple[str, int, str, bool, bytes | None, int | None]] = []
         try:
-            _atomic_write_0600_dirfd(parent_fd, out_path.name, encoded)
+            def _mark_replaced() -> None:
+                replaced_targets.append(("tts_pin", parent_fd, out_path.name, existed, prior_bytes, prior_mode))
+
+            _atomic_write_0600_dirfd(parent_fd, out_path.name, encoded, on_replaced=_mark_replaced)
             reloaded = gen_runtime.load_tts_pin_receipt_file(
                 str(out_path), expected_wheel_sha256=wheel_sha
             )
@@ -929,11 +1129,9 @@ def provision_tts_pin(
                 or reloaded.receipt_digest != digest
             ):
                 raise ProvisionError("tts_pin_reload_verification_failed")
-        except BaseException:
-            try:
-                _rollback_target_dirfd(parent_fd, out_path.name, existed, prior_bytes)
-            except BaseException:
-                pass
+        except BaseException as exc:
+            failed_labels = _perform_rollback(replaced_targets)
+            _handle_rollback_failure(exc, failed_labels)
             raise
     finally:
         try:
@@ -948,6 +1146,7 @@ def provision_tts_pin(
         "package_name": receipt.package_name,
         "package_version": receipt.package_version,
         "wheel_sha256": wheel_sha,
+        "wheel_digest_verified_on_disk": wheel_verified_on_disk,
         "license_spdx": lic,
         "receipt_digest": digest,
         "duration_seconds": round(float(duration), 3),
@@ -962,13 +1161,12 @@ def _validate_review_payload(
 ) -> tuple[dict[str, Any], dict[str, str]]:
     if not all(type(k) is str for k in raw_review):
         raise ProvisionError("invalid_review_payload")
-    keys = set(raw_review.keys())
-    if not _REVIEW_REQUIRED_KEYS <= keys or not keys <= (_REVIEW_REQUIRED_KEYS | _REVIEW_OPTIONAL_KEYS):
+    if set(raw_review.keys()) != _REVIEW_REQUIRED_KEYS:
         raise ProvisionError("invalid_review_payload")
-    decision = raw_review.get("decision", "approved")
+    decision = raw_review["decision"]
     if type(decision) is not str or decision != "approved":
         raise ProvisionError("invalid_review_decision")
-    rev_in_review = raw_review.get("reviewed_settings_revision", expected_revision)
+    rev_in_review = raw_review["reviewed_settings_revision"]
     if type(rev_in_review) is not int or rev_in_review != expected_revision:
         raise ProvisionError("review_revision_mismatch")
     approval_ref = _validate_safe_str(raw_review["approval_ref"], "invalid_approval_ref")
@@ -1039,15 +1237,64 @@ def _validate_review_payload(
     return normalized_review, cleaned_bindings
 
 
+def _verify_review_evidence_digests(
+    review_payload: dict[str, Any],
+    *,
+    report_file: str | None = None,
+) -> dict[str, Any]:
+    """Hash on-disk report and absolute-path gate artifacts against review SHA-256 digests."""
+    report_digest_verified = False
+    if report_file is not None:
+        report_path = _validate_safe_abs_path(report_file)
+        _verify_file_sha256_path(
+            report_path,
+            review_payload["approval_event"]["report_sha256"],
+            max_bytes=MAX_EVIDENCE_FILE_BYTES,
+            mismatch_code="approval_report_digest_mismatch",
+        )
+        report_digest_verified = True
+
+    verified_gates: list[str] = []
+    attested_gates: list[str] = []
+    for gate_name in sorted(_APPROVAL_GATE_NAMES):
+        gate = review_payload[gate_name]
+        ref = gate["reference"]
+        if ref.startswith("/"):
+            artifact_path = _validate_safe_abs_path(ref)
+            _verify_file_sha256_path(
+                artifact_path,
+                gate["artifact_sha256"],
+                max_bytes=MAX_EVIDENCE_FILE_BYTES,
+                mismatch_code="gate_artifact_digest_mismatch",
+            )
+            verified_gates.append(gate_name)
+        else:
+            attested_gates.append(gate_name)
+
+    return {
+        "report_digest_verified": report_digest_verified,
+        "verified_gate_artifacts": verified_gates,
+        "operator_attested_gate_refs": attested_gates,
+    }
+
+
 def provision_approve_model(
     *,
     storage_dir: str = DEFAULT_STORAGE_DIR,
     bindings_out: str = DEFAULT_BINDINGS_OUT,
     review_file: str,
+    report_file: str | None = None,
     expected_revision: int | None = None,
     environ: Mapping[str, str] | None = None,
 ) -> dict[str, Any]:
-    """Write 0600 runtime model bindings and commit TP44 approval with full rollback."""
+    """Write 0600 runtime model bindings and commit TP44 approval with pre-commit rollback.
+
+    Operator-attested boundary: ``review_file`` gate references that are absolute
+    file paths and any supplied ``report_file`` are hashed on disk and must match
+    ``artifact_sha256`` / ``report_sha256`` (failing closed on missing, unsafe, or
+    mismatched files). Symbolic gate references and an omitted ``report_file``
+    remain operator-attested anchors.
+    """
     storage_path = _validate_safe_abs_path(storage_dir)
     bindings_path = _validate_safe_abs_path(bindings_out)
     review_path = _validate_safe_abs_path(review_file)
@@ -1065,6 +1312,9 @@ def provision_approve_model(
     review_payload, cleaned_bindings = _validate_review_payload(
         raw_review, expected_revision=target_rev
     )
+    evidence_verification = _verify_review_evidence_digests(
+        review_payload, report_file=report_file
+    )
     encoded_bindings = _encode_json_bytes(
         cleaned_bindings, MAX_RUNTIME_BINDINGS_BYTES, "bindings_payload_too_large"
     )
@@ -1072,25 +1322,36 @@ def provision_approve_model(
     parent_fd = _open_parent_dirfd(bindings_path, create_missing=True)
     try:
         # Snapshot existing target BEFORE mutating disk; fail closed if unreadable/oversized/symlink.
-        existed, prior_bytes = _snapshot_target_dirfd(
+        existed, prior_bytes, prior_mode = _snapshot_target_dirfd(
             parent_fd, bindings_path.name, MAX_RUNTIME_BINDINGS_BYTES
         )
+        replaced_targets: list[tuple[str, int, str, bool, bytes | None, int | None]] = []
+        db_committed = False
         try:
-            _atomic_write_0600_dirfd(parent_fd, bindings_path.name, encoded_bindings)
+            def _mark_replaced() -> None:
+                replaced_targets.append(("bindings", parent_fd, bindings_path.name, existed, prior_bytes, prior_mode))
+
+            _atomic_write_0600_dirfd(
+                parent_fd, bindings_path.name, encoded_bindings, on_replaced=_mark_replaced
+            )
             merged_env = dict(os.environ if environ is None else environ)
             merged_env[RUNTIME_BINDINGS_FILE_ENV_VAR] = str(bindings_path)
             merged_env.pop(RUNTIME_BINDINGS_JSON_ENV_VAR, None)
-            service.record_model_approval(
+            # record_model_approval commits SQLite and returns _present(..., environ=merged_env).
+            verified = service.record_model_approval(
                 review_payload, expected_revision=target_rev, environ=merged_env
             )
-            verified = service.read(environ=merged_env)
-            if verified.get("selected_model_status") != "approved":
-                raise ProvisionError("model_approval_verification_failed")
-        except BaseException:
-            try:
-                _rollback_target_dirfd(parent_fd, bindings_path.name, existed, prior_bytes)
-            except BaseException:
-                pass
+            db_committed = True
+            if not isinstance(verified, Mapping) or verified.get("selected_model_status") != "approved":
+                raise ProvisionError(
+                    "model_approval_post_commit_verification_failed",
+                    extra={"db_committed": True, "bindings_retained": True},
+                )
+        except BaseException as exc:
+            # Never roll back bindings_path after SQLite commit to prevent split-brain state.
+            if not db_committed:
+                failed_labels = _perform_rollback(replaced_targets)
+                _handle_rollback_failure(exc, failed_labels)
             raise
     finally:
         try:
@@ -1105,6 +1366,7 @@ def provision_approve_model(
         "revision": verified["revision"],
         "registry_revision": verified["registry_revision"],
         "selected_model_status": verified["selected_model_status"],
+        "evidence_verification": evidence_verification,
     }
 
 
@@ -1159,13 +1421,12 @@ def verify_receipts(
 
     if storage_dir is not None:
         storage_path = _validate_safe_abs_path(storage_dir)
-        verify_env: dict[str, str] = {}
+        verify_env = dict(os.environ)
+        verify_env.pop(RUNTIME_BINDINGS_JSON_ENV_VAR, None)
         if validated_bindings_path is not None:
             verify_env[RUNTIME_BINDINGS_FILE_ENV_VAR] = str(validated_bindings_path)
         try:
-            payload = SettingsService(storage_path).read(
-                environ=verify_env if validated_bindings_path is not None else None
-            )
+            payload = SettingsService(storage_path).read(environ=verify_env)
             checks["storage_dir"] = payload.get("selected_model_status") == "approved"
         except Exception:
             checks["storage_dir"] = False
@@ -1181,18 +1442,35 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     sub = parser.add_subparsers(dest="subcommand", required=True)
 
-    p_t57 = sub.add_parser("t57", help="Evaluate human-frozen gold T57 suite and emit receipt(s).")
+    p_t57 = sub.add_parser(
+        "t57",
+        help="Evaluate operator-attested human-frozen gold T57 suite and emit receipt(s).",
+    )
     p_t57.add_argument("--target", choices=("chat", "generation", "both"), required=True)
     p_t57.add_argument("--cases-file", required=True)
+    p_t57.add_argument("--cases-sha256", default=None, help="Optional pinned SHA-256 digest of cases-file.")
     p_t57.add_argument("--evaluation-id", required=True)
-    p_t57.add_argument("--human-frozen-gold", action="store_true")
+    p_t57.add_argument(
+        "--human-frozen-gold",
+        action="store_true",
+        help="Operator-attested provenance assertion (use --cases-sha256 to pin file digest).",
+    )
     p_t57.add_argument("--chat-out", default=DEFAULT_CHAT_T57_OUT)
     p_t57.add_argument("--generation-out", default=DEFAULT_GEN_T57_OUT)
 
     p_tts = sub.add_parser("tts-pin", help="Run isolated edge-tts probe and emit TTS pin receipt.")
     p_tts.add_argument("--out", default=DEFAULT_TTS_PIN_OUT)
     p_tts.add_argument("--evaluation-id", required=True)
-    p_tts.add_argument("--wheel-sha256", default=DEFAULT_WHEEL_SHA256)
+    p_tts.add_argument(
+        "--wheel-sha256",
+        default=DEFAULT_WHEEL_SHA256,
+        help="Expected wheel SHA-256 (default matches DEPLOYMENT.md pin for edge-tts==7.4.2).",
+    )
+    p_tts.add_argument(
+        "--wheel-file",
+        default=None,
+        help="Optional local wheel archive path to hash directly against --wheel-sha256.",
+    )
     p_tts.add_argument("--license-spdx", default=DEFAULT_LICENSE_SPDX)
     p_tts.add_argument("--voice", default=DEFAULT_VOICE)
     p_tts.add_argument("--probe-text", default=DEFAULT_PROBE_TEXT)
@@ -1201,6 +1479,11 @@ def _build_parser() -> argparse.ArgumentParser:
     p_app.add_argument("--storage-dir", default=DEFAULT_STORAGE_DIR)
     p_app.add_argument("--bindings-out", default=DEFAULT_BINDINGS_OUT)
     p_app.add_argument("--review-file", required=True)
+    p_app.add_argument(
+        "--report-file",
+        default=None,
+        help="Optional on-disk TP44 report path hashed against approval_event.report_sha256.",
+    )
     p_app.add_argument("--expected-revision", type=int, default=None)
 
     p_ver = sub.add_parser("verify", help="Read-only verification of receipts, bindings, and settings.")
@@ -1233,6 +1516,7 @@ def main(argv: list[str] | None = None) -> int:
                 human_frozen_gold=bool(args.human_frozen_gold),
                 chat_out=args.chat_out,
                 generation_out=args.generation_out,
+                cases_sha256=args.cases_sha256,
             )
             _emit_ok(result)
             return 0
@@ -1241,6 +1525,7 @@ def main(argv: list[str] | None = None) -> int:
                 out=args.out,
                 evaluation_id=args.evaluation_id,
                 wheel_sha256=args.wheel_sha256,
+                wheel_file=args.wheel_file,
                 license_spdx=args.license_spdx,
                 voice=args.voice,
                 probe_text=args.probe_text,
@@ -1252,6 +1537,7 @@ def main(argv: list[str] | None = None) -> int:
                 storage_dir=args.storage_dir,
                 bindings_out=args.bindings_out,
                 review_file=args.review_file,
+                report_file=args.report_file,
                 expected_revision=args.expected_revision,
             )
             _emit_ok(result)
@@ -1273,7 +1559,7 @@ def main(argv: list[str] | None = None) -> int:
         _emit_error("unknown_subcommand")
         return 1
     except ProvisionError as exc:
-        _emit_error(exc.code, exc)
+        _emit_error(exc.code, exc, extra=exc.extra or None)
         return 1
     except Exception as exc:
         _emit_error("unexpected_error", exc)

@@ -108,25 +108,36 @@ def _has_unsafe_binding_chars(text: str) -> bool:
 
 
 def _load_runtime_bindings_override(environ: Optional[Mapping[str, str]]) -> tuple[dict, bool]:
-    """Optionally overlay validated runtime model bindings from env JSON or non-symlink file."""
+    """Optionally overlay validated runtime model bindings from owner-checked file or env JSON.
+
+    The dir_fd/O_NOFOLLOW owner-checked file loader (TECHPULSE_RUNTIME_MODEL_BINDINGS_FILE)
+    always takes precedence over TECHPULSE_RUNTIME_MODEL_BINDINGS_JSON, which is restricted
+    to trusted operator fallback contexts only.
+    """
     env = os.environ if environ is None else environ
     merged = dict(CURRENT_MODEL_BINDINGS)
     raw_json = env.get(RUNTIME_BINDINGS_JSON_ENV_VAR, "")
     raw_file = env.get(RUNTIME_BINDINGS_FILE_ENV_VAR, "")
     payload_text = None
-    if raw_json is not None and raw_json != "" and type(raw_json) is not str:
+    if raw_json is not None and type(raw_json) is not str:
         return merged, False
-    if type(raw_json) is str and raw_json.strip():
-        payload_text = raw_json.strip()
-        if len(payload_text.encode("utf-8")) > MAX_RUNTIME_BINDINGS_BYTES:
-            return merged, False
-    elif raw_file is not None and raw_file != "" and type(raw_file) is not str:
+    if raw_file is not None and type(raw_file) is not str:
         return merged, False
-    elif type(raw_file) is str and raw_file.strip():
+    if type(raw_file) is str and raw_file.strip():
         if "\x00" in raw_file or _has_unsafe_binding_chars(raw_file):
             return merged, False
+        raw_file_str = raw_file.strip()
+        if (
+            not raw_file_str.startswith("/")
+            or raw_file_str.startswith("//")
+            or raw_file_str.endswith("/")
+        ):
+            return merged, False
+        raw_segments = raw_file_str.split("/")
+        if "." in raw_segments or ".." in raw_segments:
+            return merged, False
         import stat as _stat
-        candidate = Path(raw_file.strip())
+        candidate = Path(raw_file_str)
         if not candidate.is_absolute() or ".." in candidate.parts or not candidate.name:
             return merged, False
         allowed_uids = (0, os.geteuid())
@@ -206,6 +217,10 @@ def _load_runtime_bindings_override(environ: Optional[Mapping[str, str]]) -> tup
                     os.close(fd)
                 except OSError:
                     pass
+    elif type(raw_json) is str and raw_json.strip():
+        payload_text = raw_json.strip()
+        if len(payload_text.encode("utf-8")) > MAX_RUNTIME_BINDINGS_BYTES:
+            return merged, False
     if payload_text is None:
         return merged, False
     try:
@@ -222,7 +237,7 @@ def _load_runtime_bindings_override(environ: Optional[Mapping[str, str]]) -> tup
         if type(key) is not str or key not in MODEL_BINDINGS:
             return dict(CURRENT_MODEL_BINDINGS), False
         if value is not None:
-            if type(value) is not str or not value.strip() or len(value.strip()) > 256:
+            if type(value) is not str or len(value) > 256 or not value.strip():
                 return dict(CURRENT_MODEL_BINDINGS), False
             if _has_unsafe_binding_chars(value):
                 return dict(CURRENT_MODEL_BINDINGS), False
@@ -680,8 +695,8 @@ class SettingsService:
         def valid_safe_str(value, *, max_len=256):
             return (
                 type(value) is str
+                and len(value) <= max_len
                 and bool(value.strip())
-                and len(value.strip()) <= max_len
                 and not _has_unsafe_binding_chars(value)
             )
 
@@ -693,7 +708,16 @@ class SettingsService:
                     and valid_digest(value["artifact_sha256"])
                     and valid_safe_str(value["reference"]))
 
-        runtime_bindings, has_override = _load_runtime_bindings_override(environ)
+        env = os.environ if environ is None else environ
+        raw_json_env = env.get(RUNTIME_BINDINGS_JSON_ENV_VAR, "")
+        raw_file_env = env.get(RUNTIME_BINDINGS_FILE_ENV_VAR, "")
+        override_requested = (
+            (raw_json_env is not None and (type(raw_json_env) is not str or bool(raw_json_env.strip())))
+            or (raw_file_env is not None and (type(raw_file_env) is not str or bool(raw_file_env.strip())))
+        )
+        runtime_bindings, has_override = _load_runtime_bindings_override(env)
+        if override_requested and not has_override:
+            raise SettingsValidationError({"model_review": "invalid_runtime_bindings_override"})
         expected_bindings = runtime_bindings if has_override else CURRENT_MODEL_BINDINGS
         approval = review.get("approval_event") if type(review) is dict else None
         bindings = review.get("bindings") if type(review) is dict else None
@@ -713,16 +737,36 @@ class SettingsService:
                 or type(approval["verdict"]) is not str or approval["verdict"] != "PASS"
                 or type(approval["reviewed_settings_revision"]) is not int
                 or approval["reviewed_settings_revision"] != expected_revision
-                or type(approval["approval_ref"]) is not str
-                or approval["approval_ref"] != review["approval_ref"]
+                or not valid_safe_str(approval["approval_ref"])
+                or approval["approval_ref"].strip() != review["approval_ref"].strip()
                 or not valid_digest(approval["report_sha256"])
                 or any(not valid_gate(review.get(key)) for key in gate_names)
                 or type(bindings) is not dict
                 or not all(type(k) is str for k in bindings)
                 or set(bindings) != MODEL_BINDINGS
-                or any(not valid_safe_str(value) for value in bindings.values())
-                or bindings != expected_bindings):
+                or any(not valid_safe_str(value) for value in bindings.values())):
             raise SettingsValidationError({"model_review": "complete_current_review_required"})
+        canonical_approval_ref = review["approval_ref"].strip()
+        canonical_bindings = {key: value.strip() for key, value in bindings.items()}
+        if canonical_bindings != expected_bindings:
+            raise SettingsValidationError({"model_review": "complete_current_review_required"})
+        canonical_approval_event = {
+            **approval,
+            "approval_ref": canonical_approval_ref,
+        }
+        canonical_review_evidence = {
+            "approval_ref": canonical_approval_ref,
+            "approval_event": canonical_approval_event,
+            "reviewed_settings_revision": review["reviewed_settings_revision"],
+            **{
+                key: {
+                    "verdict": review[key]["verdict"],
+                    "artifact_sha256": review[key]["artifact_sha256"],
+                    "reference": review[key]["reference"].strip(),
+                }
+                for key in gate_names
+            },
+        }
         with self._open() as store:
             try:
                 old = store.read_settings_control_verified(CONTROL_KEY)
@@ -736,23 +780,24 @@ class SettingsService:
             if registry["entries"][0]["approval_status"] != "pending":
                 raise SettingsConflict("model review transition already recorded")
             registry["revision"] += 1
-            registry["change_ref"] = review["approval_ref"]
-            registry["current_bindings"] = dict(bindings)
-            registry["entries"][0]["bindings"] = dict(bindings)
+            registry["change_ref"] = canonical_approval_ref
+            registry["current_bindings"] = dict(canonical_bindings)
+            registry["entries"][0]["bindings"] = dict(canonical_bindings)
             registry["entries"][0]["approval_status"] = "approved"
-            registry["entries"][0]["approval_ref"] = review["approval_ref"]
-            registry["entries"][0]["review_evidence"] = {
-                key: review[key] for key in required - {"decision", "bindings"}}
-            return self._commit(store, config, registry, expected_revision, environ=environ)
+            registry["entries"][0]["approval_ref"] = canonical_approval_ref
+            registry["entries"][0]["review_evidence"] = canonical_review_evidence
+            return self._commit(store, config, registry, expected_revision, environ=env)
 
     def record_model_binding_change(self, binding, value, *, reason_ref, expected_revision):
         """Record a relevant provider/model evidence change and stale its approval."""
         if (type(binding) is not str or binding not in MODEL_BINDINGS
-                or type(value) is not str or not value.strip() or len(value.strip()) > 256
+                or type(value) is not str or len(value) > 256 or not value.strip()
                 or _has_unsafe_binding_chars(value)
-                or type(reason_ref) is not str or not reason_ref.strip()
+                or type(reason_ref) is not str or len(reason_ref) > 256 or not reason_ref.strip()
                 or _has_unsafe_binding_chars(reason_ref)):
             raise SettingsValidationError({"model_binding": "revision_and_reason_required"})
+        clean_value = value.strip()
+        clean_reason_ref = reason_ref.strip()
         with self._open() as store:
             try:
                 old = store.read_settings_control_verified(CONTROL_KEY)
@@ -763,11 +808,12 @@ class SettingsService:
             if old[0] != expected_revision:
                 raise SettingsConflict("stale Settings revision")
             config, registry = _decode(old[1])
-            if registry["current_bindings"][binding] == value:
+            existing = registry["current_bindings"][binding]
+            if type(existing) is str and existing.strip() == clean_value:
                 raise SettingsConflict("model binding is unchanged")
             registry["revision"] += 1
-            registry["change_ref"] = reason_ref
-            registry["current_bindings"][binding] = value
+            registry["change_ref"] = clean_reason_ref
+            registry["current_bindings"][binding] = clean_value
             return self._commit(store, config, registry, expected_revision)
 
     @staticmethod
