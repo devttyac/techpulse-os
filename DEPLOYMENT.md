@@ -669,7 +669,7 @@ All 19 entries in `requirements.txt` are exact-pinned (`==`) and verified agains
 | `beautifulsoup4` | `4.15.0` | `runtime-locked` | `MIT` | `py3-none-any` | `d6f88de62e1d4e38ecb1077eb9724cd0eff29d2a08ca16a401e9b9e93f117cf9` |
 | `trafilatura` | `2.3.1` | `evaluation-pending` (`TP09`) | `Apache-2.0` | `py3-none-any` | `f86bad2ee36f82884e14dee84c83aae0f0ac0127da5c65764e82f3846716b822` |
 | `lxml` | `6.1.3` | `runtime-locked` | `BSD-3-Clause` | `cp311-cp311-manylinux2014_x86_64.manylinux_2_17_x86_64` / `manylinux_2_28_x86_64` / `aarch64` | x86_64 (`2_17`): `49fbc2682a9306135b7ec49e93f97f9c26689b9b7f96ed2742d8d6497e994d13`; x86_64 (`2_28`): `527195c188d7d0af748cd48d220ab8cdc5cb99be3d49ac4d9be7324d8abf9bc0`; aarch64 (`2_17`): `4a579dfb9c835f8ab47f4b8ed33440cbc75b806b73297208e6ec2a33e903740b` |
-| `pypdf` | `6.21.3` | `runtime-locked` | `BSD-3-Clause` | `py3-none-any` | `c8ca4d9a360dbd5d4b9bb7a8389e2a9ae6a106bee722b496f918040ba2daa17e` |
+| `pypdf` | `7.2.0` | `runtime-locked` | `BSD-3-Clause` | `py3-none-any` | `5edb9b033dd55cecead9303370e6854c1a3b979669bde1c46024cde0228405b1` |
 | `pdfplumber` | `0.11.10` | `runtime-locked` | `MIT` | `py3-none-any` | `7741ea81bf165b474b153e6789d10d18e06b6ddcf3ec84289c3ef2fed6802580` |
 | `edge-tts` | `7.4.2` | `evaluation-pending` (`TP21`) | `LGPL-3.0-only AND MIT` | `py3-none-any` | `af0a696013273e8637d44fa3fc7b261d6a3f00f1a28de6994e053a34037b2953` |
 | `google-genai` | `3.10.0` | `runtime-locked` | `Apache-2.0` | `py3-none-any` | `f5666bce8ad11c4e0aa55de62a1d5a5f6d0e17d0d6cf6421bf42ee71eea67b31` |
