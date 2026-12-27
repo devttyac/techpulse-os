@@ -1728,9 +1728,7 @@ async def generate_managed_episode(
             if tts_pin_receipt_override is not None
             else load_tts_pin_receipt(env)
         )
-        use_homelab_unpinned = homelab_enabled and (
-            tts_pin is None or not _SHA256_RE.fullmatch(expected_sha or "")
-        )
+        use_homelab_unpinned = homelab_enabled and tts_pin is None
         if not use_homelab_unpinned and (tts_pin is None or not _SHA256_RE.fullmatch(expected_sha or "")):
             audio_reason = "tts_pin_unready"
         else:

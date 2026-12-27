@@ -1,5 +1,6 @@
 import asyncio
 import hashlib
+import importlib.metadata
 import inspect
 import logging
 import math
@@ -913,6 +914,23 @@ def _classify_renderer_exception(exc: BaseException) -> tuple[str, str]:
     return "segment_render", f"segment_render_{type(exc).__name__}"
 
 
+HOMELAB_UNPINNED_TTS_PIN_DIGEST = hashlib.sha256(b"homelab-unpinned-tts").hexdigest()
+HOMELAB_UNPINNED_WHEEL_SHA256 = hashlib.sha256(b"homelab-unpinned-wheel").hexdigest()
+
+
+def _resolve_homelab_tts_version(package_name: str, fallback: str | None) -> str:
+    try:
+        installed = importlib.metadata.version(package_name)
+    except importlib.metadata.PackageNotFoundError:
+        installed = ""
+    if installed:
+        from src.audio_contracts import is_exact_pinned_version
+
+        if is_exact_pinned_version(installed):
+            return installed
+    return fallback or "7.4.2"
+
+
 def _make_render_failure(
     *,
     episode_id: object,
@@ -1128,10 +1146,10 @@ async def render_episode_main_audio(
             )
 
         if allow_homelab_unpinned and tts_pin_receipt is None:
-            pin_digest = hashlib.sha256(b"homelab-unpinned-tts").hexdigest()
+            pin_digest = HOMELAB_UNPINNED_TTS_PIN_DIGEST
             pin_package_name = expected_pin_package or "edge-tts"
-            pin_package_version = expected_pin_version or "7.4.2"
-            pin_wheel_sha256 = hashlib.sha256(b"homelab-unpinned-wheel").hexdigest()
+            pin_package_version = _resolve_homelab_tts_version(pin_package_name, expected_pin_version)
+            pin_wheel_sha256 = HOMELAB_UNPINNED_WHEEL_SHA256
         else:
             pin_ok, pin_err = validate_tts_pin_receipt(
                 tts_pin_receipt,

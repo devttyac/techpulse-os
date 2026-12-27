@@ -533,7 +533,10 @@
     return [];
   }
 
+  let articleReaderSeq = 0;
+
   function closeArticleReader() {
+    articleReaderSeq += 1;
     const tp = global.TechPulse || {};
     const doc = global.document;
     const modal = doc ? doc.getElementById('article-reader-modal') : null;
@@ -602,6 +605,7 @@
     const fallbackParas = Array.isArray(opts && opts.fallbackParagraphs) ? opts.fallbackParagraphs : [];
     const episodeId = (opts && opts.episodeId) || '';
     const articleId = (opts && opts.articleId) || '';
+    const reqSeq = ++articleReaderSeq;
     if (bodyEl && episodeId && articleId && tp.api && typeof tp.api.apiFetch === 'function') {
       _renderReaderParagraphs(doc, bodyEl, ['Loading saved full article…'], '');
       try {
@@ -609,8 +613,10 @@
           '/api/episodes/' + encodeURIComponent(episodeId) + '/articles/' + encodeURIComponent(articleId),
           { suppressErrorBanner: true }
         );
+        if (reqSeq !== articleReaderSeq) return;
         if (res && res.ok) {
           const data = await res.json();
+          if (reqSeq !== articleReaderSeq) return;
           if (data && Array.isArray(data.paragraphs) && data.paragraphs.length) {
             if (titleEl && data.title) titleEl.textContent = String(data.title);
             if (metaEl) {
@@ -621,6 +627,9 @@
               if (s !== '#') {
                 linkEl.setAttribute('href', s);
                 if (linkEl.classList) linkEl.classList.remove('hidden');
+              } else {
+                linkEl.setAttribute('href', '#');
+                if (linkEl.classList) linkEl.classList.add('hidden');
               }
             }
             _renderReaderParagraphs(doc, bodyEl, data.paragraphs, '');
@@ -628,6 +637,7 @@
           }
         }
       } catch (e) { /* fall back to summary below */ }
+      if (reqSeq !== articleReaderSeq) return;
       _renderReaderParagraphs(
         doc,
         bodyEl,
