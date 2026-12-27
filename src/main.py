@@ -1166,6 +1166,74 @@ async def read_episode_detail(episode_id: str, auth: bool = Depends(require_auth
         raise HTTPException(status_code=409, detail="Retained episode manifest or provenance invalid")
 
 
+_READER_ARTICLE_ID_RE = re.compile(r"[A-Za-z0-9._:-]{1,128}\Z")
+
+
+@app.get("/api/episodes/{episode_id}/articles/{article_id}")
+async def read_episode_article(
+    episode_id: str,
+    article_id: str,
+    response: Response,
+    auth: bool = Depends(require_auth),
+):
+    from src.acquisition.homelab_fetch import is_homelab_general_fetch_enabled
+    from src.evidence_store import EvidenceStore, EvidenceUnavailable
+    from src.state_store import StateStore, StoreIntegrityError
+
+    no_store_headers = {"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"}
+    response.headers.update(no_store_headers)
+    if not re.fullmatch(r"ep-[0-9]{1,29}", episode_id):
+        raise HTTPException(status_code=404, detail="Episode not found", headers=no_store_headers)
+    if not _READER_ARTICLE_ID_RE.fullmatch(article_id):
+        raise HTTPException(status_code=400, detail="Invalid article identifier", headers=no_store_headers)
+
+    state_root = os.path.join(STORAGE_DIR, "state")
+    if not os.path.isdir(state_root):
+        raise HTTPException(status_code=404, detail="Saved article evidence unavailable", headers=no_store_headers)
+
+    allow_homelab = is_homelab_general_fetch_enabled(os.environ)
+    try:
+        with StateStore.open(state_root) as store:
+            ep = store.episode(episode_id)
+            if not isinstance(ep, dict):
+                raise HTTPException(status_code=404, detail="Episode not found", headers=no_store_headers)
+            ev = EvidenceStore(store)
+            for art_id in ep.get("artifacts") or ():
+                if not isinstance(art_id, str) or not art_id.startswith("source-unit:"):
+                    continue
+                version_id = art_id[len("source-unit:"):]
+                try:
+                    unit = ev.read(version_id, environ=os.environ, allow_homelab=allow_homelab)
+                except (EvidenceUnavailable, ValueError, TypeError):
+                    continue
+                if unit.article_id == article_id:
+                    title = ""
+                    paragraphs = []
+                    for block in unit.blocks:
+                        if block.kind == "heading" and not title and block.text.strip():
+                            title = block.text.strip()
+                        elif block.text.strip():
+                            paragraphs.append(block.text.strip())
+                    published_at = ""
+                    for event in unit.publication.events:
+                        if event.event_type == "publisher_publication" and event.status == "known":
+                            published_at = event.raw_value
+                            break
+                    return {
+                        "episode_id": episode_id,
+                        "article_id": unit.article_id,
+                        "title": title or unit.article_id,
+                        "publisher": unit.publication.publisher,
+                        "source_url": unit.publication.source_url,
+                        "published_at": published_at,
+                        "paragraphs": paragraphs,
+                    }
+    except StoreIntegrityError as exc:
+        raise HTTPException(status_code=503, detail="Evidence store unavailable", headers=no_store_headers) from exc
+
+    raise HTTPException(status_code=404, detail="Article not found in episode", headers=no_store_headers)
+
+
 @app.get("/api/episodes/{episode_id}/chat")
 async def read_episode_chat(episode_id: str, request: Request, response: Response, auth: bool = Depends(require_auth)):
     from src.settings import parse_deployment_profile
@@ -2034,6 +2102,61 @@ async def auth_provider_set_managed(
         ) from exc
     return JSONResponse(
         content={**result, "transport_warning": policy.transport_warning},
+        headers=_auth_no_store_headers(),
+    )
+
+
+async def _probe_provider_connection(provider: str, api_key: str, transport: Any = None) -> tuple[bool, str, str]:
+    import httpx
+
+    try:
+        async with httpx.AsyncClient(
+            trust_env=False,
+            follow_redirects=False,
+            timeout=8.0,
+            transport=transport,
+        ) as client:
+            if provider == "gemini":
+                resp = await client.get(
+                    "https://generativelanguage.googleapis.com/v1beta/models",
+                    headers={"x-goog-api-key": api_key},
+                )
+            else:
+                resp = await client.get(
+                    "https://openrouter.ai/api/v1/models",
+                    headers={"Authorization": f"Bearer {api_key}"},
+                )
+    except (httpx.HTTPError, OSError, TimeoutError):
+        return False, "unreachable", "Could not reach provider API (timeout or network error)."
+    if resp.status_code == 200:
+        return True, "verified", f"{provider.capitalize()} API key verified."
+    if resp.status_code in (401, 403):
+        return False, "rejected", f"{provider.capitalize()} rejected the API key (HTTP {resp.status_code})."
+    return False, "error", f"{provider.capitalize()} returned HTTP {resp.status_code}."
+
+
+@app.post("/auth/providers/{provider}/test")
+async def auth_provider_test_connection(
+    provider: str,
+    preflight: tuple[TransportPolicy, str] = Depends(_dep_auth_write_preflight),
+    _session_token: str = Depends(_dep_auth_session_csrf),
+):
+    if provider not in ("gemini", "openrouter"):
+        raise HTTPException(status_code=404, detail="Unknown provider")
+    credential = SettingsService(STORAGE_DIR).resolve_provider_credential(provider)
+    if not credential.available or not credential.api_key:
+        return JSONResponse(
+            content={
+                "ok": False,
+                "provider": provider,
+                "status": "missing",
+                "message": f"No {provider.capitalize()} API key is currently configured.",
+            },
+            headers=_auth_no_store_headers(),
+        )
+    ok, status, message = await _probe_provider_connection(provider, credential.api_key)
+    return JSONResponse(
+        content={"ok": ok, "provider": provider, "status": status, "message": message},
         headers=_auth_no_store_headers(),
     )
 

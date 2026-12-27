@@ -920,10 +920,11 @@ async def acquire_admitted_sources(
     """Acquire uncovered, already-admitted immutable SourceUnits from StateStore."""
     _ = context
     env = os.environ if environ is None else environ
-    # Fail closed with source_not_admitted until a valid generation T57 receipt is present.
-    if t57_receipt_override is None and load_generation_t57_receipt(env) is None:
-        return AcquisitionResult("not_admitted", (), "source_not_admitted")
+    # Fail closed with source_not_admitted until a valid generation T57 receipt is present
+    # (unless explicit homelab opt-in mode is active).
     homelab_enabled = is_homelab_general_fetch_enabled(env)
+    if not homelab_enabled and t57_receipt_override is None and load_generation_t57_receipt(env) is None:
+        return AcquisitionResult("not_admitted", (), "source_not_admitted")
     evidence = EvidenceStore(store)
     prioritized_vids: list[str] = []
     if homelab_enabled and isinstance(diagnostics, dict):
@@ -1637,11 +1638,10 @@ async def generate_managed_episode(
 ) -> GenerationResult:
     """Generate validated TP16 briefings, TP17 single-presenter script, and optional TP21 MP3."""
     env = os.environ if environ is None else environ
-    t57_receipt = t57_receipt_override if t57_receipt_override is not None else load_generation_t57_receipt(env)
-    if t57_receipt is None:
-        return GenerationResult("failed", reason="t57_receipt_unavailable")
-
     homelab_enabled = is_homelab_general_fetch_enabled(env)
+    t57_receipt = t57_receipt_override if t57_receipt_override is not None else load_generation_t57_receipt(env)
+    if t57_receipt is None and not homelab_enabled:
+        return GenerationResult("failed", reason="t57_receipt_unavailable")
     evidence = EvidenceStore(store)
     selections: list[BriefingSelectionInput] = []
     story_plans: list[NarrationStoryPlan] = []
@@ -1685,6 +1685,7 @@ async def generate_managed_episode(
         validator_id=VERIFIER_ID,
         t57_receipt=t57_receipt,
         require_human_frozen_t57=True,
+        allow_homelab_unreceipted=homelab_enabled and t57_receipt is None,
     )
     if batch.available_count == 0:
         return GenerationResult("failed", reason="no_briefings_available")
@@ -1703,6 +1704,7 @@ async def generate_managed_episode(
         validator_id=VERIFIER_ID,
         t57_receipt=t57_receipt,
         require_human_frozen_t57=True,
+        allow_homelab_unreceipted=homelab_enabled and t57_receipt is None,
     )
 
     main_audio_artifact_id: str | None = None
@@ -1726,12 +1728,15 @@ async def generate_managed_episode(
             if tts_pin_receipt_override is not None
             else load_tts_pin_receipt(env)
         )
-        if tts_pin is None or not _SHA256_RE.fullmatch(expected_sha or ""):
+        use_homelab_unpinned = homelab_enabled and (
+            tts_pin is None or not _SHA256_RE.fullmatch(expected_sha or "")
+        )
+        if not use_homelab_unpinned and (tts_pin is None or not _SHA256_RE.fullmatch(expected_sha or "")):
             audio_reason = "tts_pin_unready"
         else:
             outcome = await render_episode_main_audio(
                 script_res,
-                tts_pin_receipt=tts_pin,
+                tts_pin_receipt=None if use_homelab_unpinned else tts_pin,
                 state_store=store,
                 version_tag="v1",
                 segment_renderer=audio_renderer,
@@ -1739,7 +1744,8 @@ async def generate_managed_episode(
                 audio_decoder=audio_decoder,
                 expected_pin_package=EXPECTED_TTS_PACKAGE_NAME,
                 expected_pin_version=EXPECTED_TTS_PACKAGE_VERSION,
-                expected_pin_wheel_sha256=expected_sha,
+                expected_pin_wheel_sha256=None if use_homelab_unpinned else expected_sha,
+                allow_homelab_unpinned=use_homelab_unpinned,
             )
             if outcome.audio_available and outcome.artifact is not None and outcome.cue_contract is not None:
                 main_audio_artifact_id = outcome.artifact.artifact_id

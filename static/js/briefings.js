@@ -533,6 +533,120 @@
     return [];
   }
 
+  function closeArticleReader() {
+    const tp = global.TechPulse || {};
+    const doc = global.document;
+    const modal = doc ? doc.getElementById('article-reader-modal') : null;
+    if (!modal) return;
+    if (tp.dialog && typeof tp.dialog.closeModal === 'function') {
+      tp.dialog.closeModal(modal);
+    } else if (modal.classList) {
+      modal.classList.add('hidden');
+    }
+  }
+
+  function _renderReaderParagraphs(doc, bodyEl, paragraphs, noteText) {
+    if (typeof bodyEl.replaceChildren === 'function') bodyEl.replaceChildren();
+    else bodyEl.innerHTML = '';
+    if (noteText) {
+      const note = doc.createElement('p');
+      note.className = 'text-[11px] font-mono text-amber-300 bg-amber-500/10 border border-amber-500/30 rounded-md px-2.5 py-1.5 tp-wrap';
+      note.textContent = noteText;
+      bodyEl.appendChild(note);
+    }
+    const list = Array.isArray(paragraphs) && paragraphs.length ? paragraphs : ['No saved article text available for this item.'];
+    list.forEach((text) => {
+      const p = doc.createElement('p');
+      p.className = 'tp-wrap';
+      p.textContent = String(text);
+      bodyEl.appendChild(p);
+    });
+  }
+
+  async function openArticleReader(opts) {
+    const tp = global.TechPulse || {};
+    const doc = global.document;
+    if (!doc) return;
+    const modal = doc.getElementById('article-reader-modal');
+    if (!modal) return;
+    const titleEl = doc.getElementById('article-reader-title');
+    const metaEl = doc.getElementById('article-reader-meta');
+    const linkEl = doc.getElementById('article-reader-link');
+    const bodyEl = doc.getElementById('article-reader-body');
+    const safe = tp.api && typeof tp.api.safeUrl === 'function' ? tp.api.safeUrl : () => '#';
+
+    const title = (opts && opts.title) || 'Article';
+    const publisher = (opts && opts.publisher) || '';
+    const pubDate = (opts && opts.publishedAt) || '';
+    const rawUrl = (opts && opts.sourceUrl) || '';
+    const safeHref = safe(rawUrl);
+
+    if (titleEl) titleEl.textContent = title;
+    if (metaEl) metaEl.textContent = [publisher, pubDate].filter(Boolean).join(' · ');
+    if (linkEl) {
+      if (safeHref !== '#') {
+        linkEl.setAttribute('href', safeHref);
+        if (linkEl.classList) linkEl.classList.remove('hidden');
+      } else {
+        linkEl.setAttribute('href', '#');
+        if (linkEl.classList) linkEl.classList.add('hidden');
+      }
+    }
+
+    if (tp.dialog && typeof tp.dialog.openModal === 'function') {
+      tp.dialog.openModal(modal, { triggerEl: opts && opts.triggerEl, onClose: closeArticleReader });
+    } else if (modal.classList) {
+      modal.classList.remove('hidden');
+    }
+
+    const fallbackParas = Array.isArray(opts && opts.fallbackParagraphs) ? opts.fallbackParagraphs : [];
+    const episodeId = (opts && opts.episodeId) || '';
+    const articleId = (opts && opts.articleId) || '';
+    if (bodyEl && episodeId && articleId && tp.api && typeof tp.api.apiFetch === 'function') {
+      _renderReaderParagraphs(doc, bodyEl, ['Loading saved full article…'], '');
+      try {
+        const res = await tp.api.apiFetch(
+          '/api/episodes/' + encodeURIComponent(episodeId) + '/articles/' + encodeURIComponent(articleId),
+          { suppressErrorBanner: true }
+        );
+        if (res && res.ok) {
+          const data = await res.json();
+          if (data && Array.isArray(data.paragraphs) && data.paragraphs.length) {
+            if (titleEl && data.title) titleEl.textContent = String(data.title);
+            if (metaEl) {
+              metaEl.textContent = [data.publisher || publisher, data.published_at || pubDate].filter(Boolean).join(' · ');
+            }
+            if (linkEl && data.source_url) {
+              const s = safe(data.source_url);
+              if (s !== '#') {
+                linkEl.setAttribute('href', s);
+                if (linkEl.classList) linkEl.classList.remove('hidden');
+              }
+            }
+            _renderReaderParagraphs(doc, bodyEl, data.paragraphs, '');
+            return;
+          }
+        }
+      } catch (e) { /* fall back to summary below */ }
+      _renderReaderParagraphs(
+        doc,
+        bodyEl,
+        fallbackParas,
+        fallbackParas.length ? 'Saved full-article body unavailable; showing saved briefing summary.' : ''
+      );
+      return;
+    }
+
+    if (bodyEl) {
+      _renderReaderParagraphs(
+        doc,
+        bodyEl,
+        fallbackParas,
+        (opts && opts.note) || ''
+      );
+    }
+  }
+
   function renderManagedDomain(container, ep, dom) {
     const tp = global.TechPulse || {};
     const esc = safeEscapeHtml;
@@ -630,7 +744,7 @@
         (unitScope ? '<span class="text-[10px] font-mono text-slate-400">Scope: ' + esc(unitScope) + '</span>' : '') +
         '</div>' +
         '<div class="space-y-2">' +
-        '<h4 class="text-sm sm:text-base font-bold text-white tracking-tight tp-wrap">' + esc(articleTitle) + '</h4>' +
+        '<h4 class="text-sm sm:text-base font-bold text-white tracking-tight tp-wrap"><button type="button" class="tp-open-article text-left hover:underline theme-accent-text cursor-pointer" data-reader-episode="' + esc(ep.id || '') + '" data-reader-article="' + esc(job.article_id || '') + '" data-reader-title="' + esc(articleTitle) + '" data-reader-pub="' + esc(publisherName) + '" data-reader-url="' + esc(publisherUrl) + '" data-reader-domain="' + esc(dom) + '">' + esc(articleTitle) + '</button></h4>' +
         '<p class="text-xs sm:text-sm text-slate-300 leading-relaxed tp-wrap">' + esc(b.summary) + '</p>' +
         '</div>' +
         (takeawaysHtml ? '<div class="space-y-2"><h5 class="text-xs font-bold text-slate-200 uppercase font-mono">Key Takeaways</h5><ul class="space-y-2">' + takeawaysHtml + '</ul></div>' : '') +
@@ -671,7 +785,7 @@
           ? '<a href="' + esc(href) + '" target="_blank" rel="noopener noreferrer" class="text-xs theme-accent-text hover:underline">' + esc(story.source_name) + ' \u00b7 Read source</a>'
           : '<span class="text-xs text-slate-400">' + esc(story.source_name) + '</span>';
         return '<article data-story-id="' + esc(story.story_id) + '" class="space-y-2">' +
-          '<h4 class="text-sm font-bold text-white tp-wrap">' + esc(story.source_title) + '</h4>' +
+          '<h4 class="text-sm font-bold text-white tp-wrap"><button type="button" class="tp-open-article text-left hover:underline theme-accent-text cursor-pointer" data-reader-episode="' + esc(ep.id || '') + '" data-reader-title="' + esc(story.source_title) + '" data-reader-pub="' + esc(story.source_name || '') + '" data-reader-url="' + esc(story.source_url || '') + '" data-reader-domain="' + esc(dom) + '">' + esc(story.source_title) + '</button></h4>' +
           (story.summary.length
             ? '<ul class="text-xs text-slate-300 space-y-2">' + story.summary.map((text) => '<li class="tp-wrap">' + esc(text) + '</li>').join('') + '</ul><p class="text-[10px] text-slate-400">Received RSS excerpts; article bodies were not acquired.</p>'
             : '<p class="text-xs text-slate-400">Headline-only evidence; no accepted summary excerpt. Article bodies were not acquired.</p>') +
@@ -752,7 +866,7 @@
           '</div>' +
           legacyNotice +
           '<div>' +
-          '<h4 class="text-sm sm:text-base font-bold text-white tracking-tight tp-wrap">' + esc(data.title) + '</h4>' +
+          '<h4 class="text-sm sm:text-base font-bold text-white tracking-tight tp-wrap"><button type="button" class="tp-open-article text-left hover:underline theme-accent-text cursor-pointer" data-reader-episode="' + esc(ep.id || '') + '" data-reader-title="' + esc(data.title || '') + '" data-reader-pub="' + esc((data.sources && data.sources[0] && data.sources[0].title) || '') + '" data-reader-date="' + esc(data.release_date || ep.date || '') + '" data-reader-url="' + esc((data.sources && data.sources[0] && data.sources[0].url) || '') + '" data-reader-domain="' + esc(dom) + '">' + esc(data.title) + '</button></h4>' +
           '<ul class="text-xs sm:text-sm text-slate-300 space-y-2 mt-2.5">' + bulletsHtml + '</ul>' +
           (hasPassages ? '' : '<p class="text-xs text-slate-400 mt-2.5">No takeaway summary passages recorded for this available domain.</p>') +
           '</div>' +
@@ -778,7 +892,53 @@
   function bindPassageDelegation() {
     const doc = global.document;
     if (!doc || typeof doc.addEventListener !== 'function') return;
+    const readerCloseBtn = doc.getElementById('article-reader-close-btn');
+    if (readerCloseBtn && typeof readerCloseBtn.addEventListener === 'function') {
+      readerCloseBtn.addEventListener('click', closeArticleReader);
+    }
     doc.addEventListener('click', (event) => {
+      const readerTarget = event.target && typeof event.target.closest === 'function'
+        ? event.target.closest('.tp-open-article')
+        : null;
+      if (readerTarget) {
+        const tp = global.TechPulse || {};
+        const curEp = tp.state && typeof tp.state.getCurrentEpisode === 'function' ? tp.state.getCurrentEpisode() : null;
+        const dom = readerTarget.getAttribute('data-reader-domain') || '';
+        const articleId = readerTarget.getAttribute('data-reader-article') || '';
+        const fallbackParas = [];
+        let note = '';
+        if (curEp && dom) {
+          if (articleId) {
+            const jobs = getManagedJobsForDomain(curEp, dom);
+            const match = jobs.find((j) => j && j.article_id === articleId);
+            if (match && match.briefing) {
+              if (match.briefing.summary) fallbackParas.push(String(match.briefing.summary));
+              (match.briefing.takeaways || []).forEach((tk) => {
+                if (tk && tk.text) fallbackParas.push('• ' + String(tk.text));
+              });
+            }
+          } else if (curEp.takeaways && curEp.takeaways[dom]) {
+            const d = curEp.takeaways[dom];
+            note = 'Legacy episode — showing saved summary (no full-article text saved).';
+            (d.bullets || []).forEach((b) => { if (typeof b === 'string' && b.trim()) fallbackParas.push(b.trim()); });
+            if (typeof d.interview_framing === 'string' && d.interview_framing.trim()) {
+              fallbackParas.push('How to frame in an interview: ' + d.interview_framing.trim());
+            }
+          }
+        }
+        openArticleReader({
+          triggerEl: readerTarget,
+          episodeId: readerTarget.getAttribute('data-reader-episode') || '',
+          articleId,
+          title: readerTarget.getAttribute('data-reader-title') || '',
+          publisher: readerTarget.getAttribute('data-reader-pub') || '',
+          publishedAt: readerTarget.getAttribute('data-reader-date') || '',
+          sourceUrl: readerTarget.getAttribute('data-reader-url') || '',
+          fallbackParagraphs: fallbackParas,
+          note,
+        });
+        return;
+      }
       const retryTarget = event.target && typeof event.target.closest === 'function'
         ? event.target.closest('.tp-retry-briefing')
         : null;
@@ -829,6 +989,8 @@
     renderStoryDomain,
     openPassageModal,
     closePassageModal,
+    openArticleReader,
+    closeArticleReader,
     retryBriefingJob,
     findSourceUnit,
     formatLocator,
