@@ -378,7 +378,7 @@ def _record_interrupted_health(storage_root, run_id):
 
 
 def reconcile_unfinished_runs(storage_root):
-    """Close a retained claim only after proving its worker stopped (TP-REQ-020).
+    """Close a retained claim only after proving its worker stopped.
 
     A held run lock, a matching live process, or any unprovable identity leaves
     every record untouched. Nothing is resumed or retried. A publication that

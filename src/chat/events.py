@@ -1,6 +1,6 @@
-"""TP20 durable chat stream events, Stop, stall timeout, retry and restart reconciliation.
+"""Durable chat stream events, Stop, stall timeout, retry and restart reconciliation.
 
-Implements Design C09 steps 5-8 / C14 and AC-TP20 on top of the TP19 provider runner:
+Builds durable event tracking, Stop handling, timeout, and retry on top of the provider runner:
 - ``start_chat_attempt`` saves the request-start attempt (state ``running``, generation 1)
   and its first event in one transaction. An idempotency-key replay returns the stored
   attempt and never authorizes a second provider call.
@@ -11,7 +11,7 @@ Implements Design C09 steps 5-8 / C14 and AC-TP20 on top of the TP19 provider ru
   ``LateEventRejected``.
 - ``answer_delta`` text is held in memory only (inside the provider result) and is never
   persisted or forwarded to a callback. It becomes retained text only after the C06
-  validator returns a ``validated`` answer whose digests verify (``SEC-TP19-06``).
+  validator returns a ``validated`` answer whose digests verify.
 - ``thought_summary`` is stored as bounded plain text in a separately labelled provider
   summary event. It is never citation support and never feeds the explanation.
 - A durable-write failure fails the attempt closed (``persistence_unavailable``), cancels

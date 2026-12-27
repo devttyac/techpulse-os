@@ -1,7 +1,6 @@
-"""TP18 request-start freeze, budget enforcement, retry preservation, and grounding gate.
+"""Request-start freeze, budget enforcement, retry preservation, and grounding gate.
 
-Implements Design C09 (steps 1, 5, 6 validation boundary, 8 retry boundary)
-and AC-TP18 negative regressions:
+Enforces request-start settings snapshots, validation gates, and retry invariants:
 - Captures immutable SettingsSnapshotBinding at request start (no mid-flight
   mutation; fails closed on unapproved model or disabled/missing/unreadable
   credential with zero legacy env fallback and zero secret exposure).
@@ -9,7 +8,7 @@ and AC-TP18 negative regressions:
   (input_budget_exceeded without silent truncation or headline substitution).
 - Preserves original episode_id, question, and completed_history on retry with
   new attempt_id/attempt_number and client_idempotency_key deduplication.
-- Enforces T57EvaluationReceipt + TP15 validate_grounded_claims() and
+- Enforces T57EvaluationReceipt + validate_grounded_claims() and
   AnswerExplanation on ValidatedChatAnswer (rejecting unvalidated output).
 - Rejects legacy story_manifest v1, rss_summaries, takeaways/full_articles,
   ep-142 defaults, CONCEPT_EXPANSIONS, and live-source fetch attempts.

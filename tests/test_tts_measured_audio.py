@@ -1,4 +1,4 @@
-"""Offline unit and fixture acceptance tests for TP21 / AC-TP21 measured main audio."""
+"""Offline unit and fixture acceptance tests for measured main audio."""
 
 import asyncio
 from dataclasses import replace

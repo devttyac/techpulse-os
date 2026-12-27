@@ -1,4 +1,4 @@
-"""Unit tests for TP15 / AC-TP15 shared claim/support validator and T57 harness."""
+"""Unit tests for shared claim/support validator and T57 harness."""
 
 from dataclasses import replace
 import hashlib

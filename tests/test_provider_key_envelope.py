@@ -1,4 +1,4 @@
-"""TP38 / AC-TP38 tests for AES-256-GCM managed provider-key envelopes, key separation, rotation, and fail-closed controls."""
+"""Tests for AES-256-GCM managed provider-key envelopes, key separation, rotation, and fail-closed controls."""
 
 import asyncio
 import base64
