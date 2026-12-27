@@ -400,7 +400,7 @@ export async function runBridge(fixture) {
       getItem: () => null,
       setItem(key, value) {
         assert.equal(key, 'techpulse-theme');
-        assert.equal(value, 'tokyo-night');
+        assert.equal(value, 'cyberpunk');
       },
       removeItem: () => unexpected('Unexpected localStorage.removeItem'),
     },
