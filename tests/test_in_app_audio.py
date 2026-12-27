@@ -283,11 +283,13 @@ class AudioAuthTests(AudioRouteBase):
                 main, "is_security_acceptance_active", return_value=True):
             async with self.client(key=None, cookies={main.SESSION_COOKIE_NAME: "valid-session"}) as admin:
                 self.assertEqual((await admin.get("/audio/ep-204.mp3")).status_code, 200)
-                self.assertEqual((await admin.post("/api/settings", json={})).status_code, 401)
-                self.assertEqual((await admin.get("/api/episodes")).status_code, 401,
-                                 "the admin cookie never authorizes /api/*")
+                self.assertEqual((await admin.post("/api/settings", json={})).status_code, 403,
+                                 "cookie without Origin/CSRF never authorizes mutating /api/* writes")
+                self.assertEqual((await admin.get("/api/episodes")).status_code, 200,
+                                 "valid sole-admin session authorizes safe /api/* reads")
             async with self.client(key=None, cookies={main.SESSION_COOKIE_NAME: "forged"}) as forged:
                 self.assertEqual((await forged.get("/audio/ep-204.mp3")).status_code, 401)
+                self.assertEqual((await forged.get("/api/episodes")).status_code, 401)
         with patch.object(main, "AdminAuthService", Service), patch.object(
                 main, "is_security_acceptance_active", return_value=False):
             async with self.client(key=None, cookies={main.SESSION_COOKIE_NAME: "valid-session"}) as admin:
