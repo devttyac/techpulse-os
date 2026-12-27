@@ -102,7 +102,7 @@ def _has_unsafe_binding_chars(text: str) -> bool:
         code = ord(ch)
         if code < 0x20 or code == 0x7F or 0x80 <= code <= 0x9F or ch in ("\u0085", "\u2028", "\u2029"):
             return True
-        if unicodedata.category(ch) == "Cf":
+        if unicodedata.category(ch) in ("Cf", "Co", "Cs"):
             return True
     return False
 
@@ -114,64 +114,98 @@ def _load_runtime_bindings_override(environ: Optional[Mapping[str, str]]) -> tup
     raw_json = env.get(RUNTIME_BINDINGS_JSON_ENV_VAR, "")
     raw_file = env.get(RUNTIME_BINDINGS_FILE_ENV_VAR, "")
     payload_text = None
-    if isinstance(raw_json, str) and raw_json.strip():
+    if raw_json is not None and raw_json != "" and type(raw_json) is not str:
+        return merged, False
+    if type(raw_json) is str and raw_json.strip():
         payload_text = raw_json.strip()
         if len(payload_text.encode("utf-8")) > MAX_RUNTIME_BINDINGS_BYTES:
             return merged, False
-    elif isinstance(raw_file, str) and raw_file.strip() and "\x00" not in raw_file:
+    elif raw_file is not None and raw_file != "" and type(raw_file) is not str:
+        return merged, False
+    elif type(raw_file) is str and raw_file.strip():
+        if "\x00" in raw_file or _has_unsafe_binding_chars(raw_file):
+            return merged, False
         import stat as _stat
         candidate = Path(raw_file.strip())
-        if not candidate.is_absolute() or ".." in candidate.parts:
+        if not candidate.is_absolute() or ".." in candidate.parts or not candidate.name:
             return merged, False
-        current = Path(candidate.anchor)
-        for part in candidate.parts[1:-1]:
-            current = current / part
-            try:
-                pst = os.lstat(current)
-            except OSError:
-                return merged, False
-            if _stat.S_ISLNK(pst.st_mode) or not _stat.S_ISDIR(pst.st_mode):
-                return merged, False
-            if (pst.st_mode & 0o022) != 0 and not (pst.st_mode & _stat.S_ISVTX):
-                return merged, False
+        allowed_uids = (0, os.geteuid())
+        anchor_flags = (
+            os.O_RDONLY
+            | getattr(os, "O_DIRECTORY", 0)
+            | getattr(os, "O_CLOEXEC", 0)
+        )
+        dir_flags = (
+            os.O_RDONLY
+            | getattr(os, "O_DIRECTORY", 0)
+            | getattr(os, "O_NOFOLLOW", 0)
+            | getattr(os, "O_CLOEXEC", 0)
+        )
+        leaf_flags = (
+            os.O_RDONLY
+            | getattr(os, "O_NOFOLLOW", 0)
+            | getattr(os, "O_CLOEXEC", 0)
+            | getattr(os, "O_NONBLOCK", 0)
+        )
+        dir_fd = -1
+        fd = -1
         try:
             ls = os.lstat(candidate)
             if _stat.S_ISLNK(ls.st_mode) or not _stat.S_ISREG(ls.st_mode):
                 return merged, False
-            if (ls.st_mode & 0o022) != 0 or ls.st_uid not in (0, os.geteuid()):
+            if (ls.st_mode & 0o022) != 0 or ls.st_uid not in allowed_uids:
                 return merged, False
             if ls.st_size <= 0 or ls.st_size > MAX_RUNTIME_BINDINGS_BYTES:
                 return merged, False
-            flags = (
-                os.O_RDONLY
-                | getattr(os, "O_NOFOLLOW", 0)
-                | getattr(os, "O_CLOEXEC", 0)
-                | getattr(os, "O_NONBLOCK", 0)
-            )
-            fd = os.open(candidate, flags)
-            try:
-                fs = os.fstat(fd)
-                if (fs.st_dev, fs.st_ino) != (ls.st_dev, ls.st_ino) or not _stat.S_ISREG(fs.st_mode):
+            dir_fd = os.open(candidate.anchor, anchor_flags)
+            root_st = os.fstat(dir_fd)
+            if not _stat.S_ISDIR(root_st.st_mode) or root_st.st_uid not in allowed_uids:
+                return merged, False
+            for part in candidate.parts[1:-1]:
+                if not part or part in (".", ".."):
                     return merged, False
-                if (fs.st_mode & 0o022) != 0 or fs.st_uid not in (0, os.geteuid()):
+                next_fd = os.open(part, dir_flags, dir_fd=dir_fd)
+                os.close(dir_fd)
+                dir_fd = next_fd
+                pst = os.fstat(dir_fd)
+                if not _stat.S_ISDIR(pst.st_mode) or pst.st_uid not in allowed_uids:
                     return merged, False
-                if fs.st_size <= 0 or fs.st_size > MAX_RUNTIME_BINDINGS_BYTES:
+                if (pst.st_mode & 0o022) != 0 and not (pst.st_mode & _stat.S_ISVTX):
                     return merged, False
-                chunks = []
-                total = 0
-                while total <= MAX_RUNTIME_BINDINGS_BYTES:
-                    chunk = os.read(fd, min(4096, MAX_RUNTIME_BINDINGS_BYTES + 1 - total))
-                    if not chunk:
-                        break
-                    chunks.append(chunk)
-                    total += len(chunk)
-            finally:
-                os.close(fd)
+            fd = os.open(candidate.name, leaf_flags, dir_fd=dir_fd)
+            os.close(dir_fd)
+            dir_fd = -1
+            fs = os.fstat(fd)
+            if (fs.st_dev, fs.st_ino) != (ls.st_dev, ls.st_ino) or not _stat.S_ISREG(fs.st_mode):
+                return merged, False
+            if (fs.st_mode & 0o022) != 0 or fs.st_uid not in allowed_uids:
+                return merged, False
+            if fs.st_size <= 0 or fs.st_size > MAX_RUNTIME_BINDINGS_BYTES:
+                return merged, False
+            chunks = []
+            total = 0
+            while total <= MAX_RUNTIME_BINDINGS_BYTES:
+                chunk = os.read(fd, min(4096, MAX_RUNTIME_BINDINGS_BYTES + 1 - total))
+                if not chunk:
+                    break
+                chunks.append(chunk)
+                total += len(chunk)
             if total == 0 or total > MAX_RUNTIME_BINDINGS_BYTES:
                 return merged, False
             payload_text = b"".join(chunks).decode("utf-8")
         except (OSError, UnicodeDecodeError):
             return merged, False
+        finally:
+            if dir_fd >= 0:
+                try:
+                    os.close(dir_fd)
+                except OSError:
+                    pass
+            if fd >= 0:
+                try:
+                    os.close(fd)
+                except OSError:
+                    pass
     if payload_text is None:
         return merged, False
     try:
@@ -185,7 +219,7 @@ def _load_runtime_bindings_override(environ: Optional[Mapping[str, str]]) -> tup
     if type(parsed) is not dict:
         return merged, False
     for key, value in parsed.items():
-        if key not in MODEL_BINDINGS:
+        if type(key) is not str or key not in MODEL_BINDINGS:
             return dict(CURRENT_MODEL_BINDINGS), False
         if value is not None:
             if type(value) is not str or not value.strip() or len(value.strip()) > 256:
@@ -594,7 +628,7 @@ class SettingsService:
                     raise SettingsConflict("stale Settings revision")
             return self._commit(store, config, registry, expected_revision)
 
-    def _commit(self, store, config, registry, expected_revision):
+    def _commit(self, store, config, registry, expected_revision, *, environ=None):
         try:
             rules = capture_zone_rules(config["timezone_id"])
         except ValueError as exc:
@@ -609,7 +643,8 @@ class SettingsService:
              "outcome": "committed"}, component="settings")
         provider_rows = store.read_provider_credentials()
         result = self._present(
-            expected_revision + 1, config, registry, provider_rows=provider_rows
+            expected_revision + 1, config, registry,
+            provider_rows=provider_rows, environ=environ
         )
         try:
             store.write_control_audited("settings_public", CONTROL_KEY,
@@ -625,7 +660,7 @@ class SettingsService:
             raise
         return result
 
-    def record_model_approval(self, review, *, expected_revision):
+    def record_model_approval(self, review, *, expected_revision, environ=None):
         """Persist a revision-bound TP44 review result; no public API or call enablement.
 
         TP44 must verify the referenced real-article, provider, cost and PI
@@ -638,34 +673,55 @@ class SettingsService:
         gate_names = {"real_article_pass_ref", "price_pass_ref", "capability_pass_ref",
                       "adapter_pass_ref", "budget_pass_ref", "grounding_pass_ref",
                       "citation_pass_ref", "pi_pass_ref"}
+
         def valid_digest(value):
-            return isinstance(value, str) and re.fullmatch(r"[0-9a-f]{64}", value) is not None
+            return type(value) is str and re.fullmatch(r"[0-9a-f]{64}", value) is not None
+
+        def valid_safe_str(value, *, max_len=256):
+            return (
+                type(value) is str
+                and bool(value.strip())
+                and len(value.strip()) <= max_len
+                and not _has_unsafe_binding_chars(value)
+            )
+
         def valid_gate(value):
-            return (isinstance(value, dict)
+            return (type(value) is dict
+                    and all(type(k) is str for k in value)
                     and set(value) == {"verdict", "artifact_sha256", "reference"}
-                    and value["verdict"] == "PASS"
+                    and type(value["verdict"]) is str and value["verdict"] == "PASS"
                     and valid_digest(value["artifact_sha256"])
-                    and isinstance(value["reference"], str) and bool(value["reference"]))
-        approval = review.get("approval_event") if isinstance(review, dict) else None
-        if (not isinstance(review, dict) or set(review) != required
+                    and valid_safe_str(value["reference"]))
+
+        runtime_bindings, has_override = _load_runtime_bindings_override(environ)
+        expected_bindings = runtime_bindings if has_override else CURRENT_MODEL_BINDINGS
+        approval = review.get("approval_event") if type(review) is dict else None
+        bindings = review.get("bindings") if type(review) is dict else None
+        if (type(review) is not dict
+                or not all(type(k) is str for k in review)
+                or set(review) != required
+                or type(review.get("decision")) is not str
                 or review.get("decision") != "approved"
                 or type(review.get("reviewed_settings_revision")) is not int
                 or review["reviewed_settings_revision"] != expected_revision
-                or not isinstance(review.get("approval_ref"), str) or not review["approval_ref"]
-                or not isinstance(approval, dict)
+                or not valid_safe_str(review.get("approval_ref"))
+                or type(approval) is not dict
+                or not all(type(k) is str for k in approval)
                 or set(approval) != {"review_stage", "verdict", "reviewed_settings_revision",
                                      "approval_ref", "report_sha256"}
-                or approval["review_stage"] != "TP44"
-                or approval["verdict"] != "PASS"
+                or type(approval["review_stage"]) is not str or approval["review_stage"] != "TP44"
+                or type(approval["verdict"]) is not str or approval["verdict"] != "PASS"
+                or type(approval["reviewed_settings_revision"]) is not int
                 or approval["reviewed_settings_revision"] != expected_revision
+                or type(approval["approval_ref"]) is not str
                 or approval["approval_ref"] != review["approval_ref"]
                 or not valid_digest(approval["report_sha256"])
                 or any(not valid_gate(review.get(key)) for key in gate_names)
-                or not isinstance(review.get("bindings"), dict)
-                or set(review["bindings"]) != MODEL_BINDINGS
-                or any(not isinstance(value, str) or not value
-                       for value in review["bindings"].values())
-                or review["bindings"] != CURRENT_MODEL_BINDINGS):
+                or type(bindings) is not dict
+                or not all(type(k) is str for k in bindings)
+                or set(bindings) != MODEL_BINDINGS
+                or any(not valid_safe_str(value) for value in bindings.values())
+                or bindings != expected_bindings):
             raise SettingsValidationError({"model_review": "complete_current_review_required"})
         with self._open() as store:
             try:
@@ -681,18 +737,21 @@ class SettingsService:
                 raise SettingsConflict("model review transition already recorded")
             registry["revision"] += 1
             registry["change_ref"] = review["approval_ref"]
-            registry["current_bindings"] = dict(review["bindings"])
-            registry["entries"][0]["bindings"] = dict(review["bindings"])
+            registry["current_bindings"] = dict(bindings)
+            registry["entries"][0]["bindings"] = dict(bindings)
             registry["entries"][0]["approval_status"] = "approved"
             registry["entries"][0]["approval_ref"] = review["approval_ref"]
             registry["entries"][0]["review_evidence"] = {
                 key: review[key] for key in required - {"decision", "bindings"}}
-            return self._commit(store, config, registry, expected_revision)
+            return self._commit(store, config, registry, expected_revision, environ=environ)
 
     def record_model_binding_change(self, binding, value, *, reason_ref, expected_revision):
         """Record a relevant provider/model evidence change and stale its approval."""
-        if (binding not in MODEL_BINDINGS or not isinstance(value, str) or not value
-                or not isinstance(reason_ref, str) or not reason_ref):
+        if (type(binding) is not str or binding not in MODEL_BINDINGS
+                or type(value) is not str or not value.strip() or len(value.strip()) > 256
+                or _has_unsafe_binding_chars(value)
+                or type(reason_ref) is not str or not reason_ref.strip()
+                or _has_unsafe_binding_chars(reason_ref)):
             raise SettingsValidationError({"model_binding": "revision_and_reason_required"})
         with self._open() as store:
             try:

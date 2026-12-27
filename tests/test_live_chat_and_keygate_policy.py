@@ -657,6 +657,7 @@ class LiveChatRuntimeTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(base_hash, exact_hash)
 
     def test_runtime_bindings_override_checks_owner_uid(self):
+        import stat as _stat
         from src.settings import MODEL_BINDINGS, _load_runtime_bindings_override
         with tempfile.TemporaryDirectory(prefix="tp-bind-uid-") as bdir:
             bfile = Path(bdir) / "bindings.json"
@@ -664,16 +665,29 @@ class LiveChatRuntimeTests(unittest.IsolatedAsyncioTestCase):
             os.chmod(bfile, 0o600)
             _, ok_loaded = _load_runtime_bindings_override({"TECHPULSE_RUNTIME_MODEL_BINDINGS_FILE": str(bfile)})
             self.assertTrue(ok_loaded)
+            real_lstat = os.lstat(bfile)
             fake_stat = os.stat_result(
-                (os.lstat(bfile).st_mode, os.lstat(bfile).st_ino, os.lstat(bfile).st_dev,
-                 1, os.geteuid() + 1234, 0, os.lstat(bfile).st_size, 0, 0, 0)
+                (real_lstat.st_mode, real_lstat.st_ino, real_lstat.st_dev,
+                 1, os.geteuid() + 1234, 0, real_lstat.st_size, 0, 0, 0)
             )
             with patch("src.settings.os.lstat", side_effect=lambda p: fake_stat if Path(p) == bfile else os.stat(p)):
                 _, rejected = _load_runtime_bindings_override({"TECHPULSE_RUNTIME_MODEL_BINDINGS_FILE": str(bfile)})
             self.assertFalse(rejected)
-            with patch("src.settings.os.fstat", return_value=fake_stat):
+            real_fstat = os.fstat
+            leaf_checked = 0
+
+            def _fake_leaf_fstat(fd):
+                nonlocal leaf_checked
+                st = real_fstat(fd)
+                if _stat.S_ISREG(st.st_mode):
+                    leaf_checked += 1
+                    return fake_stat
+                return st
+
+            with patch("src.settings.os.fstat", side_effect=_fake_leaf_fstat):
                 _, rejected_fstat = _load_runtime_bindings_override({"TECHPULSE_RUNTIME_MODEL_BINDINGS_FILE": str(bfile)})
             self.assertFalse(rejected_fstat)
+            self.assertGreaterEqual(leaf_checked, 1)
 
     def test_verifier_rejects_fabricated_claim_wrong_publisher_and_cf_chars(self):
         cite = _cite_full(self.unit_a, 0)
