@@ -558,3 +558,37 @@ test('TP40/WCAG: auth modal focus trap, volatile MFA secret clearing on close, a
   assert.equal(r.elements.get('auth-mfa-uri').textContent, '');
   assert.equal(r.elements.get('auth-mfa-pending-panel').classList.contains('hidden'), true);
 });
+
+test('PR A: unauthenticated 401 under active sole-admin auth opens Sign In modal instead of API key prompt', async () => {
+  let prompted = false;
+  const r = createRuntime(async (url) => {
+    if (url === '/auth/status') {
+      return jsonReply(200, {
+        security_acceptance_active: true,
+        setup_open: false,
+        account_configured: true,
+        authenticated: false,
+        mfa_enabled: true,
+        transport: { allowed: true, private_http_mode: false, transport_warning: '' },
+      });
+    }
+    if (url === '/api/episodes') {
+      return jsonReply(401, { detail: 'Unauthorized: sole-admin session required' });
+    }
+    return jsonReply(200, {});
+  }, {
+    promptAnswer: 'should-never-be-asked',
+  });
+  r.context.window.prompt = () => {
+    prompted = true;
+    return 'should-never-be-asked';
+  };
+
+  await r.context.TechPulse.auth.initAuth();
+  assert.equal(r.context.TechPulse.auth.isSessionAuthActive(), false);
+  const res = await r.context.TechPulse.api.apiFetch('/api/episodes', { suppressErrorBanner: true });
+  assert.equal(res.status, 401);
+  assert.equal(prompted, false);
+  assert.equal(r.elements.get('auth-modal').classList.contains('hidden'), false);
+  assert.equal(r.elements.get('auth-login-panel').classList.contains('hidden'), false);
+});
