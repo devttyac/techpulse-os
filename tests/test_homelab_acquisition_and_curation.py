@@ -1597,6 +1597,71 @@ class Round2RegressionTests(unittest.IsolatedAsyncioTestCase):
                 )
             self.assertFalse(snap.history_complete)
 
+    def test_r3_redos_gzip_member_cap_opacity_and_decoding_match(self):
+        import time
+        from src.acquisition.homelab_fetch import (
+            _MAX_GZIP_MEMBERS,
+            _neutralize_untrusted_text,
+            _safe_decompress,
+            _style_hides_element,
+        )
+
+        # R3-D4-01: linear time on adversarial 50KB CSS inputs
+        t0 = time.monotonic()
+        self.assertFalse(_style_hides_element("/* " * 10000 + "a"))
+        self.assertFalse(_style_hides_element("opacity: 0." + "0" * 5000 + "x"))
+        self.assertLess(time.monotonic() - t0, 0.2)
+
+        # CR-R3-NOTE-001: opacity < 0.05 hidden, 0.25 preserved
+        self.assertTrue(_style_hides_element("opacity: 0.04"))
+        self.assertTrue(_style_hides_element("opacity: 0.001"))
+        self.assertFalse(_style_hides_element("opacity: 0.25"))
+
+        # R3-INFO-01: linear neutralization on repeated unclosed tag
+        t1 = time.monotonic()
+        cleaned = _neutralize_untrusted_text("<untrusted_web_content" * 5000)
+        self.assertLess(time.monotonic() - t1, 0.2)
+        self.assertNotIn("<", cleaned)
+        self.assertNotIn(">", cleaned)
+        self.assertNotIn("untrusted_web_content", cleaned.lower())
+
+        # CR-R3-001: reject > _MAX_GZIP_MEMBERS concatenated empty gzip members
+        empty_member = gzip.compress(b"")
+        bomb_members = empty_member * (_MAX_GZIP_MEMBERS + 1)
+        with self.assertRaises(FetchFailure) as gz_ctx:
+            _safe_decompress(bomb_members, "gzip", 1024 * 1024)
+        self.assertEqual(gz_ctx.exception.reason, "invalid_response")
+
+        # R3-INFO-02: reject mismatched unit.acquisition.decoding
+        unit, status = extract_homelab_source_unit(
+            REAL_WIRE_BLOG_FIXTURE,
+            "https://infra.example.org/postgres-upgrades",
+            encoding="utf-8",
+        )
+        self.assertEqual(status, "admitted")
+        bad_dec_unit = build_source_unit(
+            article_id=unit.article_id,
+            source_kind=unit.source_kind,
+            unit_scope=unit.unit_scope,
+            blocks=unit.blocks,
+            publication=unit.publication,
+            acquisition=AcquisitionRecipe(
+                mode=unit.acquisition.mode,
+                client=unit.acquisition.client,
+                configuration_revision=unit.acquisition.configuration_revision,
+                raw_representation_sha256=unit.acquisition.raw_representation_sha256,
+                decoding="utf8",
+                safe_header_evidence=unit.acquisition.safe_header_evidence,
+                extraction_policy_revision=unit.acquisition.extraction_policy_revision,
+                members=unit.acquisition.members,
+            ),
+            completion=unit.completion,
+        )
+        with StateStore.create(self.root / "state_dec") as store:
+            ev = EvidenceStore(store)
+            with self.assertRaises(ValueError):
+                ev.save_homelab_unit(bad_dec_unit, REAL_WIRE_BLOG_FIXTURE, environ=HOMELAB_ENABLED_ENV)
+
 
 if __name__ == "__main__":
     unittest.main()

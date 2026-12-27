@@ -211,6 +211,7 @@ class EvidenceStore:
             or re_unit.completion.represented_body_sha256 != unit.completion.represented_body_sha256
             or re_unit.completion.checks != unit.completion.checks
             or re_unit.completion.decision_id != unit.completion.decision_id
+            or re_unit.acquisition.decoding != unit.acquisition.decoding
         ):
             raise ValueError("source admission denied: raw_reverification_mismatch")
 
