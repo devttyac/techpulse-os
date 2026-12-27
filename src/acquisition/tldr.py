@@ -1,7 +1,8 @@
-"""TP07 discovery: offline fixture parser and bounded live TLDR pilot adapter.
+"""TP07 discovery: offline fixture parser and bounded live TLDR adapter.
 
-Live discovery fetches only approved TLDR issue indexes (``ai`` and ``infosec``
-by default via ``TECHPULSE_TLDR_DISCOVERY=pilot``) and returns
+Live discovery fetches approved TLDR issue indexes (``ai``/``infosec`` pilot
+by default via ``TECHPULSE_TLDR_DISCOVERY=pilot``; set ``all`` to explicitly
+opt in to all 6 editions or ``disabled`` to fail closed) and returns
 ``discovery_only`` candidates. It never fetches publisher articles or bypasses
 TP08–TP11 SourceUnit admission.
 """
@@ -243,10 +244,10 @@ def _resolve_active_editions(enabled_editions):
             edition(item)
         return selected
     mode = os.environ.get("TECHPULSE_TLDR_DISCOVERY", "pilot").strip().lower()
-    if mode == "pilot":
-        return PILOT_EDITION_IDS
     if mode == "all":
         return EDITION_IDS
+    if mode == "pilot":
+        return PILOT_EDITION_IDS
     # "disabled" or any unrecognized value fails closed.
     return ()
 
