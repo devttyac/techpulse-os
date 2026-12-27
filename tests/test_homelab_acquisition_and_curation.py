@@ -1612,27 +1612,52 @@ class Round2RegressionTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(_style_hides_element("opacity: 0." + "0" * 5000 + "x"))
         self.assertLess(time.monotonic() - t0, 0.2)
 
-        # CR-R3-NOTE-001: opacity < 0.05 hidden, 0.25 preserved
+        # CR-R3-NOTE-001 & R4-INFO-01: opacity < 0.05 (including negative clamped to 0) hidden, 0.25 preserved
         self.assertTrue(_style_hides_element("opacity: 0.04"))
         self.assertTrue(_style_hides_element("opacity: 0.001"))
+        self.assertTrue(_style_hides_element("opacity: -0.1"))
         self.assertFalse(_style_hides_element("opacity: 0.25"))
 
-        # R3-INFO-01: linear neutralization on repeated unclosed tag
+        # D2-PI-01 / CR-R3-002: hiding rules past 8.2KB of CSS padding must not bypass
+        t_pad = time.monotonic()
+        self.assertTrue(_style_hides_element("x:1;" * 2200 + "display:none"))
+        self.assertLess(time.monotonic() - t_pad, 0.1)
+
+        # CR-R3-003: numeric scale/scaleX/scaleY zero checks without false positives
+        for hiding_transform in (
+            "transform: scale(0.00)",
+            "transform: scale(0, 0.0)",
+            "transform: scale(0.0, 0)",
+            "transform: scaleX(0)",
+            "transform: scaleY(0.0)",
+            "transform: translateX(0) scale(0)",
+        ):
+            with self.subTest(transform=hiding_transform):
+                self.assertTrue(_style_hides_element(hiding_transform))
+        for visible_transform in (
+            "transform: scale(1, 1)",
+            "filter: grayscale(0)",
+        ):
+            with self.subTest(transform=visible_transform):
+                self.assertFalse(_style_hides_element(visible_transform))
+
+        # R3-INFO-01 & R4-D4-01: linear neutralization on 20k repeated unclosed tag
         t1 = time.monotonic()
-        cleaned = _neutralize_untrusted_text("<untrusted_web_content" * 5000)
+        cleaned = _neutralize_untrusted_text("<untrusted_web_content" * 20000)
         self.assertLess(time.monotonic() - t1, 0.2)
         self.assertNotIn("<", cleaned)
         self.assertNotIn(">", cleaned)
         self.assertNotIn("untrusted_web_content", cleaned.lower())
 
-        # CR-R3-001: reject > _MAX_GZIP_MEMBERS concatenated empty gzip members
+        # CR-R3-001 & CR-R3-NOTE-003: exact _MAX_GZIP_MEMBERS passes; +1 rejected
         empty_member = gzip.compress(b"")
+        self.assertEqual(_safe_decompress(empty_member * _MAX_GZIP_MEMBERS, "gzip", 1024 * 1024), b"")
         bomb_members = empty_member * (_MAX_GZIP_MEMBERS + 1)
         with self.assertRaises(FetchFailure) as gz_ctx:
             _safe_decompress(bomb_members, "gzip", 1024 * 1024)
         self.assertEqual(gz_ctx.exception.reason, "invalid_response")
 
-        # R3-INFO-02: reject mismatched unit.acquisition.decoding
+        # R3-INFO-02 & CR-R3-NOTE-003: reject mismatched unit.acquisition.decoding
         unit, status = extract_homelab_source_unit(
             REAL_WIRE_BLOG_FIXTURE,
             "https://infra.example.org/postgres-upgrades",
@@ -1659,7 +1684,7 @@ class Round2RegressionTests(unittest.IsolatedAsyncioTestCase):
         )
         with StateStore.create(self.root / "state_dec") as store:
             ev = EvidenceStore(store)
-            with self.assertRaises(ValueError):
+            with self.assertRaisesRegex(ValueError, "raw_reverification_mismatch"):
                 ev.save_homelab_unit(bad_dec_unit, REAL_WIRE_BLOG_FIXTURE, environ=HOMELAB_ENABLED_ENV)
 
 

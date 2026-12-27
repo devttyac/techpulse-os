@@ -81,13 +81,11 @@ _INSTANT_RE = re.compile(
 _NAIVE_DT_RE = re.compile(r"\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(?:\.\d+)?\Z")
 _CHARSET_RE = re.compile(r"(?:^|;)\s*charset=([A-Za-z0-9._-]+)", re.IGNORECASE)
 _XML_DECL_RE = re.compile(r"^\s*<\?xml[^>]*\?>", re.IGNORECASE)
-_MAX_STYLE_ATTR_CHARS = 8192
 _MAX_GZIP_MEMBERS = 64
 _CSS_UNIT_RE = re.compile(r"([+-]?(?:\d+(?:\.\d+)?|\.\d+))(px|pt|em|rem|%)?\Z", re.IGNORECASE)
 _MD_IMAGE_RE = re.compile(r"!\[[^\]]*\]\([^)]*\)")
 _MD_REF_IMAGE_RE = re.compile(r"!\[[^\]]*\]\[[^\]]*\]")
 _MD_LINK_RE = re.compile(r"\[([^\]]*)\]\([^)]*\)")
-_HTML_TAG_RE = re.compile(r"</?[A-Za-z!/?][^>]*>")
 _SPECIAL_DELIM_RE = re.compile(
     r"<\|[^|]*\|>|\[/?INST\]|<</?SYS>>",
     re.IGNORECASE,
@@ -224,6 +222,41 @@ def _clean_text(text: str) -> str:
     return _SPACE_RE.sub(" ", "".join(chars)).strip()
 
 
+def _strip_html_tags_linear(text: str) -> str:
+    """Strip <tag ...> spans in a single linear O(n) pass using str.find."""
+    if "<" not in text:
+        return text
+    out: list[str] = []
+    i = 0
+    length = len(text)
+    while i < length:
+        pos = text.find("<", i)
+        if pos < 0:
+            out.append(text[i:])
+            break
+        if pos + 1 < length:
+            nxt = text[pos + 1]
+            is_tag_start = (
+                ("a" <= nxt <= "z")
+                or ("A" <= nxt <= "Z")
+                or nxt in ("/", "!", "?")
+            )
+        else:
+            is_tag_start = False
+        if not is_tag_start:
+            out.append(text[i : pos + 1])
+            i = pos + 1
+            continue
+        end = text.find(">", pos + 1)
+        if end < 0:
+            out.append(text[i:])
+            break
+        out.append(text[i:pos])
+        out.append(" ")
+        i = end + 1
+    return "".join(out)
+
+
 def _neutralize_untrusted_text(text: str) -> str:
     """Apply NFKC, strip Markdown images/exfil links, HTML tags, and PI delimiters."""
     cleaned = _clean_text(text)
@@ -236,7 +269,7 @@ def _neutralize_untrusted_text(text: str) -> str:
         prev = cleaned
         cleaned = _SPECIAL_DELIM_RE.sub(" ", cleaned)
         cleaned = _UNCLOSED_DELIM_RE.sub(" ", cleaned)
-        cleaned = _HTML_TAG_RE.sub(" ", cleaned)
+        cleaned = _strip_html_tags_linear(cleaned)
         if cleaned == prev:
             break
     cleaned = cleaned.replace("<", " ").replace(">", " ")
@@ -580,24 +613,55 @@ def _parse_html_safe(html_text: str) -> Any | None:
 
 
 def _strip_css_comments_linear(style: str) -> str:
-    """Strip /* ... */ CSS comments in linear O(n) time within _MAX_STYLE_ATTR_CHARS."""
-    text = style[:_MAX_STYLE_ATTR_CHARS]
-    if "/*" not in text:
-        return text
+    """Strip /* ... */ CSS comments in linear O(n) time across the full style attribute."""
+    if "/*" not in style:
+        return style
     out: list[str] = []
     pos = 0
-    length = len(text)
+    length = len(style)
     while pos < length:
-        start = text.find("/*", pos)
+        start = style.find("/*", pos)
         if start < 0:
-            out.append(text[pos:])
+            out.append(style[pos:])
             break
-        out.append(text[pos:start])
-        end = text.find("*/", start + 2)
+        out.append(style[pos:start])
+        end = style.find("*/", start + 2)
         if end < 0:
             break
         pos = end + 2
     return "".join(out)
+
+
+def _transform_hides_element(val: str) -> bool:
+    """Return True if a CSS transform contains scale/scaleX/scaleY with a zero factor."""
+    lowered = val.lower()
+    length = len(lowered)
+    for name in ("scalex(", "scaley(", "scale("):
+        start = 0
+        name_len = len(name)
+        while start < length:
+            idx = lowered.find(name, start)
+            if idx < 0:
+                break
+            if idx > 0 and (lowered[idx - 1].isalnum() or lowered[idx - 1] in "-_"):
+                start = idx + name_len
+                continue
+            close = lowered.find(")", idx + name_len)
+            if close < 0:
+                break
+            args_str = lowered[idx + name_len : close]
+            for arg in args_str.split(","):
+                token = arg.strip()
+                if not token:
+                    continue
+                try:
+                    num = float(token)
+                except ValueError:
+                    continue
+                if math.isfinite(num) and num == 0.0:
+                    return True
+            start = close + 1
+    return False
 
 
 def _strip_css_important(value: str) -> str:
@@ -631,7 +695,7 @@ def _style_hides_element(style: str) -> bool:
                 num = float(val)
             except ValueError:
                 continue
-            if math.isfinite(num) and 0.0 <= num < 0.05:
+            if math.isfinite(num) and num < 0.05:
                 return True
         elif prop == "font-size":
             m = _CSS_UNIT_RE.match(val)
@@ -642,8 +706,7 @@ def _style_hides_element(style: str) -> bool:
                 except ValueError:
                     pass
         elif prop == "transform":
-            compact = "".join(val.split())
-            if "scale(0)" in compact or "scale(0.0)" in compact or "scale(0,0)" in compact or "scale(0.0,0.0)" in compact:
+            if _transform_hides_element(val):
                 return True
         elif prop == "clip-path":
             compact = "".join(val.split())
