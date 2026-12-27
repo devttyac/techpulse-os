@@ -256,26 +256,68 @@ def test_audio_export_and_health_routes_require_the_key_or_an_admin_session():
     _run(go())
 
 
-def test_cookie_session_authorizes_only_safe_audio_reads_never_api_routes():
+def test_cookie_session_cutover_and_csrf_origin_enforcement():
+    class _BState:
+        account_present = True
+        marker_state = "closed"
+
     class _Service:
         def __init__(self, _root):
             pass
 
+        def bootstrap_state(self):
+            return _BState()
+
         def validate_session(self, token):
-            return (object(), "csrf") if token == "good" else None
+            return (object(), "csrf-tok-1") if token == "good" else None
 
     async def go():
+        # When security acceptance is inactive, session cookie is rejected everywhere.
         with _env(TEST_KEY), patch.object(app_main, "AdminAuthService", _Service), patch.object(
+                app_main, "is_security_acceptance_active", return_value=False):
+            async with _client() as c:
+                good = {app_main.SESSION_COOKIE_NAME: "good"}
+                assert (await c.get("/audio/ep-424242.mp3", cookies=good)).status_code == 401
+                assert (await c.get("/api/episodes", cookies=good)).status_code == 401
+
+        # When security acceptance is active, valid session authorizes safe reads on /audio/* and /api/*,
+        # forged cookie fails 401, and mutating /api/* requires matching Origin + X-CSRF-Token.
+        with _env(TEST_KEY), patch.dict(os.environ, {"HOST_URL": "https://app.example.test"}, clear=False), patch.object(
+                app_main, "AdminAuthService", _Service), patch.object(
                 app_main, "is_security_acceptance_active", return_value=True):
             async with _client() as c:
                 good = {app_main.SESSION_COOKIE_NAME: "good"}
                 forged = {app_main.SESSION_COOKIE_NAME: "forged"}
-                # Only the media route accepts the session cookie, and only for safe reads.
                 assert (await c.get("/audio/ep-424242.mp3", cookies=good)).status_code == 404
                 assert (await c.get("/audio/ep-424242.mp3", cookies=forged)).status_code == 401
-                assert (await c.get("/api/source-health", cookies=good)).status_code == 401
-                assert (await c.get("/api/episodes", cookies=good)).status_code == 401
-                assert (await c.post("/api/refresh", cookies=good, json={})).status_code == 401
+                assert (await c.get("/api/source-health", cookies=good)).status_code == 200
+                assert (await c.get("/api/episodes", cookies=good)).status_code == 200
+                assert (await c.get("/api/episodes", cookies=forged)).status_code == 401
+                # Mutating request without Origin or CSRF fails closed with 403.
+                assert (await c.post("/api/refresh", cookies=good, json={})).status_code == 403
+                assert (await c.post(
+                    "/api/refresh",
+                    cookies=good,
+                    headers={"Origin": "https://app.example.test"},
+                    json={},
+                )).status_code == 403
+                assert (await c.post(
+                    "/api/refresh",
+                    cookies=good,
+                    headers={"X-CSRF-Token": "csrf-tok-1"},
+                    json={},
+                )).status_code == 403
+                # Valid Origin + CSRF passes auth (may return 503 if run_coordinator is uninitialized).
+                authed_post = await c.post(
+                    "/api/refresh",
+                    cookies=good,
+                    headers={
+                        "Origin": "https://app.example.test",
+                        "X-CSRF-Token": "csrf-tok-1",
+                    },
+                    json={},
+                )
+                assert authed_post.status_code not in (401, 403), authed_post.text
     _run(go())
 
 
@@ -315,7 +357,7 @@ def main():
         test_key_set_non_ascii_header_is_rejected_not_crashed,
         test_healthz_open_in_both_modes,
         test_audio_export_and_health_routes_require_the_key_or_an_admin_session,
-        test_cookie_session_authorizes_only_safe_audio_reads_never_api_routes,
+        test_cookie_session_cutover_and_csrf_origin_enforcement,
         test_every_api_route_requires_auth,
     ]
     failures = 0
