@@ -54,6 +54,9 @@ TECHPULSE_DATA_DIR=techpulse_data
 # Optional initial schedule seed for authorized new-state initialization
 CRON_SCHEDULE=0 6 * * *
 
+# Deployment profile: homelab (default; direct GEMINI_API_KEY allowed) or public (requires llm-keygate + API_SECRET_KEY)
+TECHPULSE_DEPLOYMENT_PROFILE=homelab
+
 # Installation-owned secrets (inject via OS/.env; keep outside retained storage)
 API_SECRET_KEY=
 GEMINI_API_KEY=
@@ -61,6 +64,12 @@ OPENROUTER_API_KEY=
 TECHPULSE_BOOTSTRAP_TOKEN=
 TECHPULSE_MFA_ENCRYPTION_KEY=
 TECHPULSE_PROVIDER_KEY_ENCRYPTION_KEY=
+
+# Optional Wave 2 fail-closed evaluation/pin receipt files (0600, canonical resolved paths, non-symlink)
+TECHPULSE_CHAT_T57_RECEIPT_FILE=
+TECHPULSE_GENERATION_T57_RECEIPT_FILE=
+TECHPULSE_TTS_PIN_RECEIPT_FILE=
+TECHPULSE_TTS_EXPECTED_WHEEL_SHA256=
 ```
 
 **Ports, Storage, and Transport Policy:**
@@ -75,7 +84,7 @@ TECHPULSE_PROVIDER_KEY_ENCRYPTION_KEY=
 - **Generate and set a key:** run `openssl rand -hex 32`, then put the output in `.env` as `API_SECRET_KEY=<value>` and restart with `docker compose up -d --build`.
 - **Leave it blank for read-only mode:** the app still starts and serves `GET` requests, but every other `/api/*` request (settings changes, refresh, chat, export) is rejected with `401`. The startup log prints a `READ-ONLY mode` warning naming the variable.
 - **First use in the web interface:** when `API_SECRET_KEY` is configured and sole-admin session auth is not active, the app prompts for the API key and sends it as `X-API-Key` (see Section 11 for sole-admin session/MFA UI and `security_acceptance_active` gating). If the server rejects a stored key, the app clears it and prompts again.
-- **Not covered here:** `/healthz` stays open for the Docker health check. `/audio/{filename}` follows the same gate as `/api/*`: when `API_SECRET_KEY` is set it needs the `X-API-Key` header or, for safe reads on this route only, a valid sole-admin session cookie (browser audio elements cannot send custom headers; the cookie never authorizes `/api/*`). When `API_SECRET_KEY` is unset (read-only local mode) safe `GET`s pass without credentials, exactly like `GET /api/*`; set the key for any shared deployment. `/feed.xml` is retired and serves nothing.
+- **Not covered here:** `/healthz` stays open for the Docker health check. `/audio/{filename}` supports `GET` and `HEAD` (including byte-range `206 Partial Content`) and follows the same gate as `/api/*`: when `API_SECRET_KEY` is set, the web UI automatically exchanges `X-API-Key` at `POST /api/audio-session` for a short-lived `HttpOnly` `Path=/audio/` cookie (`techpulse_audio_session`, `SameSite=Lax`, `Secure` unless `TECHPULSE_PRIVATE_HTTP_OPT_IN=1` over private HTTP) so native `<audio>` elements play without sending custom headers; a valid sole-admin session cookie is also accepted for safe reads on `/audio/{filename}` only (neither cookie ever authorizes `/api/*`). When `API_SECRET_KEY` is unset (read-only local mode), safe `GET`/`HEAD` requests pass without credentials, exactly like `GET /api/*`; set the key for any shared deployment. Static CSS and JS assets under `/static/*.css` and `/static/*.js` send `Cache-Control: no-cache` so container updates take effect without stale browser caches. `/feed.xml` is retired and serves nothing.
 - **Never commit the key.** Keep it in `.env`, which is excluded from version control.
 
 ### Step 3: Validate Preflight & Launch Container
@@ -157,6 +166,34 @@ services:
 - **Bind mount in place of the named volume.** Set `TECHPULSE_DATA_DIR` to an absolute host directory path (for backups or inspection). Create the directory first and ensure the container user can write to it.
 
 **Tradeoff:** with `pull_policy: build`, every `up` performs a build and therefore depends on the git host being reachable. A host reboot is not affected, because `restart: always` restarts the container from the existing image without building.
+
+### Pre-Built GHCR Image (Recommended for Dockge / Compose Hosts)
+To avoid local build caching issues and slow rebuilds, pull the signed multi-arch (`linux/amd64` and `linux/arm64`) image published to GitHub Container Registry:
+
+```yaml
+services:
+  techpulse-os:
+    image: ghcr.io/devttyac/techpulse-os:latest
+    container_name: techpulse-os
+    restart: always
+    ports:
+      - "${PORT:-8088}:${TECHPULSE_LISTEN_PORT:-8000}"
+    environment:
+      - TZ=Asia/Singapore
+      - HOST_URL=${HOST_URL}
+      - TECHPULSE_DEPLOYMENT_PROFILE=${TECHPULSE_DEPLOYMENT_PROFILE:-homelab}
+      - TECHPULSE_PRIVATE_HTTP_OPT_IN=${TECHPULSE_PRIVATE_HTTP_OPT_IN:-0}
+      - TRUSTED_PROXIES=${TRUSTED_PROXIES:-}
+      - CRON_SCHEDULE=${CRON_SCHEDULE:-0 6 * * *}
+      - STORAGE_DIR=/app/data
+      - API_SECRET_KEY=${API_SECRET_KEY:-}
+      - GEMINI_API_KEY=${GEMINI_API_KEY:-}
+      - TECHPULSE_AUTH_SECURITY_ACCEPTED=${TECHPULSE_AUTH_SECURITY_ACCEPTED:-false}
+    volumes:
+      - ${TECHPULSE_DATA_DIR:-/path/on/host/techpulse-data}:/app/data
+```
+
+When using `ghcr.io/devttyac/techpulse-os:latest` on a private repository/package, authenticate the Docker host to GHCR first (`docker login ghcr.io`); when the repository and package are public, pulls work anonymously.
 
 ---
 
@@ -668,9 +705,14 @@ All 19 entries in `requirements.txt` are exact-pinned (`==`) and verified agains
 
 ---
 
-## 13. Optional Key Isolation with `devttyac/llm-keygate`
+## 13. Key Isolation Policy & `devttyac/llm-keygate`
 
-TechPulse OS can optionally route its modern `httpx` chat provider adapters (`src/chat/providers.py`) through a host-local [`devttyac/llm-keygate`](https://github.com/devttyac/llm-keygate) proxy so raw Gemini and OpenRouter API keys never enter the container environment or application process.
+Wave 2 introduces `TECHPULSE_DEPLOYMENT_PROFILE` to separate private homelab deployments from public deployments:
+
+- **`TECHPULSE_DEPLOYMENT_PROFILE=homelab` (default):** Allows direct `GEMINI_API_KEY` (and `API_SECRET_KEY`) in `.env` without running `llm-keygate`. Suitable only for single-owner private homelab deployments.
+- **`TECHPULSE_DEPLOYMENT_PROFILE=public`:** Requires `TECHPULSE_LLM_KEYGATE_ENABLED=1`, a validated loopback keygate URL, a `0600` (or `0440`/`0400`, never group-writable/world-accessible) caller token file, blank raw `GEMINI_API_KEY`/`OPENROUTER_API_KEY` env vars, and a non-empty `API_SECRET_KEY`. Invalid profile values fail closed.
+
+TechPulse OS can route its modern `httpx` chat provider adapters (`src/chat/providers.py`) through a host-local [`devttyac/llm-keygate`](https://github.com/devttyac/llm-keygate) proxy so raw Gemini and OpenRouter API keys never enter the container environment or application process.
 
 ### Scope & Precedence
 - **Applies to:** `httpx` chat provider adapters (`src/provider_keys.py`, `src/chat/providers.py`) and Settings credential status (`src/settings.py`).
@@ -705,3 +747,22 @@ docker compose -f docker-compose.yml -f docker-compose.keygate.yml up -d --build
    ```
 2. `deploy/llm-keygate/routes.techpulse.json` already enables `"caller_token_file": "techpulse.token"` on both routes by default (matching `docker-compose.keygate.yml`); confirm it matches the enrolled token filename and reload `llm-keygate`.
 3. `docker-compose.keygate.yml` mounts `${TECHPULSE_LLM_KEYGATE_CALLER_TOKEN_HOST_PATH:-/etc/llm-keygate/callers/techpulse.token}` read-only to `/run/secrets/llm_keygate_caller.token`. TechPulse rejects symlinked files or ancestor dirs, group-writable or world-accessible permissions (`st_mode & 0o027 != 0`), files `> 4096` bytes, non-ASCII/control chars, or tokens `< 32` chars; strips at most one trailing LF/CRLF; sends `Authorization: Bearer <token>` only to the validated `127.0.0.1` keygate route; and redacts `caller_token` from `repr()`. A caller token file is mandatory whenever a keygate provider URL is configured (empty or missing token fails closed with `keygate_caller_token_required`).
+
+---
+
+## 14. Wave 2 Fail-Closed Generation, Chat & Audio Receipts
+
+Wave 2 wires live chat (`src/chat/runtime.py`), episode generation (`src/generation/runtime.py`), and measured `edge-tts==7.4.2` audio rendering without forging human-frozen gold evaluation receipts or non-synthetic TTS pin receipts. Until valid receipts are supplied, affected flows fail closed cleanly instead of fabricating ungrounded output.
+
+| Environment Variable | Purpose |
+|---|---|
+| `TECHPULSE_CHAT_T57_RECEIPT_FILE` | Human-frozen T57 claim-verifier receipt enabling live grounded `/api/chat` answers against admitted saved evidence |
+| `TECHPULSE_GENERATION_T57_RECEIPT_FILE` | Explicit human-frozen T57 claim-verifier receipt enabling automated episode generation (never falls back to `TECHPULSE_CHAT_T57_RECEIPT_FILE`) |
+| `TECHPULSE_TTS_PIN_RECEIPT_FILE` | Non-synthetic `TTSPinEvaluationReceipt` pinning `edge-tts==7.4.2` for measured single-presenter episode audio |
+| `TECHPULSE_TTS_EXPECTED_WHEEL_SHA256` | Expected 64-char lowercase SHA-256 hex digest of the pinned `edge-tts==7.4.2` wheel, required alongside `TECHPULSE_TTS_PIN_RECEIPT_FILE` |
+
+### Receipt File Requirements
+- **Ownership & permissions:** Regular non-symlink file owned by `root` or the container process UID (`1000`), mode `0600` (no group/other read or write), bounded JSON size, no duplicate keys, no `NaN`/`Infinity`, and no unsafe Unicode/control characters.
+- **Verifier metadata binding:** Generation T57 receipts must include `verifier_binding_sha256` binding `verifier_id`, `verifier_sha256`, and `receipt_digest` (verified with `hmac.compare_digest`).
+- **Canonical paths on macOS:** Step-by-step directory traversal opens every ancestor with `O_DIRECTORY | O_NOFOLLOW`. On macOS hosts running outside Linux containers, use canonical resolved paths (e.g., `/private/tmp/...` or `/etc/...`) rather than symlinked prefixes (`/tmp` or `/var`).
+- **Graceful audio degradation:** When `TECHPULSE_TTS_PIN_RECEIPT_FILE` or `TECHPULSE_TTS_EXPECTED_WHEEL_SHA256` is absent or invalid, managed episodes still publish text briefings and practice cards with `audio_status: "unavailable"`.
