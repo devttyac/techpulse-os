@@ -56,6 +56,11 @@ CRON_SCHEDULE=0 6 * * *
 
 # Deployment profile: homelab (default; direct GEMINI_API_KEY allowed) or public (requires llm-keygate + API_SECRET_KEY)
 TECHPULSE_DEPLOYMENT_PROFILE=homelab
+# Fail-closed Wave 2 homelab acquisition opt-ins (set 1 and all in homelab; public remains fail-closed on empty profiles.json)
+TECHPULSE_HOMELAB_GENERAL_FETCH=0
+TECHPULSE_TLDR_DISCOVERY=pilot
+# Fail-closed sole-admin browser auth gate (set 1 only after HOST_URL, TRUSTED_PROXIES, and distinct 64-hex keys are configured)
+TECHPULSE_AUTH_SECURITY_ACCEPTED=0
 
 # Installation-owned secrets (inject via OS/.env; keep outside retained storage)
 API_SECRET_KEY=
@@ -76,6 +81,7 @@ TECHPULSE_TTS_EXPECTED_WHEEL_SHA256=
 - **`PORT` vs `TECHPULSE_LISTEN_PORT`:** `PORT` controls only the host-published port (`"${PORT:-8000}:${TECHPULSE_LISTEN_PORT:-8000}"`). `TECHPULSE_LISTEN_PORT` (default `8000`) controls the in-container `uvicorn` listener and loopback healthcheck (`python -m src.settings serve` and `python -m src.settings healthcheck`). Invalid, non-integer, out-of-range, or injection-shaped port values fail closed without falling back to `8000`.
 - **Public HTTPS vs Private HTTP Opt-In:** Public `HOST_URL` deployments require `https://` and issue `Secure` session cookies. Private or loopback `http://` deployments (`localhost`, `.localhost`, or RFC 1918/loopback IPs) are blocked unless `TECHPULSE_PRIVATE_HTTP_OPT_IN=1` is explicitly set; this limited-trust mode cannot set the `Secure` cookie flag and displays a mandatory transport exposure warning before credential, MFA, or provider-key entry.
 - **`TRUSTED_PROXIES`:** Forwarded headers (`Forwarded`, `X-Forwarded-Proto`, `X-Forwarded-Host`, `X-Forwarded-For`) are accepted only from allowlisted `TRUSTED_PROXIES` CIDRs and must match the configured `HOST_URL` scheme and host.
+- **Sole-Admin First-Time Setup Behind a Reverse Proxy:** If `/auth/status` returns `403 {"detail":"untrusted_proxy_headers"}` and the **Sole-Admin Setup** form stays hidden, the reverse proxy is forwarding headers from an IP not listed in `TRUSTED_PROXIES`. Set `TRUSTED_PROXIES=<proxy-ip-or-cidr>` (your reverse proxy's container or host IP/CIDR), confirm `HOST_URL=https://techpulse.example.com` matches the exact browser origin with **no trailing slash** (matching `X-Forwarded-Proto` and `X-Forwarded-Host`), set `TECHPULSE_AUTH_SECURITY_ACCEPTED=1`, and supply three distinct 64-hex secrets (`TECHPULSE_BOOTSTRAP_TOKEN`, `TECHPULSE_MFA_ENCRYPTION_KEY`, `TECHPULSE_PROVIDER_KEY_ENCRYPTION_KEY`) generated via `openssl rand -hex 32` before restarting the container.
 - **Storage & Secret Separation:** `STORAGE_DIR` (container default `/app/data`) persists episodes, audio, settings, and state under `TECHPULSE_DATA_DIR` (a named Docker volume or an absolute host directory path). Keep `API_SECRET_KEY`, `TECHPULSE_BOOTSTRAP_TOKEN`, `TECHPULSE_MFA_ENCRYPTION_KEY`, `TECHPULSE_PROVIDER_KEY_ENCRYPTION_KEY`, and legacy environment provider keys in the host/container OS environment, separate from the retained volume and distinct from one another. `/feed.xml` is retired: it returns `410 Gone` (or `503` when `HOST_URL` is explicitly set to an invalid value) and never falls back to request headers.
 
 ### API Authentication
@@ -182,12 +188,17 @@ services:
       - TZ=Asia/Singapore
       - HOST_URL=${HOST_URL}
       - TECHPULSE_DEPLOYMENT_PROFILE=${TECHPULSE_DEPLOYMENT_PROFILE:-homelab}
+      - TECHPULSE_HOMELAB_GENERAL_FETCH=${TECHPULSE_HOMELAB_GENERAL_FETCH:-0}
+      - TECHPULSE_TLDR_DISCOVERY=${TECHPULSE_TLDR_DISCOVERY:-pilot}
       - TECHPULSE_PRIVATE_HTTP_OPT_IN=${TECHPULSE_PRIVATE_HTTP_OPT_IN:-0}
       - TRUSTED_PROXIES=${TRUSTED_PROXIES:-}
       - CRON_SCHEDULE=${CRON_SCHEDULE:-0 6 * * *}
       - STORAGE_DIR=/app/data
       - API_SECRET_KEY=${API_SECRET_KEY:-}
       - GEMINI_API_KEY=${GEMINI_API_KEY:-}
+      - TECHPULSE_BOOTSTRAP_TOKEN=${TECHPULSE_BOOTSTRAP_TOKEN:-}
+      - TECHPULSE_MFA_ENCRYPTION_KEY=${TECHPULSE_MFA_ENCRYPTION_KEY:-}
+      - TECHPULSE_PROVIDER_KEY_ENCRYPTION_KEY=${TECHPULSE_PROVIDER_KEY_ENCRYPTION_KEY:-}
       - TECHPULSE_AUTH_SECURITY_ACCEPTED=${TECHPULSE_AUTH_SECURITY_ACCEPTED:-false}
     volumes:
       - ${TECHPULSE_DATA_DIR:-/path/on/host/techpulse-data}:/app/data

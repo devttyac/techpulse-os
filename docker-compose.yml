@@ -15,6 +15,10 @@ services:
       - TECHPULSE_LISTEN_PORT=${TECHPULSE_LISTEN_PORT:-8000}
       # Set TRUSTED_PROXIES to reverse-proxy IP/CIDR allowlist when proxied (empty for direct access)
       - TRUSTED_PROXIES=${TRUSTED_PROXIES:-}
+      # Deployment profile (homelab or public) and fail-closed Wave 2 acquisition opt-ins
+      - TECHPULSE_DEPLOYMENT_PROFILE=${TECHPULSE_DEPLOYMENT_PROFILE:-homelab}
+      - TECHPULSE_HOMELAB_GENERAL_FETCH=${TECHPULSE_HOMELAB_GENERAL_FETCH:-0}
+      - TECHPULSE_TLDR_DISCOVERY=${TECHPULSE_TLDR_DISCOVERY:-pilot}
       # Set to 1 only for explicit loopback/private HTTP access (keeps Secure cookies disabled warning)
       - TECHPULSE_PRIVATE_HTTP_OPT_IN=${TECHPULSE_PRIVATE_HTTP_OPT_IN:-0}
       # Leave false until independent security acceptance is complete
