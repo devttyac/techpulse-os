@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "description": "Independent TP14 / AC-TP14 synthetic fixture configuration for ranking order, two-per-primary cap, event deduplication, and 80/40 pilot thresholds.",
+  "description": "Independent synthetic fixture configuration for ranking order, two-per-primary cap, event deduplication, and 80/40 pilot thresholds.",
   "candidate": {
     "schema_version": 1,
     "candidate_id": "qwen3-1.7b-tp14-fixture",

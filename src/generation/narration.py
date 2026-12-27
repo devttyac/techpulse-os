@@ -1,6 +1,6 @@
-"""TP17 one-presenter grounded episode narration generator and cue validator.
+"""One-presenter grounded episode narration generator and cue validator.
 
-Implements Design C06 + C08 and AC-TP17:
+Generates single-presenter grounded episode narration scripts and validated cues:
 - Single presenter + voice_id bound in NarrationRecipe (rejects Host A/B or
   multi-speaker alternation for new scripts).
 - Story-to-multiple-article joins (1..N admitted SourceUnit versions per story),
@@ -8,11 +8,11 @@ Implements Design C06 + C08 and AC-TP17:
   stories, and neutral transitions on unrelated stories.
 - Retires one-chapter-per-article and narrate-all/chapter-count quotas.
 - Grounded content (what happened, why interesting, key takeaways) validated via
-  TP15 validate_grounded_claims() with T57 gate enforcement and inert PI checks.
+  validate_grounded_claims() with T57 gate enforcement and inert PI checks.
 - Flexible 10-20 minute target (within_target, sparse_shorter without filler,
   grounded_over_target with duration_variance_note without truncation).
 - Validated recipe/citation/cue contract for measured audio
-  (measured_start_seconds=None until TP21 measured audio, or plain_audio_only
+  (measured_start_seconds=None until measured audio synthesis, or plain_audio_only
   when timing cannot be established; never uses source transcript cues).
 - Fail-closed NarrationGenerationFailure(status="podcast_unavailable") on any
   validation, T57, host, grounding, or association failure.
@@ -593,7 +593,7 @@ def _validate_and_build_episode_script(
             if type(seg.transition_mode) is not str or seg.transition_mode not in TRANSITION_MODES:
                 return _failure(ep_id, f"{sid}:{seg_id}:invalid_transition_mode", "transition_validation", bound_versions)
 
-            # Enforce transition contract per C08 & AC-TP17.
+            # Enforce story transition contract.
             if plan_idx == 0 and seg_idx == 0:
                 if seg.transition_mode == "related_supported" or seg.transition_claim is not None:
                     return _failure(ep_id, f"{sid}:{seg_id}:first_segment_cannot_reference_prior_story", "transition_validation", bound_versions)

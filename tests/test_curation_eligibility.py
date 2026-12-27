@@ -1,4 +1,4 @@
-"""Unit tests for TP12 / AC-TP12 curation eligibility and coverage manifest."""
+"""Unit tests for curation eligibility and coverage manifest."""
 
 from dataclasses import replace
 from datetime import date, datetime, timezone

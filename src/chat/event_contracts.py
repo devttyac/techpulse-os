@@ -1,6 +1,6 @@
-"""TP20 immutable contracts for durable chat attempts, ordered events and conversation reads.
+"""Immutable contracts for durable chat attempts, ordered events and conversation reads.
 
-Implements the contract layer for Design C09 steps 5-8 / C14 and AC-TP20:
+Defines the contract layer for chat attempts, event ordering, and conversation views:
 - ``ChatAttemptRecord`` / ``ChatEventRecord`` are the retained, secret-free view of one
   attempt and its ordered, durable event timeline. No field can hold an API key,
   an unvalidated answer draft or raw provider reasoning.
