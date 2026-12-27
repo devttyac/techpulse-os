@@ -216,7 +216,7 @@
   };
 
   function setTheme(themeName) {
-    const chosen = THEMES.includes(themeName) ? themeName : 'tokyo-night';
+    const chosen = THEMES.includes(themeName) ? themeName : 'cyberpunk';
     const doc = global.document;
     if (doc && doc.documentElement) {
       doc.documentElement.setAttribute('data-theme', chosen);
@@ -245,9 +245,9 @@
   }
 
   function initTheme() {
-    let savedTheme = 'tokyo-night';
+    let savedTheme = 'cyberpunk';
     try {
-      if (global.localStorage) savedTheme = global.localStorage.getItem('techpulse-theme') || 'tokyo-night';
+      if (global.localStorage) savedTheme = global.localStorage.getItem('techpulse-theme') || 'cyberpunk';
     } catch (e) { /* ignore */ }
     setTheme(savedTheme);
   }
