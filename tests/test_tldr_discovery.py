@@ -372,7 +372,41 @@ class _MockClient:
 
 
 class LivePilotDiscoveryTests(unittest.IsolatedAsyncioTestCase):
-    async def test_default_mode_discovers_all_six_editions(self):
+    async def test_default_mode_discovers_pilot_editions_only(self):
+        ai_html = (FIXTURES_DIR / "tldr_ai_2026_12_21.html").read_bytes()
+        infosec_html = (FIXTURES_DIR / "tldr_infosec_2026_12_21.html").read_bytes()
+
+        def handler(url):
+            if url == "https://tldr.tech/api/latest/ai":
+                return _MockResponse(307, {"location": "https://tldr.tech/ai/2026-12-21"})
+            if url == "https://tldr.tech/ai/2026-12-21":
+                return _MockResponse(200, {"content-type": "text/html; charset=utf-8"}, ai_html)
+            if url == "https://tldr.tech/api/latest/infosec":
+                return _MockResponse(307, {"location": "https://tldr.tech/infosec/2026-12-21"})
+            if url == "https://tldr.tech/infosec/2026-12-21":
+                return _MockResponse(200, {"content-type": "text/html; charset=utf-8"}, infosec_html)
+            raise AssertionError(f"Unexpected URL fetched in default pilot mode: {url}")
+
+        env_without_mode = {k: v for k, v in os.environ.items() if k != "TECHPULSE_TLDR_DISCOVERY"}
+        with patch.dict(os.environ, env_without_mode, clear=True):
+            result = await discover_live(client=_MockClient(handler))
+
+        by_id = {row["edition_id"]: row for row in result["editions"]}
+        self.assertEqual(set(by_id.keys()), set(EDITION_IDS))
+        self.assertEqual(result["status"], "partial")
+        for ed in EDITION_IDS:
+            if ed in PILOT_EDITION_IDS:
+                self.assertEqual(by_id[ed]["outcome"], "candidate")
+                self.assertEqual(by_id[ed]["issue_id"], "2026-12-21")
+            else:
+                self.assertEqual(by_id[ed]["outcome"], "disabled")
+        self.assertGreater(len(result["candidates"]), 0)
+        health = availability.build_source_health(
+            {"discovery": discovery_record(result)}, "run-default-pilot", "2026-12-22T00:00:00+00:00"
+        )
+        self.assertEqual(health["status"], "partial")
+
+    async def test_all_mode_opt_in_discovers_all_six_editions(self):
         ai_html = (FIXTURES_DIR / "tldr_ai_2026_12_21.html").read_bytes()
         infosec_html = (FIXTURES_DIR / "tldr_infosec_2026_12_21.html").read_bytes()
 
@@ -385,8 +419,7 @@ class LivePilotDiscoveryTests(unittest.IsolatedAsyncioTestCase):
                     return _MockResponse(200, {"content-type": "text/html; charset=utf-8"}, body)
             raise AssertionError(f"Unexpected URL fetched: {url}")
 
-        env_without_mode = {k: v for k, v in os.environ.items() if k != "TECHPULSE_TLDR_DISCOVERY"}
-        with patch.dict(os.environ, env_without_mode, clear=True):
+        with patch.dict(os.environ, {"TECHPULSE_TLDR_DISCOVERY": "all"}):
             result = await discover_live(client=_MockClient(handler))
 
         by_id = {row["edition_id"]: row for row in result["editions"]}
