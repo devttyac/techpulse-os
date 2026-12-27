@@ -303,3 +303,169 @@ test('PR 2 chat.js Clear auto-collapses activity drawer and renders legacy discl
   assert.ok(code.includes('state.activityExpanded = false;'), 'clearChat must auto-collapse activity drawer');
   assert.ok(code.includes('data-chat-disclosure'), 'renderTurnNode must render disclosure pill');
 });
+
+test('PR 2 chat.js renders clickable article reader button for homelab citations without passage_id', async () => {
+  const code = fs.readFileSync(path.join(REPO_ROOT, 'static', 'js', 'chat.js'), 'utf8');
+  const readerCalls = [];
+  const messagesEl = makeEl('chat-messages');
+  const doc = {
+    getElementById: (id) => (id === 'chat-messages' ? messagesEl : null),
+    createElement: (tag) => makeEl('', tag),
+    addEventListener() {},
+  };
+  const turn = {
+    episode_id: 'ep-250',
+    attempt_id: 'att-1',
+    turn_id: 'att-1',
+    question: 'What happened?',
+    answer: 'Grounded answer.',
+    answer_explanation: { evidence_support: ['blog.example.org — Homelab Pipelines'], uncertainty: 'Homelab direct mode' },
+    citations: [{
+      article_id: 'art-1',
+      version_id: 'v1',
+      title: 'Homelab Pipelines',
+      publisher: 'blog.example.org',
+      source_url: 'https://blog.example.org/post',
+    }],
+    publisher_link: 'https://blog.example.org/post',
+  };
+  const ctx = {
+    console,
+    document: doc,
+    encodeURIComponent,
+    Math, Number, String, Array, Object, Boolean, JSON, RegExp, Date, Promise, Set, Map, WeakMap,
+    TechPulse: {
+      api: {
+        safeUrl: (u) => (typeof u === 'string' && u.startsWith('https://') ? u : '#'),
+        apiFetch: async () => ({
+          ok: true,
+          json: async () => ({ episode_id: 'ep-250', completed_turns: [turn], attempts: [], events_by_attempt: {} }),
+        }),
+      },
+      briefings: { openArticleReader: (opts) => readerCalls.push(opts) },
+      episodes: {},
+      state: { getCurrentEpisodeId: () => 'ep-250', getEpisode: () => ({ id: 'ep-250' }) },
+    },
+  };
+  ctx.globalThis = ctx;
+  ctx.window = ctx;
+  vm.runInNewContext(code, ctx, { filename: 'chat.js' });
+
+  await ctx.TechPulse.chat.onEpisodeSelected({ id: 'ep-250' }, 'ep-250');
+  await new Promise((r) => setTimeout(r, 15));
+  const all = [];
+  const walk = (n) => {
+    if (!n) return;
+    all.push(n);
+    (n.children || []).forEach(walk);
+  };
+  walk(messagesEl);
+  const artBtn = all.find((n) => n.className && n.className.includes('tp-open-cited-article'));
+  assert.ok(artBtn, 'Expected clickable .tp-open-cited-article button');
+  assert.equal(artBtn.textContent, 'Read: blog.example.org');
+  artBtn.dispatch('click');
+  assert.equal(readerCalls.length, 1);
+  assert.equal(readerCalls[0].articleId, 'art-1');
+  assert.equal(readerCalls[0].episodeId, 'ep-250');
+});
+
+test('PR 2 briefings.js openArticleReader ignores stale responses and resets unsafe source_url', async () => {
+  const code = fs.readFileSync(path.join(REPO_ROOT, 'static', 'js', 'briefings.js'), 'utf8');
+  const els = new Map([
+    ['article-reader-modal', makeEl('article-reader-modal')],
+    ['article-reader-title', makeEl('article-reader-title')],
+    ['article-reader-meta', makeEl('article-reader-meta')],
+    ['article-reader-link', makeEl('article-reader-link', 'a')],
+    ['article-reader-body', makeEl('article-reader-body')],
+  ]);
+  const resolvers = [];
+  const doc = {
+    getElementById: (id) => els.get(id) || null,
+    createElement: (tag) => makeEl('', tag),
+    addEventListener() {},
+    querySelectorAll: () => [],
+  };
+  const ctx = {
+    console,
+    document: doc,
+    encodeURIComponent,
+    Math, Number, String, Array, Object, Boolean, JSON, RegExp, Date, Promise, Set, Map, WeakMap,
+    TechPulse: {
+      api: {
+        safeUrl: (u) => (typeof u === 'string' && u.startsWith('https://') ? u : '#'),
+        apiFetch: () => new Promise((resolve) => resolvers.push(resolve)),
+      },
+      dialog: { openModal() {}, closeModal() {} },
+    },
+  };
+  ctx.globalThis = ctx;
+  ctx.window = ctx;
+  vm.runInNewContext(code, ctx, { filename: 'briefings.js' });
+
+  const p1 = ctx.TechPulse.briefings.openArticleReader({
+    episodeId: 'ep-1', articleId: 'slow', title: 'Slow', sourceUrl: 'https://example.org/slow',
+  });
+  const p2 = ctx.TechPulse.briefings.openArticleReader({
+    episodeId: 'ep-1', articleId: 'fast', title: 'Fast', sourceUrl: 'https://example.org/fast',
+  });
+  resolvers[1]({
+    ok: true,
+    json: async () => ({ title: 'Fast Final', publisher: 'fast.org', source_url: 'javascript:alert(1)', paragraphs: ['Fast body'] }),
+  });
+  await p2;
+  assert.equal(els.get('article-reader-title').textContent, 'Fast Final');
+  assert.equal(els.get('article-reader-link').getAttribute('href'), '#');
+  assert.ok(els.get('article-reader-link').classList.contains('hidden'));
+
+  // Stale first request resolves later — must NOT overwrite Fast Final
+  resolvers[0]({
+    ok: true,
+    json: async () => ({ title: 'Stale Slow', publisher: 'slow.org', source_url: 'https://slow.org', paragraphs: ['Stale body'] }),
+  });
+  await p1;
+  assert.equal(els.get('article-reader-title').textContent, 'Fast Final');
+});
+
+test('PR 2 settings.js resets statusEl class to rose when provider info is missing', async () => {
+  const code = fs.readFileSync(path.join(REPO_ROOT, 'static', 'js', 'settings.js'), 'utf8');
+  const gemStatus = makeEl('provider-gemini-status');
+  gemStatus.className = 'font-mono text-[10px] text-[var(--sage)]';
+  const els = new Map([
+    ['provider-gemini-status', gemStatus],
+    ['setting-model', makeEl('setting-model', 'select')],
+    ['setting-model-status-label', makeEl('setting-model-status-label')],
+    ['setting-model-details', makeEl('setting-model-details')],
+  ]);
+  const doc = {
+    getElementById: (id) => els.get(id) || null,
+    createElement: (tag) => makeEl('', tag),
+    addEventListener() {},
+    querySelectorAll: () => [],
+  };
+  const ctx = {
+    console,
+    document: doc,
+    Math, Number, String, Array, Object, Boolean, JSON, RegExp, Date, Promise, Set, Map, WeakMap,
+    TechPulse: {
+      api: {
+        apiFetch: async () => ({
+          ok: true,
+          json: async () => ({
+            revision: 1,
+            initialized: true,
+            config: { max_episodes_retained: 14, cron_schedule: '0 6 * * *', timezone_id: 'UTC', chat_provider: 'gemini', chat_model: 'gemini-3.6-flash' },
+            model_registry: [],
+            provider_credentials: { gemini: null },
+          }),
+        }),
+      },
+    },
+  };
+  ctx.globalThis = ctx;
+  ctx.window = ctx;
+  vm.runInNewContext(code, ctx, { filename: 'settings.js' });
+  await ctx.TechPulse.settings.loadSettings();
+  assert.equal(gemStatus.textContent, 'unconfigured (missing)');
+  assert.ok(gemStatus.className.includes('text-rose-300'));
+  assert.ok(!gemStatus.className.includes('sage'));
+});

@@ -337,17 +337,41 @@
       const citBar = doc.createElement('div');
       citBar.className = 'flex flex-wrap items-center gap-1.5 pt-1';
       citations.forEach((cit, idx) => {
-        if (!cit || !cit.article_id || !cit.version_id || !cit.passage_id) return;
-        const btn = doc.createElement('button');
-        btn.type = 'button';
-        btn.className = 'tp-inspect-passage px-2 py-0.5 rounded bg-cyan-500/15 hover:bg-cyan-500/25 text-cyan-300 border border-cyan-500/30 text-[10px] font-mono';
-        btn.textContent = 'Inspect saved passage #' + (idx + 1);
-        btn.setAttribute('data-passage-article', String(cit.article_id));
-        btn.setAttribute('data-passage-version', String(cit.version_id));
-        btn.setAttribute('data-passage-id', String(cit.passage_id));
-        btn.setAttribute('data-passage-quote', String(cit.quoted_span || ''));
-        btn.setAttribute('data-passage-url', pubHref !== '#' ? pubHref : '');
-        citBar.appendChild(btn);
+        if (!cit || !cit.article_id) return;
+        if (cit.version_id && cit.passage_id) {
+          const btn = doc.createElement('button');
+          btn.type = 'button';
+          btn.className = 'tp-inspect-passage px-2 py-0.5 rounded bg-cyan-500/15 hover:bg-cyan-500/25 text-cyan-300 border border-cyan-500/30 text-[10px] font-mono';
+          btn.textContent = 'Inspect saved passage #' + (idx + 1);
+          btn.setAttribute('data-passage-article', String(cit.article_id));
+          btn.setAttribute('data-passage-version', String(cit.version_id));
+          btn.setAttribute('data-passage-id', String(cit.passage_id));
+          btn.setAttribute('data-passage-quote', String(cit.quoted_span || ''));
+          btn.setAttribute('data-passage-url', pubHref !== '#' ? pubHref : '');
+          citBar.appendChild(btn);
+          return;
+        }
+        const artBtn = doc.createElement('button');
+        artBtn.type = 'button';
+        artBtn.className = 'tp-open-cited-article px-2 py-0.5 rounded bg-cyan-500/15 hover:bg-cyan-500/25 text-cyan-300 border border-cyan-500/30 text-[10px] font-mono';
+        artBtn.textContent = 'Read: ' + String(cit.publisher || cit.title || 'source');
+        artBtn.setAttribute('data-article-id', String(cit.article_id));
+        if (typeof artBtn.addEventListener === 'function') {
+          artBtn.addEventListener('click', () => {
+            const tpNow = global.TechPulse || {};
+            if (tpNow.briefings && typeof tpNow.briefings.openArticleReader === 'function') {
+              tpNow.briefings.openArticleReader({
+                episodeId: turn.episode_id || (ep && ep.id) || '',
+                articleId: String(cit.article_id),
+                title: String(cit.title || ''),
+                publisher: String(cit.publisher || ''),
+                sourceUrl: String(cit.source_url || ''),
+                triggerEl: artBtn,
+              });
+            }
+          });
+        }
+        citBar.appendChild(artBtn);
       });
       if (pubHref !== '#') {
         const link = doc.createElement('a');

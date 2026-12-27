@@ -230,6 +230,7 @@
       if (!statusEl) return;
       if (!info || typeof info !== 'object') {
         statusEl.textContent = 'unconfigured (missing)';
+        statusEl.className = 'font-mono text-[10px] text-rose-300';
         return;
       }
       const status = info.status || 'missing';

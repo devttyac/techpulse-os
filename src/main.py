@@ -2135,15 +2135,48 @@ async def _probe_provider_connection(provider: str, api_key: str, transport: Any
     return False, "error", f"{provider.capitalize()} returned HTTP {resp.status_code}."
 
 
+_PROVIDER_TEST_COOLDOWN_SECONDS = 2.0
+_PROVIDER_TEST_LAST_CALL: Dict[str, float] = {}
+
+
 @app.post("/auth/providers/{provider}/test")
 async def auth_provider_test_connection(
     provider: str,
     preflight: tuple[TransportPolicy, str] = Depends(_dep_auth_write_preflight),
-    _session_token: str = Depends(_dep_auth_session_csrf),
+    session_token: str = Depends(_dep_auth_session_csrf),
 ):
     if provider not in ("gemini", "openrouter"):
         raise HTTPException(status_code=404, detail="Unknown provider")
-    credential = SettingsService(STORAGE_DIR).resolve_provider_credential(provider)
+    now_mono = time.monotonic()
+    rate_key = hashlib.sha256(f"{session_token}:{provider}".encode("utf-8")).hexdigest()[:16]
+    last_call = _PROVIDER_TEST_LAST_CALL.get(rate_key, 0.0)
+    if now_mono - last_call < _PROVIDER_TEST_COOLDOWN_SECONDS:
+        raise HTTPException(
+            status_code=429,
+            detail="Please wait a moment before testing again.",
+            headers=_auth_no_store_headers(),
+        )
+    if len(_PROVIDER_TEST_LAST_CALL) >= 256:
+        cutoff = now_mono - (_PROVIDER_TEST_COOLDOWN_SECONDS * 2)
+        for k, ts in list(_PROVIDER_TEST_LAST_CALL.items()):
+            if ts < cutoff:
+                _PROVIDER_TEST_LAST_CALL.pop(k, None)
+    _PROVIDER_TEST_LAST_CALL[rate_key] = now_mono
+    try:
+        credential = SettingsService(STORAGE_DIR).resolve_provider_credential(provider)
+    except (
+        SettingsIntegrityError,
+        StoreIntegrityError,
+        ProviderKeyError,
+        ProviderKeyCryptoError,
+        ValueError,
+    ) as exc:
+        logger.warning("Provider connection test credential lookup failed closed (%s)", type(exc).__name__)
+        raise HTTPException(
+            status_code=503,
+            detail="Provider credential state unavailable",
+            headers=_auth_no_store_headers(),
+        ) from exc
     if not credential.available or not credential.api_key:
         return JSONResponse(
             content={
