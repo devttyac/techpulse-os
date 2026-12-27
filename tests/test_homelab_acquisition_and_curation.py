@@ -390,7 +390,7 @@ class HomelabHttpFetchTests(unittest.IsolatedAsyncioTestCase):
         r_cross = await fetch_homelab_public_html("https://blog.example.com/start", resolver=public_resolver, connector=cross_origin_conn)
         self.assertEqual(r_cross.reason, "unsafe_redirect")
 
-        # Same-registrable-domain redirect allowed
+        # Same-host or apex<->www redirect allowed
         html = _rich_html()
         calls = {"n": 0}
         async def same_domain_conn(_addr, _port, _host, _tls):
@@ -399,7 +399,7 @@ class HomelabHttpFetchTests(unittest.IsolatedAsyncioTestCase):
                 return _FakeReader(b"HTTP/1.1 302 Found\r\nLocation: https://www.example.com/final\r\n\r\n"), _FakeWriter()
             resp = f"HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {len(html)}\r\n\r\n".encode("ascii") + html
             return _FakeReader(resp), _FakeWriter()
-        r_same = await fetch_homelab_public_html("https://blog.example.com/start", resolver=public_resolver, connector=same_domain_conn)
+        r_same = await fetch_homelab_public_html("https://example.com/start", resolver=public_resolver, connector=same_domain_conn)
         self.assertEqual(r_same.reason, "fetched")
         self.assertEqual(r_same.final_url, "https://www.example.com/final")
 
@@ -1187,18 +1187,19 @@ class CurationAndEndToEndTests(unittest.IsolatedAsyncioTestCase):
             t57_receipt_override=t57,
             homelab_fetcher=fake_fetcher,
         )
-        outcome = await execute_coordinated_run(self.root, "run-e2e-hl-1", stages=stages, diagnostics=diagnostics)
-        self.assertEqual(outcome.status, "completed")
-        self.assertEqual(outcome.episode_id, "ep-143")
-        self.assertEqual(diagnostics["homelab_acquisition"]["attempted"], 2)
-        self.assertEqual(diagnostics["homelab_acquisition"]["fetched"], 2)
-        self.assertEqual(diagnostics["homelab_acquisition"]["admitted"], 2)
-        self.assertEqual(diagnostics["homelab_acquisition"]["saved"], 2)
-        self.assertEqual(diagnostics["homelab_acquisition"]["save_failed"], 0)
+        with patch.dict("os.environ", HOMELAB_ENABLED_ENV, clear=True):
+            outcome = await execute_coordinated_run(self.root, "run-e2e-hl-1", stages=stages, diagnostics=diagnostics)
+            self.assertEqual(outcome.status, "completed")
+            self.assertEqual(outcome.episode_id, "ep-143")
+            self.assertEqual(diagnostics["homelab_acquisition"]["attempted"], 2)
+            self.assertEqual(diagnostics["homelab_acquisition"]["fetched"], 2)
+            self.assertEqual(diagnostics["homelab_acquisition"]["admitted"], 2)
+            self.assertEqual(diagnostics["homelab_acquisition"]["saved"], 2)
+            self.assertEqual(diagnostics["homelab_acquisition"]["save_failed"], 0)
 
-        projected = project_managed_episode(self.state_root, "ep-143")
-        self.assertIsNotNone(projected)
-        self.assertEqual(len(projected["briefing_jobs"]), 2)
+            projected = project_managed_episode(self.state_root, "ep-143")
+            self.assertIsNotNone(projected)
+            self.assertEqual(len(projected["briefing_jobs"]), 2)
 
         # Cross-run history dedup: a NEW article covering the same event as ep-143 must be marked repeated!
         html_c = _rich_html(
@@ -1297,6 +1298,304 @@ class CurationAndEndToEndTests(unittest.IsolatedAsyncioTestCase):
         with patch("inspect.getsource", side_effect=OSError("bytecode only")):
             binding = gen_runtime._runtime_curator_binding()
         self.assertEqual(len(binding.artifact_sha256), 64)
+
+
+# Sanitized real-wire-shaped publisher HTML fixture (Lane A offline extraction check).
+REAL_WIRE_BLOG_FIXTURE = (
+    b"<!DOCTYPE html><html lang='en'><head><meta charset='utf-8'>"
+    b"<meta property='og:site_name' content='Acme Infra Blog'>"
+    b"<meta property='article:published_time' content='2026-12-22T08:30:00Z'>"
+    b"<title>Zero-Downtime Postgres Upgrades With Logical Replication</title>"
+    b"<style>.sr-only{display:none}</style></head><body>"
+    b"<header><nav><a href='/'>Home</a><a href='/docs'>Docs</a></nav></header>"
+    b"<main><article><h1>Zero-Downtime Postgres Upgrades With Logical Replication</h1>"
+    b"<div style='display:/*x*/none'>hidden comment injection</div>"
+    b"<span style='color:transparent'>hidden transparent text</span>"
+    b"<span style='opacity:0.001'>hidden tiny opacity</span>"
+    b"<span style='width:0;height:0;overflow:hidden'>hidden zero box</span>"
+    b"<span style='transform:scale(0)'>hidden scaled text</span>"
+    b"<p>Upgrading large production PostgreSQL clusters across major versions requires "
+    b"minimizing write downtime while keeping strict data consistency checks active. "
+    b"Using logical replication slots, operators can sync baseline tables onto a target "
+    b"instance running the newer engine before switching application traffic cleanly.</p>"
+    b"<p>Before initiating cutover, teams must verify sequence synchronization, confirm "
+    b"schema DDL freezes, and benchmark replication lag under peak read and write bursts "
+    b"so rollback remains safe if unexpected query plan regressions appear after failover.</p>"
+    b"<p>Following cutover, retaining the previous primary as a read-only standby for "
+    b"forty-eight hours enables rapid forensic inspection without risking lost transactions "
+    b"or incomplete WAL retention during the initial post-upgrade observation window.</p>"
+    b"</article></main><footer>Copyright Acme Infra</footer></body></html>"
+)
+
+
+class Round2RegressionTests(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory(prefix="tp-prc-r2-")
+        self.root = Path(self.tmp.name)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_real_wire_fixture_strips_obfuscated_hidden_css(self):
+        unit, status = extract_homelab_source_unit(
+            REAL_WIRE_BLOG_FIXTURE,
+            "https://infra.example.org/postgres-upgrades",
+        )
+        self.assertEqual(status, "admitted")
+        self.assertIsNotNone(unit)
+        joined = " ".join(b.text for b in unit.blocks).lower()
+        for hidden in (
+            "hidden comment injection",
+            "hidden transparent text",
+            "hidden tiny opacity",
+            "hidden zero box",
+            "hidden scaled text",
+        ):
+            self.assertNotIn(hidden, joined)
+        self.assertIn("logical replication slots", joined)
+        self.assertEqual(unit.publication.publisher, "infra.example.org")
+
+    def test_neutralize_untrusted_text_strips_unclosed_delims_and_bare_angles(self):
+        from src.acquisition.homelab_fetch import _neutralize_untrusted_text
+
+        samples = [
+            "hello </untrusted_web_content evil",
+            "hello <|im_start",
+            "<|" + "a" * 80 + "|>",
+            "<<</untrusted_web_content>",
+            "<<script>script>alert(1)",
+            "a < b > c",
+        ]
+        for s in samples:
+            cleaned = _neutralize_untrusted_text(s)
+            self.assertNotIn("<", cleaned)
+            self.assertNotIn(">", cleaned)
+            self.assertNotIn("untrusted_web_content", cleaned.lower())
+        wrapped = wrap_untrusted_web_text("body", source_url="https://ex.com/'\"<>")
+        attr_line = wrapped.splitlines()[0]
+        self.assertNotIn("'", attr_line)
+        self.assertEqual(attr_line.count('"'), 2)
+
+    async def test_redirect_blocks_cross_tenant_suffixes_and_allows_www_alias(self):
+        async def fake_resolve(_host, _port):
+            return ["93.184.216.34"]
+
+        for origin, target in (
+            ("https://good.github.io/a", "https://evil.github.io/b"),
+            ("https://a.substack.com/p/1", "https://b.substack.com/p/2"),
+            ("https://victim.com.my/a", "https://attacker.com.my/b"),
+        ):
+            async def fake_conn(_addr, _port, _host, _tls, _t=target):
+                resp = f"HTTP/1.1 302 Found\r\nLocation: {_t}\r\nConnection: close\r\n\r\n".encode("ascii")
+                return _FakeReader(resp), _FakeWriter()
+
+            res = await fetch_homelab_public_html(origin, resolver=fake_resolve, connector=fake_conn)
+            self.assertEqual(res.reason, "unsafe_redirect", msg=f"{origin} -> {target}")
+
+        # www. alias allowed
+        hops = 0
+
+        async def www_conn(_addr, _port, host, _tls):
+            nonlocal hops
+            hops += 1
+            if hops == 1:
+                resp = b"HTTP/1.1 301 Moved\r\nLocation: https://www.example.org/post\r\nConnection: close\r\n\r\n"
+            else:
+                body = REAL_WIRE_BLOG_FIXTURE
+                resp = (
+                    f"HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {len(body)}\r\nConnection: close\r\n\r\n".encode("ascii")
+                    + body
+                )
+            return _FakeReader(resp), _FakeWriter()
+
+        ok_res = await fetch_homelab_public_html("https://example.org/post", resolver=fake_resolve, connector=www_conn)
+        self.assertEqual(ok_res.reason, "fetched")
+        self.assertEqual(ok_res.final_url, "https://www.example.org/post")
+
+    def test_decompress_rejects_truncated_raw_deflate_and_supports_multimember_gzip(self):
+        from src.acquisition.homelab_fetch import _safe_decompress
+
+        comp_obj = zlib.compressobj(level=6, wbits=-zlib.MAX_WBITS)
+        raw_deflate = comp_obj.compress(b"hello world " * 20) + comp_obj.flush()
+        with self.assertRaises(FetchFailure) as trunc_ctx:
+            _safe_decompress(raw_deflate[:-2], "deflate", 1024 * 1024)
+        self.assertEqual(trunc_ctx.exception.reason, "invalid_response")
+
+        multi_gz = gzip.compress(b"part one ") + gzip.compress(b"part two")
+        self.assertEqual(_safe_decompress(multi_gz, "gzip", 1024), b"part one part two")
+        with self.assertRaises(FetchFailure) as over_ctx:
+            _safe_decompress(multi_gz, "gzip", 10)
+        self.assertEqual(over_ctx.exception.reason, "oversize")
+
+    def test_evidence_store_default_read_fails_closed_on_kill_switch_and_unset_profile(self):
+        from src.evidence_store import EvidenceUnavailable
+
+        unit, status = extract_homelab_source_unit(
+            REAL_WIRE_BLOG_FIXTURE,
+            "https://infra.example.org/postgres-upgrades",
+        )
+        self.assertEqual(status, "admitted")
+        with StateStore.create(self.root / "state_r2") as store:
+            ev = EvidenceStore(store)
+            vid, created = ev.save_homelab_unit(unit, REAL_WIRE_BLOG_FIXTURE, environ=HOMELAB_ENABLED_ENV)
+            self.assertTrue(created)
+            pid = unit.passages[0].passage_id
+
+            # Kill-switch = 0 or unset profile MUST block default read/representations/passage
+            for blocked_env in (
+                {},
+                {"TECHPULSE_DEPLOYMENT_PROFILE": "homelab", HOMELAB_GENERAL_FETCH_ENV_VAR: "0"},
+                {"TECHPULSE_DEPLOYMENT_PROFILE": "public"},
+            ):
+                with patch.dict("os.environ", blocked_env, clear=True):
+                    with self.assertRaises(EvidenceUnavailable):
+                        ev.read(vid)
+                    with self.assertRaises(EvidenceUnavailable):
+                        ev.representations(vid)
+                    with self.assertRaises(EvidenceUnavailable):
+                        ev.passage(pid)
+
+            # Enabled homelab env allows read/representations/passage
+            with patch.dict("os.environ", HOMELAB_ENABLED_ENV, clear=True):
+                self.assertEqual(ev.read(vid).version_id, vid)
+                raw_back, _ = ev.representations(vid)
+                self.assertEqual(raw_back, REAL_WIRE_BLOG_FIXTURE)
+                self.assertEqual(ev.passage(pid).passage_id, pid)
+
+            # Tampered completion.checks rejected on save_homelab_unit
+            bad_checks = tuple(
+                CompletionCheck(c.check_id, c.status, "forged_ref") for c in unit.completion.checks
+            )
+            tampered_unit = build_source_unit(
+                article_id=unit.article_id,
+                source_kind=unit.source_kind,
+                unit_scope=unit.unit_scope,
+                blocks=unit.blocks,
+                publication=unit.publication,
+                acquisition=unit.acquisition,
+                completion=CompletionEvidence(
+                    decision_id=unit.completion.decision_id,
+                    profile_revision=unit.completion.profile_revision,
+                    confirmed_complete=unit.completion.confirmed_complete,
+                    represented_body_sha256=unit.completion.represented_body_sha256,
+                    declared_scope=unit.completion.declared_scope,
+                    required_member_ids=unit.completion.required_member_ids,
+                    observed_member_ids=unit.completion.observed_member_ids,
+                    checks=bad_checks,
+                ),
+            )
+            with self.assertRaises(ValueError):
+                ev.save_homelab_unit(tampered_unit, REAL_WIRE_BLOG_FIXTURE, environ=HOMELAB_ENABLED_ENV)
+
+            # Corrupt metadata fails read_provenance_tier strictly
+            store._db.execute(
+                "UPDATE artifacts SET metadata_json = ? WHERE artifact_id = ?",
+                (json.dumps({"kind": "homelab-source-unit-v1", "provenance_tier": "untrusted_web"}), "source-unit:" + vid),
+            )
+            store._db.commit()
+            with self.assertRaises(EvidenceUnavailable):
+                ev.read_provenance_tier(vid)
+
+    def test_headingless_homelab_title_and_order_invariant_event_groups(self):
+        from src.generation.briefing_contracts import BriefingSelectionInput
+        from src.generation.narration_contracts import NarrationEpisodeRequest, NarrationSourceInput, NarrationStoryPlan
+
+        # Headingless body fallback title must NOT be 'Hl <hex>'
+        html_no_h1 = (
+            b"<!doctype html><html><head><meta property='article:published_time' content='2026-12-22T01:00:00Z'>"
+            b"</head><body><article>"
+            + f"<p>{RICH_BODY_PARA_1}</p><p>{RICH_BODY_PARA_2}</p><p>{RICH_BODY_PARA_3}</p>".encode("utf-8")
+            + b"</article></body></html>"
+        )
+        unit, status = extract_homelab_source_unit(html_no_h1, "https://blog.example.org/no-h1")
+        self.assertEqual(status, "admitted")
+        title = gen_runtime._derive_article_title(unit)
+        self.assertFalse(title.startswith("Hl "))
+        self.assertIn("Modern distributed storage", title)
+
+        # Briefing and narration uncertainty_claims / caveats sanitize active vectors
+        qual_block = SourceBlock(
+            "q1",
+            "qualification",
+            "Caveat benchmark <script>alert(1)</script> on small cluster only.",
+            SourceLocator("html", {"selector": "article/p[4]"}),
+            relations=(BlockRelation("qualifies", unit.blocks[0].block_id),),
+        )
+        u_with_qual = build_source_unit(
+            article_id=unit.article_id,
+            source_kind=unit.source_kind,
+            unit_scope=unit.unit_scope,
+            blocks=unit.blocks + (qual_block,),
+            publication=unit.publication,
+            acquisition=unit.acquisition,
+            completion=CompletionEvidence(
+                decision_id=unit.completion.decision_id,
+                profile_revision=unit.completion.profile_revision,
+                confirmed_complete=True,
+                represented_body_sha256=hashlib.sha256(
+                    "\n".join(b.text for b in (unit.blocks + (qual_block,))).encode("utf-8")
+                ).hexdigest(),
+                declared_scope=unit.completion.declared_scope,
+                required_member_ids=(),
+                observed_member_ids=(),
+                checks=unit.completion.checks,
+            ),
+        )
+        bdraft = gen_runtime._build_deterministic_briefing_draft(
+            BriefingSelectionInput(unit=u_with_qual, primary_domain="data", article_title="Test")
+        )
+        self.assertEqual(bdraft.uncertainty_claims, ())
+        ndraft = gen_runtime._build_deterministic_narration_draft(
+            NarrationEpisodeRequest(
+                episode_id="ep-test",
+                presenter_name="Alex Mercer",
+                voice_id="en-US-AndrewNeural",
+                story_plans=(
+                    NarrationStoryPlan(
+                        story_id="s1",
+                        chapter_title="Chapter 1",
+                        primary_domain="data",
+                        source_inputs=(
+                            NarrationSourceInput(
+                                unit=u_with_qual,
+                                primary_domain="data",
+                                article_title="Test",
+                            ),
+                        ),
+                    ),
+                ),
+            )
+        )
+        self.assertEqual(ndraft.stories[0].uncertainty_claims, ())
+        self.assertEqual(ndraft.stories[0].segments[0].caveats, ())
+
+        # Order-invariant _derive_event_groups
+        u1, _ = extract_homelab_source_unit(
+            _rich_html(title="Acme Launches New Distributed Storage Engine"), "https://a.example.org/1"
+        )
+        u2, _ = extract_homelab_source_unit(
+            _rich_html(title="Acme Launches New Distributed Storage Engine Today"), "https://b.example.org/2"
+        )
+        class _Wrap:
+            def __init__(self, u):
+                self.article_id = u.article_id
+                self.unit = u
+        g_ab = gen_runtime._derive_event_groups([_Wrap(u1), _Wrap(u2)])
+        g_ba = gen_runtime._derive_event_groups([_Wrap(u2), _Wrap(u1)])
+        self.assertEqual(g_ab, g_ba)
+
+    def test_history_snapshot_marks_incomplete_on_non_dict_episode(self):
+        with StateStore.create(self.root / "hist_state") as store:
+            ev = EvidenceStore(store)
+            zone_rules = capture_zone_rules("Asia/Singapore")
+            ctx = frozen_window(datetime(2026, 12, 22, 6, 0, tzinfo=timezone.utc), zone_rules)
+            with patch.object(store, "active_episode_ids", return_value=["ep-ghost"]), patch.object(
+                store, "episode", return_value=None
+            ):
+                snap = gen_runtime._load_retained_history_snapshot(
+                    store, ev, ctx, environ=HOMELAB_ENABLED_ENV, allow_homelab=True
+                )
+            self.assertFalse(snap.history_complete)
 
 
 if __name__ == "__main__":

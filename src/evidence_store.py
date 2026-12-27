@@ -134,7 +134,7 @@ class EvidenceStore:
             "completeness_attestation": _COMPLETENESS_HEURISTIC,
         }
 
-    def save_homelab_unit(self, unit, raw_representation, *, environ=None):
+    def save_homelab_unit(self, unit, raw_representation, *, environ=None, now_utc=None):
         """Persist a homelab-fetched publisher article without relaxing ``save()``.
 
         Strictly denied in ``public`` deployments or when the homelab fetch
@@ -198,6 +198,7 @@ class EvidenceStore:
             raw_representation,
             unit.publication.source_url,
             encoding=unit.acquisition.decoding,
+            now_utc=now_utc,
         )
         if re_unit is None:
             raise ValueError(f"source admission denied: raw_reverification_failed:{re_status}")
@@ -208,6 +209,8 @@ class EvidenceStore:
             or re_unit.publication.events != unit.publication.events
             or re_unit.article_id != unit.article_id
             or re_unit.completion.represented_body_sha256 != unit.completion.represented_body_sha256
+            or re_unit.completion.checks != unit.completion.checks
+            or re_unit.completion.decision_id != unit.completion.decision_id
         ):
             raise ValueError("source admission denied: raw_reverification_mismatch")
 
@@ -249,14 +252,8 @@ class EvidenceStore:
         if allow_homelab is False:
             return False
         from src.acquisition.homelab_fetch import is_homelab_general_fetch_enabled
-        from src.settings import parse_deployment_profile
 
-        if environ is not None:
-            return is_homelab_general_fetch_enabled(environ)
-        try:
-            return parse_deployment_profile(os.environ) == "homelab"
-        except ValueError:
-            return False
+        return is_homelab_general_fetch_enabled(os.environ if environ is None else environ)
 
     def read_provenance_tier(self, version_id):
         """Return provenance tier ('registry_admitted' or 'untrusted_web') for a stored unit."""
@@ -265,11 +262,26 @@ class EvidenceStore:
         result = self._state.read_artifact("source-unit:" + version_id)
         if result is None:
             raise EvidenceUnavailable("complete source version unavailable")
-        _body, metadata = result
-        kind = metadata.get("kind")
-        if kind == _KIND:
+        body, metadata = result
+        if type(metadata) is not dict:
+            raise EvidenceUnavailable("saved source identity mismatch")
+        try:
+            value = json.loads(body)
+            unit = source_unit_from_dict(value)
+        except (ValueError, UnicodeDecodeError, TypeError) as exc:
+            raise EvidenceUnavailable("saved source unit invalid") from exc
+        if unit.version_id != version_id:
+            raise EvidenceUnavailable("saved source identity mismatch")
+        expected_registry = {
+            "schema_version": 1,
+            "kind": _KIND,
+            "version_id": version_id,
+            "article_id": unit.article_id,
+        }
+        expected_homelab = self._homelab_metadata(unit)
+        if metadata == expected_registry and unit.acquisition.mode != _HOMELAB_MODE:
             return _PROVENANCE_TIER_REGISTRY
-        if kind == _HOMELAB_KIND and metadata.get("provenance_tier") == _PROVENANCE_TIER_UNTRUSTED:
+        if metadata == expected_homelab and unit.acquisition.mode == _HOMELAB_MODE:
             return _PROVENANCE_TIER_UNTRUSTED
         raise EvidenceUnavailable("saved source identity mismatch")
 
@@ -303,15 +315,17 @@ class EvidenceStore:
         self._load_representations(unit)
         return unit
 
-    def representations(self, version_id):
+    def representations(self, version_id, *, environ=None, allow_homelab=None):
         """Return the actual bound received bytes, including all members."""
-        return self._load_representations(self.read(version_id))
+        return self._load_representations(
+            self.read(version_id, environ=environ, allow_homelab=allow_homelab)
+        )
 
-    def passage(self, passage_id):
+    def passage(self, passage_id, *, environ=None, allow_homelab=None):
         if type(passage_id) is not str or ":" not in passage_id:
             raise EvidenceUnavailable("invalid passage identity")
         version_id = passage_id.split(":", 1)[0]
-        unit = self.read(version_id)
+        unit = self.read(version_id, environ=environ, allow_homelab=allow_homelab)
         for passage in unit.passages:
             if passage.passage_id == passage_id:
                 return passage

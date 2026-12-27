@@ -80,34 +80,35 @@ _INSTANT_RE = re.compile(
 _NAIVE_DT_RE = re.compile(r"\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(?:\.\d+)?\Z")
 _CHARSET_RE = re.compile(r"(?:^|;)\s*charset=([A-Za-z0-9._-]+)", re.IGNORECASE)
 _XML_DECL_RE = re.compile(r"^\s*<\?xml[^>]*\?>", re.IGNORECASE)
+_CSS_COMMENT_RE = re.compile(r"/\*.*?\*/", re.DOTALL)
 _HIDDEN_STYLE_RE = re.compile(
     r"(?:^|;)\s*(?:"
     r"display\s*:\s*none"
     r"|visibility\s*:\s*hidden"
-    r"|opacity\s*:\s*0(?:\.0+)?(?:\s*!important)?\s*(?:;|$)"
+    r"|color\s*:\s*transparent"
+    r"|opacity\s*:\s*(?:0(?:\.0*[0-4]\d*|\.0+)?|\.(?:0*[0-4]\d*))(?:\s*!important)?\s*(?:;|$)"
     r"|font-size\s*:\s*0(?:px|pt|em|rem|%)?(?:\s*!important)?\s*(?:;|$)"
     r"|clip-path\s*:\s*inset\(\s*100%"
     r"|clip\s*:\s*rect\(\s*0"
+    r"|transform\s*:\s*scale\(\s*0(?:\.0+)?(?:\s*,\s*0(?:\.0+)?)?\s*\)"
     r"|(?:left|top|text-indent)\s*:\s*-\d{4,}(?:px|em|rem)"
     r")",
     re.IGNORECASE,
 )
+_ZERO_DIM_RE = re.compile(r"(?:^|;)\s*(?:width|height)\s*:\s*0(?:px|pt|em|rem|%)?(?:\s*!important)?\s*(?:;|$)", re.IGNORECASE)
+_OVERFLOW_HIDDEN_RE = re.compile(r"(?:^|;)\s*overflow(?:-[xy])?\s*:\s*hidden(?:\s*!important)?\s*(?:;|$)", re.IGNORECASE)
 _MD_IMAGE_RE = re.compile(r"!\[[^\]]*\]\([^)]*\)")
 _MD_REF_IMAGE_RE = re.compile(r"!\[[^\]]*\]\[[^\]]*\]")
 _MD_LINK_RE = re.compile(r"\[([^\]]*)\]\([^)]*\)")
 _HTML_TAG_RE = re.compile(r"</?[A-Za-z!/?][^>]*>")
 _SPECIAL_DELIM_RE = re.compile(
-    r"<\|[^|>]{0,64}\|>|\[/?INST\]|<</?SYS>>|</?untrusted_web_content[^>]*>",
+    r"<\|[^|]*\|>|\[/?INST\]|<</?SYS>>|</?untrusted_web_content[^>]*>",
     re.IGNORECASE,
 )
-_TWO_PART_PUBLIC_SUFFIXES = frozenset({
-    "co.uk", "org.uk", "ac.uk", "gov.uk",
-    "com.au", "net.au", "org.au", "edu.au", "gov.au",
-    "com.sg", "org.sg", "gov.sg", "edu.sg",
-    "co.jp", "ne.jp", "or.jp", "go.jp",
-    "co.nz", "org.nz", "govt.nz",
-    "com.br", "co.in", "com.hk", "co.kr",
-})
+_UNCLOSED_DELIM_RE = re.compile(
+    r"</?untrusted_web_content\b|<\|[^|]*|\|>|\[/?INST\b|<</?SYS\b",
+    re.IGNORECASE,
+)
 _HIDDEN_TAGS = frozenset({
     "script", "style", "noscript", "template", "iframe", "object", "embed", "svg",
 })
@@ -182,20 +183,31 @@ def _homelab_https_target(url: str) -> tuple[Any, str, int]:
     return parsed, host, port
 
 
-def _registrable_domain(host: str) -> str:
-    norm = (host or "").rstrip(".").lower()
+def _same_host_or_www(origin_host: str, target_host: str) -> bool:
+    """Allow redirects only to exact hostname or strict ``www.`` apex alias.
+
+    Avoids hardcoded Public Suffix List gaps that permit cross-tenant redirects
+    on shared suffixes (e.g. ``*.github.io``, ``*.substack.com``, ``*.com.my``).
+    """
+    orig = (origin_host or "").rstrip(".").lower()
+    targ = (target_host or "").rstrip(".").lower()
+    if not orig or not targ:
+        return False
+    if orig == targ:
+        return True
     try:
-        ipaddress.ip_address(norm)
-        return norm
+        ipaddress.ip_address(orig)
+        return False
     except ValueError:
         pass
-    labels = norm.split(".")
-    if len(labels) <= 2:
-        return norm
-    last_two = ".".join(labels[-2:])
-    if last_two in _TWO_PART_PUBLIC_SUFFIXES and len(labels) >= 3:
-        return ".".join(labels[-3:])
-    return last_two
+    try:
+        ipaddress.ip_address(targ)
+        return False
+    except ValueError:
+        pass
+    orig_apex = orig[4:] if orig.startswith("www.") and orig.count(".") >= 2 else orig
+    targ_apex = targ[4:] if targ.startswith("www.") and targ.count(".") >= 2 else targ
+    return orig_apex == targ_apex
 
 
 def _has_unsafe_unicode(text: str) -> bool:
@@ -232,16 +244,27 @@ def _neutralize_untrusted_text(text: str) -> str:
     cleaned = _MD_IMAGE_RE.sub(" ", cleaned)
     cleaned = _MD_REF_IMAGE_RE.sub(" ", cleaned)
     cleaned = _MD_LINK_RE.sub(r"\1", cleaned)
-    cleaned = _SPECIAL_DELIM_RE.sub(" ", cleaned)
-    cleaned = _HTML_TAG_RE.sub(" ", cleaned)
-    cleaned = cleaned.replace("<<<", " ").replace(">>>", " ")
+    for _ in range(3):
+        prev = cleaned
+        cleaned = _SPECIAL_DELIM_RE.sub(" ", cleaned)
+        cleaned = _UNCLOSED_DELIM_RE.sub(" ", cleaned)
+        cleaned = _HTML_TAG_RE.sub(" ", cleaned)
+        if cleaned == prev:
+            break
+    cleaned = cleaned.replace("<", " ").replace(">", " ")
     return _clean_text(cleaned)
 
 
 def wrap_untrusted_web_text(text: str, *, source_url: str = "") -> str:
     """Wrap untrusted web text in StruQ-style delimiters for future LLM consumers."""
     safe_body = _neutralize_untrusted_text(text)
-    safe_source = _clean_text(source_url)[:512].replace('"', "").replace("<", "").replace(">", "")
+    safe_source = (
+        _clean_text(source_url)[:512]
+        .replace('"', "")
+        .replace("'", "")
+        .replace("<", "")
+        .replace(">", "")
+    )
     attr = f' source="{safe_source}"' if safe_source else ""
     return f"<untrusted_web_content{attr}>\n{safe_body}\n</untrusted_web_content>"
 
@@ -311,32 +334,39 @@ def balance_candidates_by_edition(
 
 
 def _decompress_stream(body: bytes, wbits: int, max_decompressed: int) -> bytes:
-    decompressor = zlib.decompressobj(wbits)
     chunks: list[bytes] = []
     total = 0
-    data = body
-    while data:
-        remaining = max_decompressed - total
-        if remaining < 0:
-            raise FetchFailure("oversize")
-        part = decompressor.decompress(data, remaining + 1)
-        total += len(part)
+    remaining_input = body
+    is_gzip = wbits == 16 + zlib.MAX_WBITS
+    while True:
+        decompressor = zlib.decompressobj(wbits)
+        data = remaining_input
+        while data:
+            remaining = max_decompressed - total
+            if remaining < 0:
+                raise FetchFailure("oversize")
+            part = decompressor.decompress(data, remaining + 1)
+            total += len(part)
+            if total > max_decompressed:
+                raise FetchFailure("oversize")
+            if part:
+                chunks.append(part)
+            next_data = decompressor.unconsumed_tail
+            if next_data and not part and next_data == data:
+                raise FetchFailure("invalid_response")
+            data = next_data
+        tail = decompressor.flush()
+        total += len(tail)
         if total > max_decompressed:
             raise FetchFailure("oversize")
-        if part:
-            chunks.append(part)
-        next_data = decompressor.unconsumed_tail
-        if next_data and not part and next_data == data:
+        if tail:
+            chunks.append(tail)
+        if not decompressor.eof:
             raise FetchFailure("invalid_response")
-        data = next_data
-    tail = decompressor.flush()
-    total += len(tail)
-    if total > max_decompressed:
-        raise FetchFailure("oversize")
-    if tail:
-        chunks.append(tail)
-    if wbits in (16 + zlib.MAX_WBITS, zlib.MAX_WBITS) and not decompressor.eof:
-        raise FetchFailure("invalid_response")
+        if is_gzip and decompressor.unused_data:
+            remaining_input = decompressor.unused_data
+            continue
+        break
     return b"".join(chunks)
 
 
@@ -467,11 +497,11 @@ async def fetch_homelab_public_html(
 
     async def attempt() -> FetchResult:
         current = url
-        initial_domain: str | None = None
+        initial_host: str | None = None
         for hop in range(_MAX_REDIRECTS + 1):
             parsed, host, port = _homelab_https_target(current)
-            if initial_domain is None:
-                initial_domain = _registrable_domain(host)
+            if initial_host is None:
+                initial_host = host
             status, headers, body, address, content_encoding = await _request_homelab(
                 current, parsed, host, port, resolve_fn, connect_fn, max_bytes, max_decompressed_bytes
             )
@@ -485,7 +515,7 @@ async def fetch_homelab_public_html(
                 next_parsed, next_host, _ = _target(next_url)
                 if next_parsed.scheme != "https":
                     raise FetchFailure("unsafe_redirect")
-                if _registrable_domain(next_host) != initial_domain:
+                if not _same_host_or_www(initial_host, next_host):
                     raise FetchFailure("unsafe_redirect")
                 current = next_url
                 continue
@@ -578,8 +608,12 @@ def _is_hidden_node(elem: Any) -> bool:
         if isinstance(input_type, str) and input_type.strip().lower() == "hidden":
             return True
     style = attrib.get("style", "")
-    if isinstance(style, str) and style and _HIDDEN_STYLE_RE.search(style):
-        return True
+    if isinstance(style, str) and style:
+        stripped_style = _CSS_COMMENT_RE.sub("", style)
+        if _HIDDEN_STYLE_RE.search(stripped_style):
+            return True
+        if _ZERO_DIM_RE.search(stripped_style) and _OVERFLOW_HIDDEN_RE.search(stripped_style):
+            return True
     return False
 
 
