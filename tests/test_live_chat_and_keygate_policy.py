@@ -317,7 +317,8 @@ class DeploymentProfileKeygateTests(unittest.TestCase):
 class LiveChatRuntimeTests(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory(prefix="tp-live-chat-")
-        self.root = Path(self.tmp.name)
+        # Resolve macOS /var -> /private/var symlink for strict parent-symlink checks.
+        self.root = Path(self.tmp.name).resolve()
         (self.root / "episodes").mkdir()
         (self.root / "audio").mkdir()
         (self.root / "episodes" / "ep-142.json").write_text(
@@ -660,7 +661,8 @@ class LiveChatRuntimeTests(unittest.IsolatedAsyncioTestCase):
         import stat as _stat
         from src.settings import MODEL_BINDINGS, _load_runtime_bindings_override
         with tempfile.TemporaryDirectory(prefix="tp-bind-uid-") as bdir:
-            bfile = Path(bdir) / "bindings.json"
+            # Resolve macOS /var -> /private/var symlink for strict O_NOFOLLOW traversal.
+            bfile = Path(bdir).resolve() / "bindings.json"
             bfile.write_text(json.dumps({k: "rev-1" for k in MODEL_BINDINGS}), encoding="utf-8")
             os.chmod(bfile, 0o600)
             _, ok_loaded = _load_runtime_bindings_override({"TECHPULSE_RUNTIME_MODEL_BINDINGS_FILE": str(bfile)})
@@ -763,7 +765,7 @@ class LiveChatRuntimeTests(unittest.IsolatedAsyncioTestCase):
         ) as bdir:
             from src.settings import MODEL_BINDINGS
             bindings = {k: "rev-1" for k in MODEL_BINDINGS}
-            bfile = Path(bdir) / "bindings.json"
+            bfile = Path(bdir).resolve() / "bindings.json"
             bfile.write_text(json.dumps(bindings), encoding="utf-8")
             os.chmod(bfile, 0o600)
             svc = SettingsService(folder)
