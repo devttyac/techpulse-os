@@ -393,7 +393,8 @@ async def require_auth(request: Request, x_api_key: Optional[str] = Header(defau
                 raise HTTPException(status_code=403, detail=exc.code) from exc
             try:
                 validated = service.validate_session(token)
-            except AuthIntegrityError as exc:
+            except Exception as exc:
+                logger.warning("Admin session validation failed closed (%s)", type(exc).__name__)
                 raise HTTPException(status_code=401, detail="Unauthorized: auth state unreadable") from exc
             if validated is not None:
                 if request.method.upper() in SAFE_METHODS:
@@ -413,7 +414,8 @@ async def require_auth(request: Request, x_api_key: Optional[str] = Header(defau
         if not secret:
             try:
                 bstate = service.bootstrap_state()
-            except AuthIntegrityError as exc:
+            except Exception as exc:
+                logger.warning("Admin bootstrap state check failed closed (%s)", type(exc).__name__)
                 raise HTTPException(status_code=401, detail="Unauthorized: auth state unreadable") from exc
             if bstate.account_present or bstate.marker_state == "corrupt":
                 raise HTTPException(status_code=401, detail="Unauthorized: sole-admin session required")
