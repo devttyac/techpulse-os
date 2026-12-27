@@ -2,7 +2,9 @@
 
 import hashlib
 import json
+import os
 import re
+from urllib.parse import urlsplit
 
 from src.evidence_contracts import source_unit_from_dict, source_unit_to_dict
 from src.acquisition.readiness import admit_source_unit
@@ -10,6 +12,11 @@ from src.acquisition.readiness import admit_source_unit
 
 _VERSION = re.compile(r"[0-9a-f]{64}\Z")
 _KIND = "complete-source-unit-v1"
+_HOMELAB_KIND = "homelab-source-unit-v1"
+_HOMELAB_MODE = "homelab_controlled_http"
+_PROVENANCE_TIER_REGISTRY = "registry_admitted"
+_PROVENANCE_TIER_UNTRUSTED = "untrusted_web"
+_COMPLETENESS_HEURISTIC = "unverified_homelab_heuristic"
 
 
 class EvidenceUnavailable(ValueError):
@@ -86,46 +93,132 @@ class EvidenceStore:
                                          "version_id": unit.version_id,
                                          "article_id": unit.article_id})
 
+    def _validate_unit_unicode(self, unit, has_unsafe_unicode):
+        strings = [
+            unit.article_id,
+            unit.source_kind,
+            unit.unit_scope,
+            unit.publication.publisher,
+            unit.publication.source_url,
+            unit.acquisition.mode,
+            unit.acquisition.client,
+            unit.acquisition.configuration_revision,
+            unit.acquisition.decoding,
+            unit.acquisition.safe_header_evidence,
+            unit.acquisition.extraction_policy_revision,
+            unit.completion.decision_id,
+            unit.completion.profile_revision,
+            unit.completion.declared_scope,
+        ]
+        for ev in unit.publication.events:
+            strings.extend((ev.event_type, ev.status, ev.raw_value, ev.source_location,
+                            ev.precision, ev.offset, ev.owner, ev.explanation))
+            strings.extend(ev.conflicting_values)
+        for chk in unit.completion.checks:
+            strings.extend((chk.check_id, chk.status, chk.evidence_ref))
+        for block in unit.blocks:
+            strings.extend((block.block_id, block.kind, block.text))
+            for val in block.source_locator.details.values():
+                if isinstance(val, str):
+                    strings.append(val)
+        return any(has_unsafe_unicode(s) for s in strings if isinstance(s, str))
+
+    def _homelab_metadata(self, unit):
+        return {
+            "schema_version": 1,
+            "kind": _HOMELAB_KIND,
+            "version_id": unit.version_id,
+            "article_id": unit.article_id,
+            "provenance_tier": _PROVENANCE_TIER_UNTRUSTED,
+            "acquisition_mode": _HOMELAB_MODE,
+            "completeness_attestation": _COMPLETENESS_HEURISTIC,
+        }
+
     def save_homelab_unit(self, unit, raw_representation, *, environ=None):
         """Persist a homelab-fetched publisher article without relaxing ``save()``.
 
         Strictly denied in ``public`` deployments or when the homelab fetch
-        feature flag is disabled. Idempotent on repeated saves of the exact
-        same ``version_id``.
+        feature flag is disabled. Stores units in the distinct
+        ``homelab-source-unit-v1`` / ``untrusted_web`` provenance namespace and
+        re-verifies extracted blocks against ``raw_representation`` HTML before
+        committing. Idempotent on repeated saves of the exact same
+        ``version_id``.
         """
         from src.acquisition.homelab_fetch import (
             HOMELAB_ACQUISITION_CLIENT,
             HOMELAB_ACQUISITION_MODE,
+            HOMELAB_EXTRACTION_POLICY_REVISION,
+            HOMELAB_PROFILE_REVISION,
+            MAX_HOMELAB_DECOMPRESSED_BYTES,
             MIN_HOMELAB_BODY_CHARS,
             _has_unsafe_unicode,
+            _homelab_https_target,
+            extract_homelab_source_unit,
             is_homelab_general_fetch_enabled,
         )
+        from src.acquisition.http import FetchFailure
 
         if not is_homelab_general_fetch_enabled(environ):
             raise ValueError("source admission denied: homelab_fetch_forbidden_in_public")
         value = source_unit_to_dict(unit)
         if (
             unit.source_kind != "publisher_article"
+            or unit.unit_scope != "single_html_article"
             or unit.acquisition.mode != HOMELAB_ACQUISITION_MODE
             or unit.acquisition.client != HOMELAB_ACQUISITION_CLIENT
+            or unit.acquisition.configuration_revision != HOMELAB_PROFILE_REVISION
+            or unit.acquisition.extraction_policy_revision != HOMELAB_EXTRACTION_POLICY_REVISION
+            or unit.completion.profile_revision != HOMELAB_PROFILE_REVISION
+            or unit.completion.declared_scope != "single_html_article"
             or len(unit.acquisition.members) != 0
         ):
             raise ValueError("source admission denied: invalid_homelab_recipe")
+        try:
+            _homelab_https_target(unit.publication.source_url)
+        except FetchFailure as exc:
+            raise ValueError(f"source admission denied: {exc.reason}") from None
+        expected_publisher = (urlsplit(unit.publication.source_url).hostname or "").rstrip(".").lower()
+        if not expected_publisher or unit.publication.publisher != expected_publisher:
+            raise ValueError("source admission denied: publisher_host_mismatch")
         if (
             type(raw_representation) is not bytes
+            or not raw_representation
+            or len(raw_representation) > MAX_HOMELAB_DECOMPRESSED_BYTES
             or hashlib.sha256(raw_representation).hexdigest()
             != unit.acquisition.raw_representation_sha256
         ):
             raise ValueError("raw representation digest mismatch")
-        total_chars = sum(len(block.text) for block in unit.blocks)
-        if total_chars < MIN_HOMELAB_BODY_CHARS:
+        if self._validate_unit_unicode(unit, _has_unsafe_unicode):
+            raise ValueError("source admission denied: unsafe_unit_unicode")
+        body_chars = sum(len(block.text) for block in unit.blocks if block.kind != "heading")
+        if len(unit.blocks) < 2 or body_chars < MIN_HOMELAB_BODY_CHARS:
             raise ValueError("source admission denied: body_too_short")
-        if any(_has_unsafe_unicode(block.text) for block in unit.blocks):
-            raise ValueError("source admission denied: unsafe_block_unicode")
+
+        re_unit, re_status = extract_homelab_source_unit(
+            raw_representation,
+            unit.publication.source_url,
+            encoding=unit.acquisition.decoding,
+        )
+        if re_unit is None:
+            raise ValueError(f"source admission denied: raw_reverification_failed:{re_status}")
+        if (
+            re_unit.blocks != unit.blocks
+            or re_unit.normalized_sha256 != unit.normalized_sha256
+            or re_unit.publication.publisher != unit.publication.publisher
+            or re_unit.publication.events != unit.publication.events
+            or re_unit.article_id != unit.article_id
+            or re_unit.completion.represented_body_sha256 != unit.completion.represented_body_sha256
+        ):
+            raise ValueError("source admission denied: raw_reverification_mismatch")
+
         version_id = unit.version_id
         artifact_id = "source-unit:" + version_id
-        if self._state.read_artifact(artifact_id) is not None:
-            self.read(version_id)
+        existing = self._state.read_artifact(artifact_id)
+        if existing is not None:
+            _existing_body, existing_meta = existing
+            if existing_meta.get("kind") != _HOMELAB_KIND:
+                raise ValueError("source admission denied: artifact_namespace_conflict")
+            self.read(version_id, environ=environ, allow_homelab=True)
             return version_id, False
         self._save_representation(
             "source-raw:" + version_id,
@@ -144,18 +237,43 @@ class EvidenceStore:
         ).encode("utf-8")
         self._state.put_artifact(
             artifact_id,
-            _KIND,
+            _HOMELAB_KIND,
             body,
-            {
-                "schema_version": 1,
-                "kind": _KIND,
-                "version_id": version_id,
-                "article_id": unit.article_id,
-            },
+            self._homelab_metadata(unit),
         )
         return version_id, True
 
-    def read(self, version_id):
+    def _homelab_read_allowed(self, *, environ=None, allow_homelab=None):
+        if allow_homelab is True:
+            return True
+        if allow_homelab is False:
+            return False
+        from src.acquisition.homelab_fetch import is_homelab_general_fetch_enabled
+        from src.settings import parse_deployment_profile
+
+        if environ is not None:
+            return is_homelab_general_fetch_enabled(environ)
+        try:
+            return parse_deployment_profile(os.environ) == "homelab"
+        except ValueError:
+            return False
+
+    def read_provenance_tier(self, version_id):
+        """Return provenance tier ('registry_admitted' or 'untrusted_web') for a stored unit."""
+        if type(version_id) is not str or not _VERSION.fullmatch(version_id):
+            raise EvidenceUnavailable("invalid source version")
+        result = self._state.read_artifact("source-unit:" + version_id)
+        if result is None:
+            raise EvidenceUnavailable("complete source version unavailable")
+        _body, metadata = result
+        kind = metadata.get("kind")
+        if kind == _KIND:
+            return _PROVENANCE_TIER_REGISTRY
+        if kind == _HOMELAB_KIND and metadata.get("provenance_tier") == _PROVENANCE_TIER_UNTRUSTED:
+            return _PROVENANCE_TIER_UNTRUSTED
+        raise EvidenceUnavailable("saved source identity mismatch")
+
+    def read(self, version_id, *, environ=None, allow_homelab=None):
         if type(version_id) is not str or not _VERSION.fullmatch(version_id):
             raise EvidenceUnavailable("invalid source version")
         result = self._state.read_artifact("source-unit:" + version_id)
@@ -167,9 +285,20 @@ class EvidenceStore:
             unit = source_unit_from_dict(value)
         except (ValueError, UnicodeDecodeError, TypeError) as exc:
             raise EvidenceUnavailable("saved source unit invalid") from exc
-        if (metadata != {"schema_version": 1, "kind": _KIND,
-                         "version_id": version_id, "article_id": unit.article_id}
-                or unit.version_id != version_id):
+        if unit.version_id != version_id:
+            raise EvidenceUnavailable("saved source identity mismatch")
+        expected_registry = {"schema_version": 1, "kind": _KIND,
+                             "version_id": version_id, "article_id": unit.article_id}
+        expected_homelab = self._homelab_metadata(unit)
+        if metadata == expected_registry:
+            if unit.acquisition.mode == _HOMELAB_MODE:
+                raise EvidenceUnavailable("homelab unit in registry namespace")
+        elif metadata == expected_homelab:
+            if unit.acquisition.mode != _HOMELAB_MODE:
+                raise EvidenceUnavailable("saved source identity mismatch")
+            if not self._homelab_read_allowed(environ=environ, allow_homelab=allow_homelab):
+                raise EvidenceUnavailable("homelab source unit forbidden")
+        else:
             raise EvidenceUnavailable("saved source identity mismatch")
         self._load_representations(unit)
         return unit

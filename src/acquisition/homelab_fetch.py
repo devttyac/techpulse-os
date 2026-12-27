@@ -1,19 +1,20 @@
 """Controlled homelab public-HTML acquisition and offline article extraction.
 
-Strictly gated to ``TECHPULSE_DEPLOYMENT_PROFILE=homelab`` (and enabled by
-default in homelab unless ``TECHPULSE_HOMELAB_GENERAL_FETCH`` is disabled).
+Strictly gated to explicit ``TECHPULSE_DEPLOYMENT_PROFILE=homelab`` AND explicit
+``TECHPULSE_HOMELAB_GENERAL_FETCH=1`` (or ``true``); fails closed otherwise.
 Never runs in ``public`` deployments, never alters ``profiles.json``, never
-forges human-frozen receipts, and always reuses the SSRF-hardened DNS/IP/hop
-primitives from ``src.acquisition.http``.
+forges human-frozen receipts, requires HTTPS-only same-registrable-domain
+redirects, and always reuses the SSRF-hardened DNS/IP/hop primitives from
+``src.acquisition.http``.
 """
 
 from __future__ import annotations
 
 import asyncio
-import codecs
 from datetime import date, datetime, timedelta, timezone
 import hashlib
 import inspect
+import ipaddress
 import json
 import os
 import re
@@ -22,6 +23,7 @@ import unicodedata
 from urllib.parse import urljoin, urlsplit
 import zlib
 
+from lxml import etree as lxml_etree, html as lxml_html
 import trafilatura
 
 from src.acquisition.catalogue import EDITION_IDS
@@ -68,6 +70,7 @@ HOMELAB_PER_URL_TIMEOUT_SECONDS = 10.0
 HOMELAB_BATCH_TIMEOUT_SECONDS = 25.0
 
 _SHORT_GATE_THRESHOLD_CHARS = 1200
+_BOT_CHALLENGE_PREFIX_CHARS = 262_144
 _LINE_BREAK_CONTROLS = frozenset({"\u0085", "\u2028", "\u2029"})
 _SPACE_RE = re.compile(r"\s+")
 _DAY_RE = re.compile(r"\d{4}-\d{2}-\d{2}\Z")
@@ -75,13 +78,53 @@ _INSTANT_RE = re.compile(
     r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})\Z"
 )
 _NAIVE_DT_RE = re.compile(r"\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(?:\.\d+)?\Z")
-_TITLE_TAG_RE = re.compile(r"<title[^>]*>(.*?)</title>", re.IGNORECASE | re.DOTALL)
-_STRIP_SCRIPT_STYLE_RE = re.compile(
-    r"<(?:script|style|noscript)[^>]*>.*?</(?:script|style|noscript)>",
-    re.IGNORECASE | re.DOTALL,
-)
-_HTML_TAG_RE = re.compile(r"<[^>]+>")
 _CHARSET_RE = re.compile(r"(?:^|;)\s*charset=([A-Za-z0-9._-]+)", re.IGNORECASE)
+_XML_DECL_RE = re.compile(r"^\s*<\?xml[^>]*\?>", re.IGNORECASE)
+_HIDDEN_STYLE_RE = re.compile(
+    r"(?:^|;)\s*(?:"
+    r"display\s*:\s*none"
+    r"|visibility\s*:\s*hidden"
+    r"|opacity\s*:\s*0(?:\.0+)?(?:\s*!important)?\s*(?:;|$)"
+    r"|font-size\s*:\s*0(?:px|pt|em|rem|%)?(?:\s*!important)?\s*(?:;|$)"
+    r"|clip-path\s*:\s*inset\(\s*100%"
+    r"|clip\s*:\s*rect\(\s*0"
+    r"|(?:left|top|text-indent)\s*:\s*-\d{4,}(?:px|em|rem)"
+    r")",
+    re.IGNORECASE,
+)
+_MD_IMAGE_RE = re.compile(r"!\[[^\]]*\]\([^)]*\)")
+_MD_REF_IMAGE_RE = re.compile(r"!\[[^\]]*\]\[[^\]]*\]")
+_MD_LINK_RE = re.compile(r"\[([^\]]*)\]\([^)]*\)")
+_HTML_TAG_RE = re.compile(r"</?[A-Za-z!/?][^>]*>")
+_SPECIAL_DELIM_RE = re.compile(
+    r"<\|[^|>]{0,64}\|>|\[/?INST\]|<</?SYS>>|</?untrusted_web_content[^>]*>",
+    re.IGNORECASE,
+)
+_TWO_PART_PUBLIC_SUFFIXES = frozenset({
+    "co.uk", "org.uk", "ac.uk", "gov.uk",
+    "com.au", "net.au", "org.au", "edu.au", "gov.au",
+    "com.sg", "org.sg", "gov.sg", "edu.sg",
+    "co.jp", "ne.jp", "or.jp", "go.jp",
+    "co.nz", "org.nz", "govt.nz",
+    "com.br", "co.in", "com.hk", "co.kr",
+})
+_HIDDEN_TAGS = frozenset({
+    "script", "style", "noscript", "template", "iframe", "object", "embed", "svg",
+})
+_PRESERVED_HEAD_TAGS = frozenset({"html", "head", "title", "meta", "link", "body"})
+_ALLOWED_HTML_CHARSETS = {
+    "utf-8": "utf-8",
+    "utf8": "utf-8",
+    "us-ascii": "ascii",
+    "ascii": "ascii",
+    "latin-1": "latin-1",
+    "latin1": "latin-1",
+    "iso-8859-1": "iso-8859-1",
+    "iso8859-1": "iso-8859-1",
+    "iso_8859-1": "iso-8859-1",
+    "windows-1252": "cp1252",
+    "cp1252": "cp1252",
+}
 
 _ALLOWED_HTML_TYPES = ("text/html", "application/xhtml+xml")
 
@@ -106,28 +149,53 @@ _SOFT_GATE_MARKERS = _HARD_BOT_MARKERS + (
     "membership required",
 )
 
-_TRUE_FLAG_VALUES = frozenset({"", "1", "true"})
+_TRUE_FLAG_VALUES = frozenset({"1", "true"})
 _FALSE_FLAG_VALUES = frozenset({"0", "false", "no", "off"})
 
 
 def is_homelab_general_fetch_enabled(environ: Mapping[str, str] | None = None) -> bool:
-    """Return True only in ``homelab`` profile when the feature flag is enabled."""
+    """Return True only with explicit ``homelab`` profile and explicit opt-in flag."""
     env = os.environ if environ is None else environ
+    raw_profile = env.get("TECHPULSE_DEPLOYMENT_PROFILE")
+    if type(raw_profile) is not str or raw_profile.strip().lower() != "homelab":
+        return False
     try:
         profile = parse_deployment_profile(env)
     except ValueError:
         return False
     if profile != "homelab":
         return False
-    raw = env.get(HOMELAB_GENERAL_FETCH_ENV_VAR, "1")
+    raw = env.get(HOMELAB_GENERAL_FETCH_ENV_VAR)
     if type(raw) is not str:
         return False
     normalized = raw.strip().lower()
     if normalized in _TRUE_FLAG_VALUES:
         return True
-    if normalized in _FALSE_FLAG_VALUES:
-        return False
     return False
+
+
+def _homelab_https_target(url: str) -> tuple[Any, str, int]:
+    """Validate URL via ``_target`` and require HTTPS for homelab public HTML."""
+    parsed, host, port = _target(url)
+    if parsed.scheme != "https":
+        raise FetchFailure("unsafe_url")
+    return parsed, host, port
+
+
+def _registrable_domain(host: str) -> str:
+    norm = (host or "").rstrip(".").lower()
+    try:
+        ipaddress.ip_address(norm)
+        return norm
+    except ValueError:
+        pass
+    labels = norm.split(".")
+    if len(labels) <= 2:
+        return norm
+    last_two = ".".join(labels[-2:])
+    if last_two in _TWO_PART_PUBLIC_SUFFIXES and len(labels) >= 3:
+        return ".".join(labels[-3:])
+    return last_two
 
 
 def _has_unsafe_unicode(text: str) -> bool:
@@ -143,8 +211,9 @@ def _has_unsafe_unicode(text: str) -> bool:
 def _clean_text(text: str) -> str:
     if not isinstance(text, str):
         return ""
+    normalized = unicodedata.normalize("NFKC", text)
     chars: list[str] = []
-    for ch in text:
+    for ch in normalized:
         code = ord(ch)
         if code < 0x20 or code == 0x7F or 0x80 <= code <= 0x9F or ch in _LINE_BREAK_CONTROLS:
             chars.append(" ")
@@ -153,6 +222,28 @@ def _clean_text(text: str) -> str:
         else:
             chars.append(ch)
     return _SPACE_RE.sub(" ", "".join(chars)).strip()
+
+
+def _neutralize_untrusted_text(text: str) -> str:
+    """Apply NFKC, strip Markdown images/exfil links, HTML tags, and PI delimiters."""
+    cleaned = _clean_text(text)
+    if not cleaned:
+        return ""
+    cleaned = _MD_IMAGE_RE.sub(" ", cleaned)
+    cleaned = _MD_REF_IMAGE_RE.sub(" ", cleaned)
+    cleaned = _MD_LINK_RE.sub(r"\1", cleaned)
+    cleaned = _SPECIAL_DELIM_RE.sub(" ", cleaned)
+    cleaned = _HTML_TAG_RE.sub(" ", cleaned)
+    cleaned = cleaned.replace("<<<", " ").replace(">>>", " ")
+    return _clean_text(cleaned)
+
+
+def wrap_untrusted_web_text(text: str, *, source_url: str = "") -> str:
+    """Wrap untrusted web text in StruQ-style delimiters for future LLM consumers."""
+    safe_body = _neutralize_untrusted_text(text)
+    safe_source = _clean_text(source_url)[:512].replace('"', "").replace("<", "").replace(">", "")
+    attr = f' source="{safe_source}"' if safe_source else ""
+    return f"<untrusted_web_content{attr}>\n{safe_body}\n</untrusted_web_content>"
 
 
 def _candidate_first_edition(candidate: dict[str, Any]) -> str:
@@ -180,11 +271,15 @@ def balance_candidates_by_edition(
     for item in candidates:
         if not isinstance(item, dict):
             continue
+        if item.get("evidence_status") != "discovery_only":
+            continue
+        if type(item.get("sponsor")) is not bool or item.get("sponsor") is not False:
+            continue
         url = item.get("url")
         if type(url) is not str or url in seen_urls:
             continue
         try:
-            _target(url)
+            _homelab_https_target(url)
         except FetchFailure:
             continue
         seen_urls.add(url)
@@ -240,7 +335,7 @@ def _decompress_stream(body: bytes, wbits: int, max_decompressed: int) -> bytes:
         raise FetchFailure("oversize")
     if tail:
         chunks.append(tail)
-    if wbits == 16 + zlib.MAX_WBITS and not decompressor.eof:
+    if wbits in (16 + zlib.MAX_WBITS, zlib.MAX_WBITS) and not decompressor.eof:
         raise FetchFailure("invalid_response")
     return b"".join(chunks)
 
@@ -320,6 +415,14 @@ async def _request_homelab(
         length = headers.get("content-length")
         if transfer and (transfer.strip().lower() != "chunked" or length is not None):
             raise FetchFailure("invalid_response")
+        if status in _REDIRECTS:
+            return status, headers, b"", address, content_encoding
+        if status != 200:
+            return status, headers, b"", address, content_encoding
+        raw_content_type = headers.get("content-type", "")
+        media_type = raw_content_type.split(";", 1)[0].strip().lower()
+        if not any(media_type == allowed for allowed in _ALLOWED_HTML_TYPES):
+            return status, headers, b"", address, content_encoding
         if transfer:
             wire_body = await _read_chunked(reader, max_bytes)
         elif length is not None:
@@ -333,8 +436,6 @@ async def _request_homelab(
         else:
             wire_body = await _read_close_delimited(reader, max_bytes)
 
-        if status in _REDIRECTS:
-            return status, headers, b"", address, content_encoding
         decoded_body = _safe_decompress(wire_body, content_encoding, max_decompressed_bytes)
         return status, headers, decoded_body, address, content_encoding
     finally:
@@ -366,8 +467,11 @@ async def fetch_homelab_public_html(
 
     async def attempt() -> FetchResult:
         current = url
+        initial_domain: str | None = None
         for hop in range(_MAX_REDIRECTS + 1):
-            parsed, host, port = _target(current)
+            parsed, host, port = _homelab_https_target(current)
+            if initial_domain is None:
+                initial_domain = _registrable_domain(host)
             status, headers, body, address, content_encoding = await _request_homelab(
                 current, parsed, host, port, resolve_fn, connect_fn, max_bytes, max_decompressed_bytes
             )
@@ -378,8 +482,10 @@ async def fetch_homelab_public_html(
                 if not location:
                     raise FetchFailure("invalid_redirect")
                 next_url = urljoin(current, location.strip())
-                next_parsed, _, _ = _target(next_url)
-                if parsed.scheme == "https" and next_parsed.scheme != "https":
+                next_parsed, next_host, _ = _target(next_url)
+                if next_parsed.scheme != "https":
+                    raise FetchFailure("unsafe_redirect")
+                if _registrable_domain(next_host) != initial_domain:
                     raise FetchFailure("unsafe_redirect")
                 current = next_url
                 continue
@@ -423,21 +529,95 @@ async def fetch_homelab_public_html(
 
 
 def _safe_decode_html(raw_html_bytes: bytes, encoding: str) -> tuple[str, str]:
-    chosen = encoding.strip().lower() if isinstance(encoding, str) and encoding.strip() else "utf-8"
+    requested = encoding.strip().lower() if isinstance(encoding, str) and encoding.strip() else "utf-8"
+    chosen = _ALLOWED_HTML_CHARSETS.get(requested, "utf-8")
     try:
-        codecs.lookup(chosen)
-    except LookupError:
-        chosen = "utf-8"
-    return raw_html_bytes.decode(chosen, errors="replace"), chosen
+        return raw_html_bytes.decode(chosen, errors="replace"), chosen
+    except (LookupError, UnicodeDecodeError):
+        return raw_html_bytes.decode("utf-8", errors="replace"), "utf-8"
+
+
+def _parse_html_safe(html_text: str) -> Any | None:
+    cleaned = _XML_DECL_RE.sub("", html_text)
+    encoded = cleaned.encode("utf-8", errors="replace")
+    try:
+        return lxml_html.fromstring(
+            encoded,
+            parser=lxml_html.HTMLParser(
+                encoding="utf-8",
+                no_network=True,
+                recover=True,
+                huge_tree=False,
+            ),
+        )
+    except (lxml_etree.LxmlError, ValueError, TypeError):
+        return None
+
+
+def _is_hidden_node(elem: Any) -> bool:
+    tag = getattr(elem, "tag", None)
+    if callable(tag):  # Comment / ProcessingInstruction
+        return True
+    if not isinstance(tag, str):
+        return False
+    tag_l = tag.lower()
+    if tag_l in _PRESERVED_HEAD_TAGS:
+        return False
+    if tag_l in _HIDDEN_TAGS:
+        return True
+    attrib = getattr(elem, "attrib", None)
+    if not attrib:
+        return False
+    if "hidden" in attrib:
+        return True
+    aria_hidden = attrib.get("aria-hidden", "")
+    if isinstance(aria_hidden, str) and aria_hidden.strip().lower() == "true":
+        return True
+    if tag_l == "input":
+        input_type = attrib.get("type", "")
+        if isinstance(input_type, str) and input_type.strip().lower() == "hidden":
+            return True
+    style = attrib.get("style", "")
+    if isinstance(style, str) and style and _HIDDEN_STYLE_RE.search(style):
+        return True
+    return False
+
+
+def _strip_hidden_html_nodes(html_text: str) -> str:
+    root = _parse_html_safe(html_text)
+    if root is None:
+        return html_text
+    to_remove: list[Any] = []
+    for elem in root.iter():
+        if _is_hidden_node(elem):
+            to_remove.append(elem)
+    for elem in to_remove:
+        parent = elem.getparent()
+        if parent is not None:
+            parent.remove(elem)
+    try:
+        return lxml_html.tostring(root, encoding="unicode", method="html")
+    except (lxml_etree.LxmlError, ValueError, TypeError):
+        return html_text
 
 
 def _is_hard_bot_challenge(html_text: str) -> bool:
-    title_match = _TITLE_TAG_RE.search(html_text)
-    title_text = _clean_text(_HTML_TAG_RE.sub(" ", title_match.group(1))).lower() if title_match else ""
+    prefix = html_text[:_BOT_CHALLENGE_PREFIX_CHARS]
+    root = _parse_html_safe(prefix)
+    if root is None:
+        return False
+    title_nodes = root.xpath(".//title")
+    title_text = _clean_text("".join(title_nodes[0].itertext())).lower() if title_nodes else ""
     if title_text == "access denied" or title_text.startswith("access denied "):
         return True
-    stripped = _STRIP_SCRIPT_STYLE_RE.sub(" ", html_text[:65536])
-    visible_prefix = _clean_text(_HTML_TAG_RE.sub(" ", stripped))[:600].lower()
+    to_remove = [elem for elem in root.iter() if _is_hidden_node(elem)]
+    for elem in to_remove:
+        parent = elem.getparent()
+        if parent is not None:
+            parent.remove(elem)
+    body_nodes = root.xpath(".//body")
+    visible_raw = "".join(body_nodes[0].itertext()) if body_nodes else "".join(root.itertext())
+    visible_prefix = _clean_text(visible_raw)[:2000].lower()
     combined = f"{title_text} {visible_prefix}"
     return any(marker in combined for marker in _HARD_BOT_MARKERS)
 
@@ -515,25 +695,7 @@ def _resolve_publication_date(
                     explanation="",
                 )
 
-    if isinstance(tldr_issue_date, str):
-        issue_date = tldr_issue_date.strip()
-        if _DAY_RE.fullmatch(issue_date):
-            try:
-                parsed_issue = date.fromisoformat(issue_date)
-            except ValueError:
-                parsed_issue = None
-            if parsed_issue is not None and parsed_issue <= max_day:
-                return DateEvidence(
-                    event_type="publisher_publication",
-                    status="known",
-                    raw_value=parsed_issue.isoformat(),
-                    source_location="tldr_issue_index",
-                    precision="day",
-                    offset="",
-                    owner=publisher,
-                    conflicting_values=(),
-                    explanation="Article metadata omitted publication date; bound to TLDR issue date.",
-                )
+    _ = tldr_issue_date  # Never forge TLDR issue dates as publisher publication dates.
     return None
 
 
@@ -550,6 +712,14 @@ def _format_safe_header_evidence(safe_headers: Mapping[str, str] | None) -> str:
     return "; ".join(parts) if parts else "content-type=text/html"
 
 
+def extract_untrusted_display_name(parsed: Mapping[str, Any]) -> str:
+    """Return extracted HTML site metadata strictly as an untrusted display label."""
+    if not isinstance(parsed, Mapping):
+        return ""
+    raw = parsed.get("source-hostname") or parsed.get("hostname") or ""
+    return _neutralize_untrusted_text(str(raw))[:160]
+
+
 def extract_homelab_source_unit(
     raw_html_bytes: bytes,
     final_url: str,
@@ -561,6 +731,7 @@ def extract_homelab_source_unit(
     now_utc: datetime | None = None,
 ) -> tuple[SourceUnit | None, str]:
     """Extract and validate a complete SourceUnit strictly offline from fetched HTML."""
+    _ = tldr_title  # Do not inject external discovery titles into HTML evidence blocks.
     if (
         type(raw_html_bytes) is not bytes
         or not raw_html_bytes
@@ -568,7 +739,7 @@ def extract_homelab_source_unit(
     ):
         return None, "invalid_raw_bytes"
     try:
-        _target(final_url)
+        _homelab_https_target(final_url)
     except FetchFailure:
         return None, "unsafe_url"
 
@@ -576,14 +747,15 @@ def extract_homelab_source_unit(
     if _is_hard_bot_challenge(html_text):
         return None, "bot_challenge_or_paywall"
 
+    cleaned_html = _strip_hidden_html_nodes(html_text)
     extracted_raw = trafilatura.extract(
-        html_text,
+        cleaned_html,
         url=final_url,
         output_format="json",
         with_metadata=True,
         include_comments=False,
         include_tables=True,
-        favor_recall=True,
+        favor_recall=False,
     )
     if not isinstance(extracted_raw, str) or not extracted_raw.strip():
         return None, "extraction_empty"
@@ -598,7 +770,10 @@ def extract_homelab_source_unit(
     if not isinstance(raw_body, str) or not raw_body.strip():
         return None, "extraction_empty"
 
-    lines = [_clean_text(line) for line in raw_body.replace("\r\n", "\n").replace("\r", "\n").split("\n")]
+    lines = [
+        _neutralize_untrusted_text(line)
+        for line in raw_body.replace("\r\n", "\n").replace("\r", "\n").split("\n")
+    ]
     lines = [line for line in lines if line and not _has_unsafe_unicode(line)]
     if not lines:
         return None, "extraction_empty"
@@ -608,7 +783,7 @@ def extract_homelab_source_unit(
         return None, "bot_challenge_or_paywall"
 
     title_raw = parsed.get("title")
-    title = _clean_text(title_raw) if isinstance(title_raw, str) and title_raw.strip() else _clean_text(tldr_title)
+    title = _neutralize_untrusted_text(title_raw) if isinstance(title_raw, str) and title_raw.strip() else ""
     if title and _has_unsafe_unicode(title):
         title = ""
 
@@ -619,7 +794,7 @@ def extract_homelab_source_unit(
                 block_id="h1",
                 kind="heading",
                 text=title[:300],
-                source_locator=SourceLocator("html", {"selector": "article > h1"}),
+                source_locator=SourceLocator("html", {"selector": "trafilatura-json:title"}),
             )
         )
 
@@ -635,17 +810,17 @@ def extract_homelab_source_unit(
                 block_id=f"b{para_idx}",
                 kind="paragraph",
                 text=line,
-                source_locator=SourceLocator("html", {"selector": f"article > p:nth-of-type({para_idx})"}),
+                source_locator=SourceLocator("html", {"selector": f"trafilatura-json:block:{para_idx}"}),
             )
         )
 
-    total_chars = sum(len(block.text) for block in blocks)
-    if len(blocks) < 2 or total_chars < MIN_HOMELAB_BODY_CHARS:
+    body_chars = sum(len(block.text) for block in blocks if block.kind != "heading")
+    if len(blocks) < 2 or para_idx < 1 or body_chars < MIN_HOMELAB_BODY_CHARS:
         return None, "body_too_short"
 
-    publisher_raw = parsed.get("source-hostname") or parsed.get("hostname") or urlsplit(final_url).hostname or ""
-    publisher = _clean_text(str(publisher_raw))[:160]
-    if not publisher:
+    # Pin publisher identity strictly to the verified final_url hostname.
+    publisher = (urlsplit(final_url).hostname or "").rstrip(".").lower()[:160]
+    if not publisher or _has_unsafe_unicode(publisher):
         return None, "missing_publisher"
 
     ref_now = datetime.now(timezone.utc) if now_utc is None else now_utc.astimezone(timezone.utc)
@@ -653,16 +828,20 @@ def extract_homelab_source_unit(
     if pub_event is None:
         return None, "missing_publication_date"
 
-    article_id = "hl-" + hashlib.sha256(final_url.encode("utf-8")).hexdigest()[:24]
     raw_sha = hashlib.sha256(raw_html_bytes).hexdigest()
     body_sha = hashlib.sha256("\n".join(b.text for b in blocks).encode("utf-8")).hexdigest()
+    # Derive article_id from publisher + content digest (never from URL).
+    article_id = "hl-" + hashlib.sha256(f"{publisher}\n{body_sha}".encode("utf-8")).hexdigest()[:24]
     header_evidence = _format_safe_header_evidence(safe_headers)
 
     checks = tuple(
         CompletionCheck(
             check_id=cid,
             status="passed",
-            evidence_ref=f"homelab:{HOMELAB_PROFILE_REVISION}:{cid}:ok",
+            evidence_ref=(
+                f"unverified_homelab_heuristic:{HOMELAB_PROFILE_REVISION}:"
+                f"{cid}:body_chars={body_chars}:blocks={len(blocks)}"
+            ),
         )
         for cid in ("identity", "body_boundary", "continuation", "structure")
     )
@@ -687,7 +866,7 @@ def extract_homelab_source_unit(
                 members=(),
             ),
             completion=CompletionEvidence(
-                decision_id=f"hl-dec-{article_id}",
+                decision_id=f"hl-heuristic-{article_id}",
                 profile_revision=HOMELAB_PROFILE_REVISION,
                 confirmed_complete=True,
                 represented_body_sha256=body_sha,
@@ -771,14 +950,19 @@ async def fetch_and_extract_homelab_batch(
 
             summary["fetched"] += 1
             final_url = result.final_url or url
-            unit, status = extract_homelab_source_unit(
-                result.raw_bytes,
-                final_url,
-                tldr_title=tldr_title,
-                tldr_issue_date=tldr_date,
-                safe_headers=result.safe_headers,
-                encoding=result.decoding or "utf-8",
-            )
+            try:
+                unit, status = await asyncio.to_thread(
+                    extract_homelab_source_unit,
+                    result.raw_bytes,
+                    final_url,
+                    tldr_title=tldr_title,
+                    tldr_issue_date=tldr_date,
+                    safe_headers=result.safe_headers,
+                    encoding=result.decoding or "utf-8",
+                )
+            except Exception:
+                _skip("extract_error")
+                return
             if unit is None:
                 _skip(status)
                 return
@@ -786,7 +970,10 @@ async def fetch_and_extract_homelab_batch(
             summary["admitted"] += 1
 
     tasks = [asyncio.create_task(_worker(candidate)) for candidate in balanced]
-    _done, pending = await asyncio.wait(tasks, timeout=HOMELAB_BATCH_TIMEOUT_SECONDS)
+    done, pending = await asyncio.wait(tasks, timeout=HOMELAB_BATCH_TIMEOUT_SECONDS)
+    for task in done:
+        if not task.cancelled() and task.exception() is not None:
+            _skip("worker_error")
     if pending:
         for task in pending:
             task.cancel()
