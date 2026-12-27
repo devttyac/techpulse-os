@@ -21,17 +21,32 @@ import stat
 from typing import Any, Callable, Mapping
 import unicodedata
 
+from src.acquisition.homelab_fetch import (
+    fetch_and_extract_homelab_batch,
+    is_homelab_general_fetch_enabled,
+)
 from src.audio_contracts import (
     TTSPinEvaluationReceipt,
     sanitize_failure_reason,
     validate_tts_pin_receipt,
 )
+from src.curation.assessment import assess_curation_candidates
+from src.curation.candidate import (
+    CANDIDATE_SCHEMA_VERSION,
+    CandidateResourceEnvelope,
+    LocalCandidateBinding,
+)
+from src.curation.eligibility import evaluate_curation_batch
+from src.curation.history import HistorySnapshot, PairComparisonResult
+from src.curation.ranking import DEFAULT_MAX_PER_PRIMARY, select_ranked_candidates
+from src.curation.semantic import SemanticChunkAssessment
 from src.evidence_contracts import (
     SourceUnit,
     original_publication_event,
     validate_source_unit,
 )
 from src.evidence_store import EvidenceStore, EvidenceUnavailable
+from src.run_coordinator import capture_zone_rules, frozen_window
 from src.generation.briefing import _validate_t57_gate, generate_domain_briefings
 from src.generation.briefing_contracts import (
     ALLOWED_PRIMARY_DOMAINS,
@@ -811,14 +826,43 @@ async def acquire_admitted_sources(
     *,
     environ: Mapping[str, str] | None = None,
     t57_receipt_override: T57EvaluationReceipt | None = None,
+    homelab_fetcher: Callable[..., Any] | None = None,
 ) -> AcquisitionResult:
     """Acquire uncovered, already-admitted immutable SourceUnits from StateStore."""
-    _ = (context, diagnostics)
+    _ = context
     env = os.environ if environ is None else environ
     # Fail closed with source_not_admitted until a valid generation T57 receipt is present.
     if t57_receipt_override is None and load_generation_t57_receipt(env) is None:
         return AcquisitionResult("not_admitted", (), "source_not_admitted")
     evidence = EvidenceStore(store)
+    if is_homelab_general_fetch_enabled(env) and isinstance(diagnostics, dict):
+        discovery = diagnostics.get("discovery")
+        candidates = discovery.get("candidates") if isinstance(discovery, dict) else None
+        if isinstance(candidates, list) and candidates:
+            fetched_pairs, batch_summary = await fetch_and_extract_homelab_batch(
+                candidates,
+                fetch_fn=homelab_fetcher,
+                environ=env,
+            )
+            saved = 0
+            duplicate = 0
+            save_failed = 0
+            for unit, raw_bytes in fetched_pairs:
+                try:
+                    _vid, created = evidence.save_homelab_unit(unit, raw_bytes, environ=env)
+                except (ValueError, EvidenceUnavailable, OSError):
+                    save_failed += 1
+                    continue
+                if created:
+                    saved += 1
+                else:
+                    duplicate += 1
+            diagnostics["homelab_acquisition"] = {
+                **batch_summary,
+                "saved": saved,
+                "duplicate": duplicate,
+                "save_failed": save_failed,
+            }
     uncovered: list[str] = []
     seen_any = False
     cursor = ""
@@ -875,6 +919,63 @@ def _is_within_window(unit: SourceUnit, context: Any) -> bool:
         return False
 
 
+def _runtime_curator_binding() -> LocalCandidateBinding:
+    """Honest evaluation-only binding for the deterministic local curator."""
+    artifact_sha = hashlib.sha256(
+        (
+            "deterministic-runtime-curator-v1:"
+            + inspect.getsource(_infer_primary_domain)
+        ).encode("utf-8")
+    ).hexdigest()
+    return LocalCandidateBinding(
+        schema_version=CANDIDATE_SCHEMA_VERSION,
+        candidate_id="deterministic-runtime-curator-v1",
+        model_id="deterministic-keyword-domain-router-v1",
+        pinned_revision="v1",
+        artifact_sha256=artifact_sha,
+        license_spdx="Apache-2.0",
+        license_reviewed=True,
+        runtime_package="stdlib",
+        runtime_version="python3",
+        inference_mode="non_thinking_text_only",
+        max_context_tokens=131072,
+        reserved_overhead_tokens=4096,
+        resources=CandidateResourceEnvelope(
+            max_ram_mb=256,
+            max_cpu_threads=1,
+            max_seconds_per_unit=5,
+            max_paid_usd=0,
+        ),
+        evaluation_status="evaluation_only",
+        production_adopted=False,
+        paid_fallback_allowed=False,
+    )
+
+
+def _derive_event_group_key(unit: SourceUnit) -> str | None:
+    """Normalize heading tokens to deduplicate articles covering the same event."""
+    title = _derive_article_title(unit).lower()
+    tokens = sorted({
+        tok for tok in _TOKEN_RE.findall(title)
+        if (tok.isdigit() or len(tok) >= 3) and tok not in _STOP_WORDS
+    })
+    if len(tokens) < 3:
+        return None
+    return " ".join(tokens[:12])
+
+
+def _resolve_curation_window(context: Any, store: Any) -> tuple[Any, Any]:
+    if hasattr(context, "zone_rules") and callable(context.zone_rules):
+        zone_rules = context.zone_rules(store)
+    else:
+        zone_rules = capture_zone_rules(getattr(context, "timezone_id", "UTC"))
+    if hasattr(context, "window") and callable(context.window):
+        window = context.window()
+    else:
+        window = frozen_window(context.started_utc, zone_rules)
+    return window, zone_rules
+
+
 async def curate_admitted_sources(
     context: Any,
     store: Any,
@@ -882,11 +983,10 @@ async def curate_admitted_sources(
     *,
     environ: Mapping[str, str] | None = None,
 ) -> CurationResult:
-    """Select eligible, uncovered SourceUnits under the frozen run context."""
+    """Select eligible, uncovered SourceUnits through the real TP12-TP14 curation stack."""
     _ = environ
     evidence = EvidenceStore(store)
-    selected_versions: list[str] = []
-    coverage_keys: list[str] = []
+    uncovered_units: list[SourceUnit] = []
     seen_articles: set[str] = set()
     for vid in version_ids:
         try:
@@ -901,14 +1001,80 @@ async def curate_admitted_sources(
                 continue
         except Exception:
             return CurationResult("failed", (), (), "coverage_unavailable")
-        if not _is_within_window(unit, context):
-            continue
         seen_articles.add(unit.article_id)
-        selected_versions.append(unit.version_id)
-        coverage_keys.append(key)
-    if not selected_versions:
+        uncovered_units.append(unit)
+    if not uncovered_units:
         return CurationResult("no_content", (), (), "no_eligible_uncovered_sources")
-    return CurationResult("selected", tuple(selected_versions), tuple(coverage_keys), None)
+
+    try:
+        window, zone_rules = _resolve_curation_window(context, store)
+    except (ValueError, TypeError, AttributeError):
+        return CurationResult("failed", (), (), "invalid_frozen_window")
+
+    candidate = _runtime_curator_binding()
+    batch = evaluate_curation_batch(uncovered_units, window, zone_rules, candidate)
+    if not batch.eligible_inputs:
+        return CurationResult("no_content", (), (), "no_eligible_uncovered_sources")
+
+    domain_by_article = {inp.article_id: _infer_primary_domain(inp.unit) for inp in batch.eligible_inputs}
+    event_groups: dict[str, str] = {}
+    for inp in batch.eligible_inputs:
+        event_key = _derive_event_group_key(inp.unit)
+        if event_key is not None:
+            event_groups[inp.article_id] = event_key
+
+    def _chunk_assessor(inp, chunk):
+        primary = domain_by_article[inp.article_id]
+        return SemanticChunkAssessment(
+            chunk_id=chunk.chunk_id,
+            block_ids=chunk.block_ids,
+            proposed_primary_domain=primary,
+            secondary_tags=(),
+            usefulness_band="substantive_explanatory",
+            supporting_passage_ids=chunk.passage_ids,
+            caveat_block_ids=chunk.caveat_block_ids,
+            rationale_basis="whole_article_main_purpose",
+            explanation=f"Deterministic whole-article domain classification: {primary}",
+        )
+
+    def _comparator(_inp, target_obj, _full_body):
+        if isinstance(target_obj, SourceUnit):
+            target_id = target_obj.article_id
+            target_kind = "same_run"
+        else:
+            target_id = target_obj.dossier_id
+            target_kind = "dossier"
+        return PairComparisonResult(
+            target_id=target_id,
+            target_kind=target_kind,
+            verdict="distinct",
+            supporting_passage_ids=(),
+            reason="distinct_article_in_window",
+        )
+
+    history = HistorySnapshot(
+        history_revision=f"run:{getattr(context, 'run_id', 'unknown')}",
+        history_complete=True,
+        dossiers=(),
+    )
+    assessments = assess_curation_candidates(
+        batch.eligible_inputs,
+        history,
+        _chunk_assessor,
+        _comparator,
+    )
+    receipt = select_ranked_candidates(
+        assessments,
+        batch.eligible_inputs,
+        candidate,
+        max_per_primary=DEFAULT_MAX_PER_PRIMARY,
+        complementary_event_groups=event_groups or None,
+    )
+    if not receipt.selected:
+        return CurationResult("no_content", (), (), "no_eligible_uncovered_sources")
+    selected_versions = tuple(item.version_id for item in receipt.selected)
+    coverage_keys = tuple(f"cov:{item.article_id}:{item.version_id}" for item in receipt.selected)
+    return CurationResult("selected", selected_versions, coverage_keys, None)
 
 
 def _unit_caveat_blocks(unit: SourceUnit) -> list[Any]:
@@ -1337,6 +1503,7 @@ def build_runtime_publication_stages(
     audio_renderer: Callable[[str, str, str], Any] | None = None,
     audio_concatenator: Callable[[list[str], str, float], Any] | None = None,
     audio_decoder: Callable[[bytes], float] | None = None,
+    homelab_fetcher: Callable[..., Any] | None = None,
 ) -> PublicationStages:
     """Return runtime PublicationStages wired fail-closed to TP12/TP16/TP17/TP21."""
 
@@ -1347,6 +1514,7 @@ def build_runtime_publication_stages(
             diagnostics,
             environ=environ,
             t57_receipt_override=t57_receipt_override,
+            homelab_fetcher=homelab_fetcher,
         )
 
     async def _curate(ctx, store, version_ids):

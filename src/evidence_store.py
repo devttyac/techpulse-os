@@ -86,6 +86,75 @@ class EvidenceStore:
                                          "version_id": unit.version_id,
                                          "article_id": unit.article_id})
 
+    def save_homelab_unit(self, unit, raw_representation, *, environ=None):
+        """Persist a homelab-fetched publisher article without relaxing ``save()``.
+
+        Strictly denied in ``public`` deployments or when the homelab fetch
+        feature flag is disabled. Idempotent on repeated saves of the exact
+        same ``version_id``.
+        """
+        from src.acquisition.homelab_fetch import (
+            HOMELAB_ACQUISITION_CLIENT,
+            HOMELAB_ACQUISITION_MODE,
+            MIN_HOMELAB_BODY_CHARS,
+            _has_unsafe_unicode,
+            is_homelab_general_fetch_enabled,
+        )
+
+        if not is_homelab_general_fetch_enabled(environ):
+            raise ValueError("source admission denied: homelab_fetch_forbidden_in_public")
+        value = source_unit_to_dict(unit)
+        if (
+            unit.source_kind != "publisher_article"
+            or unit.acquisition.mode != HOMELAB_ACQUISITION_MODE
+            or unit.acquisition.client != HOMELAB_ACQUISITION_CLIENT
+            or len(unit.acquisition.members) != 0
+        ):
+            raise ValueError("source admission denied: invalid_homelab_recipe")
+        if (
+            type(raw_representation) is not bytes
+            or hashlib.sha256(raw_representation).hexdigest()
+            != unit.acquisition.raw_representation_sha256
+        ):
+            raise ValueError("raw representation digest mismatch")
+        total_chars = sum(len(block.text) for block in unit.blocks)
+        if total_chars < MIN_HOMELAB_BODY_CHARS:
+            raise ValueError("source admission denied: body_too_short")
+        if any(_has_unsafe_unicode(block.text) for block in unit.blocks):
+            raise ValueError("source admission denied: unsafe_block_unicode")
+        version_id = unit.version_id
+        artifact_id = "source-unit:" + version_id
+        if self._state.read_artifact(artifact_id) is not None:
+            self.read(version_id)
+            return version_id, False
+        self._save_representation(
+            "source-raw:" + version_id,
+            version_id,
+            unit.acquisition.raw_representation_sha256,
+            "raw",
+            "raw",
+            raw_representation,
+        )
+        body = json.dumps(
+            value,
+            sort_keys=True,
+            ensure_ascii=False,
+            separators=(",", ":"),
+            allow_nan=False,
+        ).encode("utf-8")
+        self._state.put_artifact(
+            artifact_id,
+            _KIND,
+            body,
+            {
+                "schema_version": 1,
+                "kind": _KIND,
+                "version_id": version_id,
+                "article_id": unit.article_id,
+            },
+        )
+        return version_id, True
+
     def read(self, version_id):
         if type(version_id) is not str or not _VERSION.fullmatch(version_id):
             raise EvidenceUnavailable("invalid source version")

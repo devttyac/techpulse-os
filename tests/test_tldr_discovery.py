@@ -372,6 +372,35 @@ class _MockClient:
 
 
 class LivePilotDiscoveryTests(unittest.IsolatedAsyncioTestCase):
+    async def test_default_mode_discovers_all_six_editions(self):
+        ai_html = (FIXTURES_DIR / "tldr_ai_2026_12_21.html").read_bytes()
+        infosec_html = (FIXTURES_DIR / "tldr_infosec_2026_12_21.html").read_bytes()
+
+        def handler(url):
+            for ed in EDITION_IDS:
+                if url == f"https://tldr.tech/api/latest/{ed}":
+                    return _MockResponse(307, {"location": f"https://tldr.tech/{ed}/2026-12-21"})
+                if url == f"https://tldr.tech/{ed}/2026-12-21":
+                    body = ai_html if ed != "infosec" else infosec_html
+                    return _MockResponse(200, {"content-type": "text/html; charset=utf-8"}, body)
+            raise AssertionError(f"Unexpected URL fetched: {url}")
+
+        env_without_mode = {k: v for k, v in os.environ.items() if k != "TECHPULSE_TLDR_DISCOVERY"}
+        with patch.dict(os.environ, env_without_mode, clear=True):
+            result = await discover_live(client=_MockClient(handler))
+
+        by_id = {row["edition_id"]: row for row in result["editions"]}
+        self.assertEqual(set(by_id.keys()), set(EDITION_IDS))
+        for ed in EDITION_IDS:
+            self.assertEqual(by_id[ed]["outcome"], "candidate")
+            self.assertEqual(by_id[ed]["issue_id"], "2026-12-21")
+        self.assertEqual(result["status"], "fixture_only")
+        self.assertGreater(len(result["candidates"]), 0)
+        health = availability.build_source_health(
+            {"discovery": discovery_record(result)}, "run-all-6", "2026-12-22T00:00:00+00:00"
+        )
+        self.assertEqual(health["status"], "healthy")
+
     async def test_pilot_discovers_ai_and_infosec_and_leaves_four_disabled(self):
         ai_html = (FIXTURES_DIR / "tldr_ai_2026_12_21.html").read_bytes()
         infosec_html = (FIXTURES_DIR / "tldr_infosec_2026_12_21.html").read_bytes()
