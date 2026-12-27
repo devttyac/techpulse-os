@@ -21,17 +21,32 @@ import stat
 from typing import Any, Callable, Mapping
 import unicodedata
 
+from src.acquisition.homelab_fetch import (
+    fetch_and_extract_homelab_batch,
+    is_homelab_general_fetch_enabled,
+)
 from src.audio_contracts import (
     TTSPinEvaluationReceipt,
     sanitize_failure_reason,
     validate_tts_pin_receipt,
 )
+from src.curation.assessment import assess_curation_candidates
+from src.curation.candidate import (
+    CANDIDATE_SCHEMA_VERSION,
+    CandidateResourceEnvelope,
+    LocalCandidateBinding,
+)
+from src.curation.eligibility import evaluate_curation_batch
+from src.curation.history import EventDossier, HistorySnapshot, PairComparisonResult
+from src.curation.ranking import DEFAULT_MAX_PER_PRIMARY, select_ranked_candidates
+from src.curation.semantic import SemanticChunkAssessment
 from src.evidence_contracts import (
     SourceUnit,
     original_publication_event,
     validate_source_unit,
 )
 from src.evidence_store import EvidenceStore, EvidenceUnavailable
+from src.run_coordinator import capture_zone_rules, frozen_window
 from src.generation.briefing import _validate_t57_gate, generate_domain_briefings
 from src.generation.briefing_contracts import (
     ALLOWED_PRIMARY_DOMAINS,
@@ -92,7 +107,70 @@ MAX_TAKEAWAYS_PER_ARTICLE = 3
 _SHA256_RE = re.compile(r"[0-9a-f]{64}\Z")
 _SPACE_RE = re.compile(r"\s+")
 _MARKUP_TAG_RE = re.compile(r"<[^>]*>")
+_MD_IMAGE_RE = re.compile(r"!\[[^\]]*\]\([^)]*\)")
+_MD_REF_IMAGE_RE = re.compile(r"!\[[^\]]*\]\[[^\]]*\]")
+_MD_LINK_RE = re.compile(r"\[([^\]]*)\]\([^)]*\)")
+_ACTIVE_VECTOR_RE = re.compile(
+    r"<\s*/?\s*[a-zA-Z!/?]|!\[[^\]]*\]\([^)]*\)|!\[[^\]]*\]\[[^\]]*\]|\b(?:javascript|vbscript|data):",
+    re.IGNORECASE,
+)
 _TOKEN_RE = re.compile(r"[a-z0-9]+")
+_CURATOR_BINDING_VERSION = "deterministic-runtime-curator-v2"
+_DOMAIN_KEYWORDS: tuple[tuple[str, tuple[str, ...]], ...] = (
+    ("sec", (
+        r"security", r"vulnerability", r"vulnerabilities", r"cve(?:-\d{4}-\d+)?",
+        r"cryptograph\w*", r"hardening", r"exploit\w*", r"authentication",
+        r"authorization", r"auth[nz]", r"oauth\w*", r"privacy", r"threat\w*",
+        r"zero[- ]trust", r"ransomware", r"malware", r"phishing", r"encryption",
+    )),
+    ("ai", (
+        r"model(?:s)?", r"llm(?:s)?", r"inference", r"ai\s+agent(?:s)?",
+        r"agentic", r"embedding(?:s)?", r"neural", r"fine[- ]tun\w*",
+        r"prompt(?:s|ing)?", r"transformer(?:s)?", r"diffusion", r"rag",
+    )),
+    ("data", (
+        r"database(?:s)?", r"warehouse", r"lakehouse", r"data\s+pipeline(?:s)?",
+        r"sql", r"compaction", r"kafka", r"spark", r"parquet", r"query\s+engine",
+        r"olap", r"postgres\w*", r"storage\s+engine(?:s)?", r"backfill(?:s)?",
+    )),
+    ("finops", (
+        r"finops", r"cost\s+optimi\w*", r"pricing", r"gpu\s+reservation(?:s)?",
+        r"billing", r"utilization", r"cloud\s+spend", r"unit\s+economics",
+    )),
+    ("gov", (
+        r"governance", r"compliance", r"regulation(?:s)?", r"regulatory",
+        r"audit(?:s|ing)?", r"ai\s+policy", r"security\s+policy",
+        r"governance\s+policy", r"license(?:s|ing)?",
+        r"mas\s+(?:feat|trm|ai|rmg|notice|guideline\w*)",
+        r"nist\s+(?:ai|sp|csf|800)", r"iso\s+27001", r"gdpr", r"pdpa",
+    )),
+    ("devops", (
+        r"kubernetes", r"docker", r"ci/cd", r"observability", r"sre",
+        r"deployment(?:s)?", r"container(?:s)?", r"terraform", r"helm",
+        r"prometheus", r"opentelemetry", r"incident\s+response",
+    )),
+    ("cloud", (
+        r"azure", r"aws", r"gcp", r"multi-region", r"serverless", r"cdn",
+        r"bgp", r"dns", r"vpc", r"cloud\s+provider(?:s)?",
+    )),
+)
+_DOMAIN_REGEXES: tuple[tuple[str, re.Pattern[str]], ...] = tuple(
+    (domain_id, re.compile(r"\b(?:" + "|".join(patterns) + r")\b", re.IGNORECASE))
+    for domain_id, patterns in _DOMAIN_KEYWORDS
+)
+_CURATOR_BINDING_DIGEST = hashlib.sha256(
+    (
+        _CURATOR_BINDING_VERSION
+        + ":"
+        + json.dumps(
+            [(d, list(p)) for d, p in _DOMAIN_KEYWORDS],
+            sort_keys=True,
+            separators=(",", ":"),
+        )
+    ).encode("utf-8")
+).hexdigest()
+_EVENT_OVERLAP_JACCARD_MIN = 0.6
+_EVENT_OVERLAP_SHARED_MIN = 3
 _CLAUSE_SPLIT_RE = re.compile(
     r"[;!?\u2012\u2013\u2014\u2015]+|(?<![0-9])[.,:]+|[.,:]+(?![0-9])|--|\s-\s|"
     r"\b(?:but|yet|however|while|although|whereas|though|unlike|instead)\b"
@@ -742,37 +820,53 @@ def _coverage_key(unit: SourceUnit) -> str:
     return f"cov:{unit.article_id}:{unit.version_id}"
 
 
+def _sanitize_plain_display_text(text: str) -> str:
+    """Strip HTML tags, Markdown images/exfil links, and unsafe Unicode for plain-text fields."""
+    if type(text) is not str or _has_unsafe_unicode(text):
+        return ""
+    cleaned = _norm_nfkc(text)
+    cleaned = _MD_IMAGE_RE.sub(" ", cleaned)
+    cleaned = _MD_REF_IMAGE_RE.sub(" ", cleaned)
+    cleaned = _MD_LINK_RE.sub(r"\1", cleaned)
+    cleaned = _MARKUP_TAG_RE.sub(" ", cleaned).replace("<", " ").replace(">", " ")
+    cleaned = _norm_nfkc(cleaned)
+    return "" if _has_unsafe_unicode(cleaned) else cleaned
+
+
 def _derive_article_title(unit: SourceUnit) -> str:
     for block in unit.blocks:
         if block.kind == "heading" and block.text.strip():
-            if _has_unsafe_unicode(block.text):
-                continue
-            title = _MARKUP_TAG_RE.sub(" ", _norm_nfkc(block.text)).replace("<", " ").replace(">", " ")
-            title = _norm_nfkc(title)
-            if title and not _has_unsafe_unicode(title):
+            title = _sanitize_plain_display_text(block.text)
+            if title:
                 return title[:160]
-    raw_fallback = unit.article_id.replace("-", " ").replace("_", " ").title()
-    if _has_unsafe_unicode(raw_fallback):
+    for block in unit.blocks:
+        if block.kind != "qualification" and block.text.strip():
+            lead = _sanitize_plain_display_text(block.text)
+            if lead:
+                return lead[:96].rstrip()
+    if re.fullmatch(r"hl-[0-9a-f]+", unit.article_id):
         return "Technical Article"
-    fallback = _MARKUP_TAG_RE.sub(" ", _norm_nfkc(raw_fallback)).replace("<", " ").replace(">", " ")
-    return _norm_nfkc(fallback)[:160] or "Technical Article"
+    raw_fallback = unit.article_id.replace("-", " ").replace("_", " ").title()
+    fallback = _sanitize_plain_display_text(raw_fallback)
+    return fallback[:160] or "Technical Article"
 
 
 def _infer_primary_domain(unit: SourceUnit) -> str:
-    """Deterministically assign one of the canonical 8 domains from unit text."""
-    sample = " ".join(b.text for b in unit.blocks[:4]).lower()
-    keyword_map = (
-        ("sec", ("security", "vulnerability", "cve", "cryptograph", "hardening", "exploit", "auth", "privacy", "threat")),
-        ("ai", ("model", "llm", "inference", "agent", "embedding", "neural", "training", "prompt", "transformer")),
-        ("data", ("database", "warehouse", "lakehouse", "pipeline", "sql", "compaction", "kafka", "spark", "parquet", "query")),
-        ("finops", ("finops", "cost", "pricing", "gpu reservation", "billing", "utilization", "cloud spend")),
-        ("gov", ("governance", "compliance", "regulation", "audit", "policy", "license", "mas ", "nist ")),
-        ("devops", ("kubernetes", "docker", "ci/cd", "observability", "sre", "deployment", "container", "terraform")),
-        ("cloud", ("azure", "aws", "gcp", "multi-region", "serverless", "cdn", "bgp", "dns")),
-    )
-    for domain_id, keywords in keyword_map:
-        if any(kw in sample for kw in keywords):
-            return domain_id
+    """Score all non-qualification blocks using word-boundary regexes (heading weight 2x)."""
+    scores: dict[str, int] = {}
+    for block in unit.blocks:
+        if block.kind == "qualification":
+            continue
+        weight = 2 if block.kind == "heading" else 1
+        text = block.text or ""
+        for domain_id, pattern in _DOMAIN_REGEXES:
+            hits = len(pattern.findall(text))
+            if hits:
+                scores[domain_id] = scores.get(domain_id, 0) + hits * weight
+    if scores:
+        # Deterministic tie-break: highest score, then declared _DOMAIN_KEYWORDS order.
+        order = {domain_id: idx for idx, (domain_id, _) in enumerate(_DOMAIN_KEYWORDS)}
+        return min(scores.keys(), key=lambda d: (-scores[d], order.get(d, 999)))
     return "arch" if "arch" in ALLOWED_PRIMARY_DOMAINS else sorted(ALLOWED_PRIMARY_DOMAINS)[0]
 
 
@@ -804,6 +898,16 @@ def _list_admitted_version_ids_page(
     return out, next_cursor
 
 
+def _valid_discovery_candidate(candidate: object) -> bool:
+    if not isinstance(candidate, dict):
+        return False
+    if candidate.get("evidence_status") != "discovery_only":
+        return False
+    if type(candidate.get("sponsor")) is not bool or candidate.get("sponsor") is not False:
+        return False
+    return True
+
+
 async def acquire_admitted_sources(
     context: Any,
     store: Any,
@@ -811,18 +915,73 @@ async def acquire_admitted_sources(
     *,
     environ: Mapping[str, str] | None = None,
     t57_receipt_override: T57EvaluationReceipt | None = None,
+    homelab_fetcher: Callable[..., Any] | None = None,
 ) -> AcquisitionResult:
     """Acquire uncovered, already-admitted immutable SourceUnits from StateStore."""
-    _ = (context, diagnostics)
+    _ = context
     env = os.environ if environ is None else environ
     # Fail closed with source_not_admitted until a valid generation T57 receipt is present.
     if t57_receipt_override is None and load_generation_t57_receipt(env) is None:
         return AcquisitionResult("not_admitted", (), "source_not_admitted")
+    homelab_enabled = is_homelab_general_fetch_enabled(env)
     evidence = EvidenceStore(store)
+    prioritized_vids: list[str] = []
+    if homelab_enabled and isinstance(diagnostics, dict):
+        discovery = diagnostics.get("discovery")
+        raw_candidates = discovery.get("candidates") if isinstance(discovery, dict) else None
+        if isinstance(raw_candidates, list) and raw_candidates:
+            valid_candidates = [c for c in raw_candidates if _valid_discovery_candidate(c)]
+            rejected_candidates = len(raw_candidates) - len(valid_candidates)
+            fetched_pairs, batch_summary = await fetch_and_extract_homelab_batch(
+                valid_candidates,
+                fetch_fn=homelab_fetcher,
+                environ=env,
+            )
+            saved = 0
+            duplicate = 0
+            save_failed = 0
+            for unit, raw_bytes in fetched_pairs:
+                try:
+                    vid, created = evidence.save_homelab_unit(unit, raw_bytes, environ=env)
+                except (ValueError, EvidenceUnavailable, OSError):
+                    save_failed += 1
+                    continue
+                prioritized_vids.append(vid)
+                if created:
+                    saved += 1
+                else:
+                    duplicate += 1
+            diagnostics["homelab_acquisition"] = {
+                **batch_summary,
+                "rejected_candidates": rejected_candidates,
+                "saved": saved,
+                "duplicate": duplicate,
+                "save_failed": save_failed,
+            }
     uncovered: list[str] = []
+    seen_vids: set[str] = set()
     seen_any = False
+
+    # Prioritize newly fetched homelab units ahead of paging older artifacts so
+    # accumulated stale uncovered units cannot starve current-run articles.
+    for vid in prioritized_vids:
+        if vid in seen_vids:
+            continue
+        seen_vids.add(vid)
+        try:
+            unit = validate_source_unit(evidence.read(vid, environ=env, allow_homelab=homelab_enabled))
+            seen_any = True
+            if store.coverage_owner(_coverage_key(unit)) is None:
+                uncovered.append(unit.version_id)
+        except (EvidenceUnavailable, ValueError, TypeError):
+            continue
+        if len(uncovered) >= MAX_ACQUIRED_UNITS:
+            break
+
     cursor = ""
     for _page in range(16):
+        if len(uncovered) >= MAX_ACQUIRED_UNITS:
+            break
         try:
             version_ids, next_cursor = _list_admitted_version_ids_page(
                 store,
@@ -836,10 +995,13 @@ async def acquire_admitted_sources(
                 break
             cursor = next_cursor
             continue
-        seen_any = True
         for vid in version_ids:
+            if vid in seen_vids:
+                continue
+            seen_vids.add(vid)
             try:
-                unit = validate_source_unit(evidence.read(vid))
+                unit = validate_source_unit(evidence.read(vid, environ=env, allow_homelab=homelab_enabled))
+                seen_any = True
                 if store.coverage_owner(_coverage_key(unit)) is None:
                     uncovered.append(unit.version_id)
             except (EvidenceUnavailable, ValueError, TypeError):
@@ -875,6 +1037,183 @@ def _is_within_window(unit: SourceUnit, context: Any) -> bool:
         return False
 
 
+def _runtime_curator_binding() -> LocalCandidateBinding:
+    """Honest evaluation-only binding for the deterministic local curator."""
+    return LocalCandidateBinding(
+        schema_version=CANDIDATE_SCHEMA_VERSION,
+        candidate_id=_CURATOR_BINDING_VERSION,
+        model_id="deterministic-word-boundary-domain-router-v2",
+        pinned_revision="v2",
+        artifact_sha256=_CURATOR_BINDING_DIGEST,
+        license_spdx="Apache-2.0",
+        license_reviewed=True,
+        runtime_package="stdlib",
+        runtime_version="python3",
+        inference_mode="non_thinking_text_only",
+        max_context_tokens=131072,
+        reserved_overhead_tokens=4096,
+        resources=CandidateResourceEnvelope(
+            max_ram_mb=256,
+            max_cpu_threads=1,
+            max_seconds_per_unit=5,
+            max_paid_usd=0,
+        ),
+        evaluation_status="evaluation_only",
+        production_adopted=False,
+        paid_fallback_allowed=False,
+    )
+
+
+def _title_event_tokens(unit: SourceUnit) -> frozenset[str]:
+    title = _derive_article_title(unit).lower()
+    return frozenset(
+        tok for tok in _TOKEN_RE.findall(title)
+        if (tok.isdigit() or len(tok) >= 3) and tok not in _STOP_WORDS
+    )
+
+
+def _tokens_indicate_same_event(left: frozenset[str], right: frozenset[str]) -> bool:
+    if len(left) < _EVENT_OVERLAP_SHARED_MIN or len(right) < _EVENT_OVERLAP_SHARED_MIN:
+        return False
+    shared = len(left & right)
+    if shared < _EVENT_OVERLAP_SHARED_MIN:
+        return False
+    union = len(left | right)
+    return (shared / union) >= _EVENT_OVERLAP_JACCARD_MIN if union else False
+
+
+def _derive_event_groups(eligible_inputs: tuple[Any, ...] | list[Any]) -> dict[str, str]:
+    """Cluster same-run articles covering identical or near-duplicate events."""
+    items: list[tuple[str, frozenset[str]]] = []
+    for inp in eligible_inputs:
+        toks = _title_event_tokens(inp.unit)
+        if len(toks) >= _EVENT_OVERLAP_SHARED_MIN:
+            items.append((inp.article_id, toks))
+    parent: dict[str, str] = {aid: aid for aid, _ in items}
+
+    def _find(x: str) -> str:
+        while parent[x] != x:
+            parent[x] = parent[parent[x]]
+            x = parent[x]
+        return x
+
+    for i in range(len(items)):
+        aid_i, toks_i = items[i]
+        for j in range(i + 1, len(items)):
+            aid_j, toks_j = items[j]
+            if _tokens_indicate_same_event(toks_i, toks_j):
+                ri, rj = _find(aid_i), _find(aid_j)
+                if ri != rj:
+                    if ri < rj:
+                        parent[rj] = ri
+                    else:
+                        parent[ri] = rj
+
+    groups: dict[str, str] = {}
+    rep_tokens: dict[str, set[str]] = {}
+    for aid, toks in items:
+        rep = _find(aid)
+        rep_tokens.setdefault(rep, set()).update(toks)
+    for aid, _toks in items:
+        rep = _find(aid)
+        groups[aid] = " ".join(sorted(rep_tokens[rep])[:12])
+    return groups
+
+
+def _derive_event_group_key(unit: SourceUnit) -> str | None:
+    """Normalize heading tokens to deduplicate articles covering the same event."""
+    tokens = sorted(_title_event_tokens(unit))
+    if len(tokens) < _EVENT_OVERLAP_SHARED_MIN:
+        return None
+    return " ".join(tokens[:12])
+
+
+def _load_retained_history_snapshot(
+    store: Any,
+    evidence: EvidenceStore,
+    context: Any,
+    *,
+    environ: Mapping[str, str],
+    allow_homelab: bool,
+) -> HistorySnapshot:
+    """Load real EventDossiers from active retained episodes; fail closed if unreadable."""
+    hist_rev = f"run:{getattr(context, 'run_id', 'unknown')}"
+    if not hasattr(store, "active_episode_ids") or not hasattr(store, "episode"):
+        return HistorySnapshot(history_revision=hist_rev, history_complete=False, dossiers=())
+    dossiers: list[EventDossier] = []
+    history_complete = True
+    try:
+        ep_ids = tuple(store.active_episode_ids())
+    except Exception:
+        return HistorySnapshot(history_revision=hist_rev, history_complete=False, dossiers=())
+    for ep_id in ep_ids:
+        try:
+            ep = store.episode(ep_id)
+        except Exception:
+            history_complete = False
+            continue
+        if not isinstance(ep, dict):
+            history_complete = False
+            continue
+        artifact_ids = ep.get("artifacts") or ()
+        for aid in artifact_ids:
+            if not isinstance(aid, str) or not aid.startswith("source-unit:"):
+                continue
+            vid = aid[len("source-unit:"):]
+            if not _SHA256_RE.fullmatch(vid):
+                continue
+            try:
+                unit = validate_source_unit(evidence.read(vid, environ=environ, allow_homelab=allow_homelab))
+            except EvidenceUnavailable:
+                history_complete = False
+                continue
+            except (ValueError, TypeError):
+                history_complete = False
+                continue
+            facts = tuple(
+                b.text[:400] for b in unit.blocks if b.kind != "qualification" and b.text.strip()
+            )[:3]
+            if not facts:
+                continue
+            quals = tuple(
+                b.text[:300] for b in unit.blocks if b.kind == "qualification" and b.text.strip()
+            )[:3]
+            lex = tuple(sorted(_title_event_tokens(unit))[:16])
+            dossiers.append(
+                EventDossier(
+                    dossier_id=f"dossier:{ep_id}:{unit.article_id}:{unit.version_id}",
+                    event_id=f"evt:{unit.article_id}",
+                    episode_id=str(ep_id),
+                    article_id=unit.article_id,
+                    version_id=unit.version_id,
+                    supported_facts=facts,
+                    qualifications=quals,
+                    lexical_terms=lex,
+                    full_body_available=True,
+                )
+            )
+    rev_digest = hashlib.sha256(
+        "|".join(sorted(d.dossier_id for d in dossiers)).encode("utf-8")
+    ).hexdigest()[:12]
+    return HistorySnapshot(
+        history_revision=f"{hist_rev}:hist-{rev_digest}",
+        history_complete=history_complete,
+        dossiers=tuple(dossiers),
+    )
+
+
+def _resolve_curation_window(context: Any, store: Any) -> tuple[Any, Any]:
+    if hasattr(context, "zone_rules") and callable(context.zone_rules):
+        zone_rules = context.zone_rules(store)
+    else:
+        zone_rules = capture_zone_rules(getattr(context, "timezone_id", "UTC"))
+    if hasattr(context, "window") and callable(context.window):
+        window = context.window()
+    else:
+        window = frozen_window(context.started_utc, zone_rules)
+    return window, zone_rules
+
+
 async def curate_admitted_sources(
     context: Any,
     store: Any,
@@ -882,15 +1221,15 @@ async def curate_admitted_sources(
     *,
     environ: Mapping[str, str] | None = None,
 ) -> CurationResult:
-    """Select eligible, uncovered SourceUnits under the frozen run context."""
-    _ = environ
+    """Select eligible, uncovered SourceUnits through the real TP12-TP14 curation stack."""
+    env = os.environ if environ is None else environ
+    homelab_enabled = is_homelab_general_fetch_enabled(env)
     evidence = EvidenceStore(store)
-    selected_versions: list[str] = []
-    coverage_keys: list[str] = []
+    uncovered_units: list[SourceUnit] = []
     seen_articles: set[str] = set()
     for vid in version_ids:
         try:
-            unit = validate_source_unit(evidence.read(vid))
+            unit = validate_source_unit(evidence.read(vid, environ=env, allow_homelab=homelab_enabled))
         except (EvidenceUnavailable, ValueError, TypeError):
             continue
         if unit.article_id in seen_articles:
@@ -901,14 +1240,100 @@ async def curate_admitted_sources(
                 continue
         except Exception:
             return CurationResult("failed", (), (), "coverage_unavailable")
-        if not _is_within_window(unit, context):
-            continue
         seen_articles.add(unit.article_id)
-        selected_versions.append(unit.version_id)
-        coverage_keys.append(key)
-    if not selected_versions:
+        uncovered_units.append(unit)
+    if not uncovered_units:
         return CurationResult("no_content", (), (), "no_eligible_uncovered_sources")
-    return CurationResult("selected", tuple(selected_versions), tuple(coverage_keys), None)
+
+    try:
+        window, zone_rules = _resolve_curation_window(context, store)
+    except (ValueError, TypeError, AttributeError):
+        return CurationResult("failed", (), (), "invalid_frozen_window")
+
+    candidate = _runtime_curator_binding()
+    batch = evaluate_curation_batch(uncovered_units, window, zone_rules, candidate)
+    if not batch.eligible_inputs:
+        return CurationResult("no_content", (), (), "no_eligible_uncovered_sources")
+
+    domain_by_article = {inp.article_id: _infer_primary_domain(inp.unit) for inp in batch.eligible_inputs}
+    event_groups = _derive_event_groups(batch.eligible_inputs)
+
+    def _chunk_assessor(inp, chunk):
+        primary = domain_by_article[inp.article_id]
+        return SemanticChunkAssessment(
+            chunk_id=chunk.chunk_id,
+            block_ids=chunk.block_ids,
+            proposed_primary_domain=primary,
+            secondary_tags=(),
+            usefulness_band="substantive_explanatory",
+            supporting_passage_ids=chunk.passage_ids,
+            caveat_block_ids=chunk.caveat_block_ids,
+            rationale_basis="whole_article_main_purpose",
+            explanation=f"Deterministic whole-article domain classification: {primary}",
+        )
+
+    def _comparator(inp, target_obj, _full_body):
+        cand_tokens = _title_event_tokens(inp.unit)
+        if isinstance(target_obj, SourceUnit):
+            target_id = target_obj.article_id
+            target_kind = "same_run"
+            target_tokens = _title_event_tokens(target_obj)
+            same_id = (
+                inp.unit.article_id == target_obj.article_id
+                or inp.unit.version_id == target_obj.version_id
+            )
+        else:
+            target_id = target_obj.dossier_id
+            target_kind = "dossier"
+            target_tokens = frozenset(target_obj.lexical_terms)
+            same_id = (
+                inp.unit.article_id == target_obj.article_id
+                or inp.unit.version_id == target_obj.version_id
+            )
+        if same_id or _tokens_indicate_same_event(cand_tokens, target_tokens):
+            support = (inp.unit.passages[0].passage_id,) if inp.unit.passages else ()
+            return PairComparisonResult(
+                target_id=target_id,
+                target_kind=target_kind,
+                verdict="same",
+                supporting_passage_ids=support,
+                superficial_change_only=True,
+                reason="repeated_event_overlap",
+            )
+        return PairComparisonResult(
+            target_id=target_id,
+            target_kind=target_kind,
+            verdict="distinct",
+            supporting_passage_ids=(),
+            reason="distinct_event_by_token_comparison",
+        )
+
+    history = _load_retained_history_snapshot(
+        store,
+        evidence,
+        context,
+        environ=env,
+        allow_homelab=homelab_enabled,
+    )
+    assessments = assess_curation_candidates(
+        batch.eligible_inputs,
+        history,
+        _chunk_assessor,
+        _comparator,
+        full_body_lookup=lambda vid: evidence.read(vid, environ=env, allow_homelab=homelab_enabled),
+    )
+    receipt = select_ranked_candidates(
+        assessments,
+        batch.eligible_inputs,
+        candidate,
+        max_per_primary=DEFAULT_MAX_PER_PRIMARY,
+        complementary_event_groups=event_groups or None,
+    )
+    if not receipt.selected:
+        return CurationResult("no_content", (), (), "no_eligible_uncovered_sources")
+    selected_versions = tuple(item.version_id for item in receipt.selected)
+    coverage_keys = tuple(f"cov:{item.article_id}:{item.version_id}" for item in receipt.selected)
+    return CurationResult("selected", selected_versions, coverage_keys, None)
 
 
 def _unit_caveat_blocks(unit: SourceUnit) -> list[Any]:
@@ -934,13 +1359,14 @@ def _full_cite(unit: SourceUnit, passage: Any) -> CitationRef:
 
 
 def _select_fact_passages(unit: SourceUnit, caveat_id_set: set[str]) -> list[Any]:
-    """Select non-qualification passages preferring body blocks over headings."""
+    """Select non-qualification passages preferring body blocks and rejecting active vectors."""
     block_kind_by_id = {b.block_id: b.kind for b in unit.blocks}
     candidates = [
         p for p in unit.passages
         if p.block_id not in caveat_id_set
         and len(_norm_nfkc(p.text)) >= MIN_SPAN_LEN
         and not _has_unsafe_unicode(p.text)
+        and not _ACTIVE_VECTOR_RE.search(_norm_nfkc(p.text))
     ]
     body_first = [p for p in candidates if block_kind_by_id.get(p.block_id) != "heading"]
     return body_first if body_first else candidates
@@ -953,7 +1379,11 @@ def _build_deterministic_briefing_draft(request: Any) -> BriefingDraft:
     all_caveat_blocks = _unit_caveat_blocks(unit)
     caveat_blocks = all_caveat_blocks
     caveat_block_ids = tuple(b.block_id for b in caveat_blocks)
-    caveat_texts = tuple(b.text for b in caveat_blocks)
+    caveat_texts = tuple(
+        _sanitize_plain_display_text(b.text)
+        for b in caveat_blocks
+        if not _ACTIVE_VECTOR_RE.search(_norm_nfkc(b.text)) and _sanitize_plain_display_text(b.text)
+    )
     all_qual_ids = {b.block_id for b in caveat_blocks}
 
     fact_passages = _select_fact_passages(unit, all_qual_ids)
@@ -1012,10 +1442,15 @@ def _build_deterministic_briefing_draft(request: Any) -> BriefingDraft:
         cp = _passage_for_block(unit, cb.block_id)
         if cp is None or _has_unsafe_unicode(cp.text):
             continue
+        if _ACTIVE_VECTOR_RE.search(_norm_nfkc(cp.text)):
+            continue
+        safe_caveat_text = _sanitize_plain_display_text(cp.text)
+        if not safe_caveat_text:
+            continue
         uncertainty_claims.append(
             ClaimUnit(
                 claim_id=f"{base_id}:caveat-{idx + 1}",
-                claim_text=f"Caveat: {cp.text}",
+                claim_text=f"Caveat: {safe_caveat_text}",
                 claim_type="interpretation",
                 citations=(_full_cite(unit, cp),),
                 caveat_block_ids=(cb.block_id,),
@@ -1023,8 +1458,9 @@ def _build_deterministic_briefing_draft(request: Any) -> BriefingDraft:
             )
         )
 
+    safe_angle_title = _sanitize_plain_display_text(request.article_title) or "this article"
     interview_angle = InterviewAngleDraft(
-        question=f"How would you evaluate the tradeoffs described in {request.article_title}?",
+        question=f"How would you evaluate the tradeoffs described in {safe_angle_title}?",
         talking_point_claims=(
             ClaimUnit(
                 claim_id=f"{base_id}:angle-1",
@@ -1059,7 +1495,11 @@ def _build_deterministic_narration_draft(request: NarrationEpisodeRequest) -> Ep
         all_caveat_blocks = _unit_caveat_blocks(unit)
         caveat_blocks = all_caveat_blocks
         caveat_block_ids = tuple(b.block_id for b in caveat_blocks)
-        caveat_texts = tuple(b.text for b in caveat_blocks)
+        caveat_texts = tuple(
+            _sanitize_plain_display_text(b.text)
+            for b in caveat_blocks
+            if not _ACTIVE_VECTOR_RE.search(_norm_nfkc(b.text)) and _sanitize_plain_display_text(b.text)
+        )
         all_qual_ids = {b.block_id for b in caveat_blocks}
 
         fact_passages = _select_fact_passages(unit, all_qual_ids)
@@ -1100,10 +1540,15 @@ def _build_deterministic_narration_draft(request: NarrationEpisodeRequest) -> Ep
             cp = _passage_for_block(unit, cb.block_id)
             if cp is None or _has_unsafe_unicode(cp.text):
                 continue
+            if _ACTIVE_VECTOR_RE.search(_norm_nfkc(cp.text)):
+                continue
+            safe_caveat_text = _sanitize_plain_display_text(cp.text)
+            if not safe_caveat_text:
+                continue
             uncertainty_claims.append(
                 ClaimUnit(
                     claim_id=f"{claim_base}:caveat-{c_idx + 1}",
-                    claim_text=f"Caveat: {cp.text}",
+                    claim_text=f"Caveat: {safe_caveat_text}",
                     claim_type="interpretation",
                     citations=(_full_cite(unit, cp),),
                     caveat_block_ids=(cb.block_id,),
@@ -1196,12 +1641,13 @@ async def generate_managed_episode(
     if t57_receipt is None:
         return GenerationResult("failed", reason="t57_receipt_unavailable")
 
+    homelab_enabled = is_homelab_general_fetch_enabled(env)
     evidence = EvidenceStore(store)
     selections: list[BriefingSelectionInput] = []
     story_plans: list[NarrationStoryPlan] = []
     for idx, vid in enumerate(request.selected_version_ids):
         try:
-            unit = validate_source_unit(evidence.read(vid))
+            unit = validate_source_unit(evidence.read(vid, environ=env, allow_homelab=homelab_enabled))
         except (EvidenceUnavailable, ValueError, TypeError):
             return GenerationResult("failed", reason="selected_evidence_unavailable")
         domain = _infer_primary_domain(unit)
@@ -1337,6 +1783,7 @@ def build_runtime_publication_stages(
     audio_renderer: Callable[[str, str, str], Any] | None = None,
     audio_concatenator: Callable[[list[str], str, float], Any] | None = None,
     audio_decoder: Callable[[bytes], float] | None = None,
+    homelab_fetcher: Callable[..., Any] | None = None,
 ) -> PublicationStages:
     """Return runtime PublicationStages wired fail-closed to TP12/TP16/TP17/TP21."""
 
@@ -1347,6 +1794,7 @@ def build_runtime_publication_stages(
             diagnostics,
             environ=environ,
             t57_receipt_override=t57_receipt_override,
+            homelab_fetcher=homelab_fetcher,
         )
 
     async def _curate(ctx, store, version_ids):
