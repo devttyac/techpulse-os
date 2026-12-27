@@ -839,6 +839,13 @@ def _derive_article_title(unit: SourceUnit) -> str:
             title = _sanitize_plain_display_text(block.text)
             if title:
                 return title[:160]
+    for block in unit.blocks:
+        if block.kind != "qualification" and block.text.strip():
+            lead = _sanitize_plain_display_text(block.text)
+            if lead:
+                return lead[:96].rstrip()
+    if re.fullmatch(r"hl-[0-9a-f]+", unit.article_id):
+        return "Technical Article"
     raw_fallback = unit.article_id.replace("-", " ").replace("_", " ").title()
     fallback = _sanitize_plain_display_text(raw_fallback)
     return fallback[:160] or "Technical Article"
@@ -1103,11 +1110,12 @@ def _derive_event_groups(eligible_inputs: tuple[Any, ...] | list[Any]) -> dict[s
                         parent[ri] = rj
 
     groups: dict[str, str] = {}
-    rep_tokens: dict[str, frozenset[str]] = {}
+    rep_tokens: dict[str, set[str]] = {}
     for aid, toks in items:
         rep = _find(aid)
-        if rep not in rep_tokens:
-            rep_tokens[rep] = toks
+        rep_tokens.setdefault(rep, set()).update(toks)
+    for aid, _toks in items:
+        rep = _find(aid)
         groups[aid] = " ".join(sorted(rep_tokens[rep])[:12])
     return groups
 
@@ -1145,6 +1153,7 @@ def _load_retained_history_snapshot(
             history_complete = False
             continue
         if not isinstance(ep, dict):
+            history_complete = False
             continue
         artifact_ids = ep.get("artifacts") or ()
         for aid in artifact_ids:
@@ -1371,7 +1380,9 @@ def _build_deterministic_briefing_draft(request: Any) -> BriefingDraft:
     caveat_blocks = all_caveat_blocks
     caveat_block_ids = tuple(b.block_id for b in caveat_blocks)
     caveat_texts = tuple(
-        _sanitize_plain_display_text(b.text) for b in caveat_blocks if _sanitize_plain_display_text(b.text)
+        _sanitize_plain_display_text(b.text)
+        for b in caveat_blocks
+        if not _ACTIVE_VECTOR_RE.search(_norm_nfkc(b.text)) and _sanitize_plain_display_text(b.text)
     )
     all_qual_ids = {b.block_id for b in caveat_blocks}
 
@@ -1431,10 +1442,15 @@ def _build_deterministic_briefing_draft(request: Any) -> BriefingDraft:
         cp = _passage_for_block(unit, cb.block_id)
         if cp is None or _has_unsafe_unicode(cp.text):
             continue
+        if _ACTIVE_VECTOR_RE.search(_norm_nfkc(cp.text)):
+            continue
+        safe_caveat_text = _sanitize_plain_display_text(cp.text)
+        if not safe_caveat_text:
+            continue
         uncertainty_claims.append(
             ClaimUnit(
                 claim_id=f"{base_id}:caveat-{idx + 1}",
-                claim_text=f"Caveat: {cp.text}",
+                claim_text=f"Caveat: {safe_caveat_text}",
                 claim_type="interpretation",
                 citations=(_full_cite(unit, cp),),
                 caveat_block_ids=(cb.block_id,),
@@ -1479,7 +1495,11 @@ def _build_deterministic_narration_draft(request: NarrationEpisodeRequest) -> Ep
         all_caveat_blocks = _unit_caveat_blocks(unit)
         caveat_blocks = all_caveat_blocks
         caveat_block_ids = tuple(b.block_id for b in caveat_blocks)
-        caveat_texts = tuple(b.text for b in caveat_blocks)
+        caveat_texts = tuple(
+            _sanitize_plain_display_text(b.text)
+            for b in caveat_blocks
+            if not _ACTIVE_VECTOR_RE.search(_norm_nfkc(b.text)) and _sanitize_plain_display_text(b.text)
+        )
         all_qual_ids = {b.block_id for b in caveat_blocks}
 
         fact_passages = _select_fact_passages(unit, all_qual_ids)
@@ -1520,10 +1540,15 @@ def _build_deterministic_narration_draft(request: NarrationEpisodeRequest) -> Ep
             cp = _passage_for_block(unit, cb.block_id)
             if cp is None or _has_unsafe_unicode(cp.text):
                 continue
+            if _ACTIVE_VECTOR_RE.search(_norm_nfkc(cp.text)):
+                continue
+            safe_caveat_text = _sanitize_plain_display_text(cp.text)
+            if not safe_caveat_text:
+                continue
             uncertainty_claims.append(
                 ClaimUnit(
                     claim_id=f"{claim_base}:caveat-{c_idx + 1}",
-                    claim_text=f"Caveat: {cp.text}",
+                    claim_text=f"Caveat: {safe_caveat_text}",
                     claim_type="interpretation",
                     citations=(_full_cite(unit, cp),),
                     caveat_block_ids=(cb.block_id,),
