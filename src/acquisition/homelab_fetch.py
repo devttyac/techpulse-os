@@ -3,9 +3,9 @@
 Strictly gated to explicit ``TECHPULSE_DEPLOYMENT_PROFILE=homelab`` AND explicit
 ``TECHPULSE_HOMELAB_GENERAL_FETCH=1`` (or ``true``); fails closed otherwise.
 Never runs in ``public`` deployments, never alters ``profiles.json``, never
-forges human-frozen receipts, requires HTTPS-only same-registrable-domain
-redirects, and always reuses the SSRF-hardened DNS/IP/hop primitives from
-``src.acquisition.http``.
+forges human-frozen receipts, requires HTTPS-only exact-host or strict
+``www.`` apex-alias redirects, and always reuses the SSRF-hardened DNS/IP/hop
+primitives from ``src.acquisition.http``.
 """
 
 from __future__ import annotations
@@ -13,6 +13,7 @@ from __future__ import annotations
 import asyncio
 from datetime import date, datetime, timedelta, timezone
 import hashlib
+import math
 import inspect
 import ipaddress
 import json
@@ -80,35 +81,22 @@ _INSTANT_RE = re.compile(
 _NAIVE_DT_RE = re.compile(r"\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(?:\.\d+)?\Z")
 _CHARSET_RE = re.compile(r"(?:^|;)\s*charset=([A-Za-z0-9._-]+)", re.IGNORECASE)
 _XML_DECL_RE = re.compile(r"^\s*<\?xml[^>]*\?>", re.IGNORECASE)
-_CSS_COMMENT_RE = re.compile(r"/\*.*?\*/", re.DOTALL)
-_HIDDEN_STYLE_RE = re.compile(
-    r"(?:^|;)\s*(?:"
-    r"display\s*:\s*none"
-    r"|visibility\s*:\s*hidden"
-    r"|color\s*:\s*transparent"
-    r"|opacity\s*:\s*(?:0(?:\.0*[0-4]\d*|\.0+)?|\.(?:0*[0-4]\d*))(?:\s*!important)?\s*(?:;|$)"
-    r"|font-size\s*:\s*0(?:px|pt|em|rem|%)?(?:\s*!important)?\s*(?:;|$)"
-    r"|clip-path\s*:\s*inset\(\s*100%"
-    r"|clip\s*:\s*rect\(\s*0"
-    r"|transform\s*:\s*scale\(\s*0(?:\.0+)?(?:\s*,\s*0(?:\.0+)?)?\s*\)"
-    r"|(?:left|top|text-indent)\s*:\s*-\d{4,}(?:px|em|rem)"
-    r")",
-    re.IGNORECASE,
-)
-_ZERO_DIM_RE = re.compile(r"(?:^|;)\s*(?:width|height)\s*:\s*0(?:px|pt|em|rem|%)?(?:\s*!important)?\s*(?:;|$)", re.IGNORECASE)
-_OVERFLOW_HIDDEN_RE = re.compile(r"(?:^|;)\s*overflow(?:-[xy])?\s*:\s*hidden(?:\s*!important)?\s*(?:;|$)", re.IGNORECASE)
+_MAX_STYLE_ATTR_CHARS = 8192
+_MAX_GZIP_MEMBERS = 64
+_CSS_UNIT_RE = re.compile(r"([+-]?(?:\d+(?:\.\d+)?|\.\d+))(px|pt|em|rem|%)?\Z", re.IGNORECASE)
 _MD_IMAGE_RE = re.compile(r"!\[[^\]]*\]\([^)]*\)")
 _MD_REF_IMAGE_RE = re.compile(r"!\[[^\]]*\]\[[^\]]*\]")
 _MD_LINK_RE = re.compile(r"\[([^\]]*)\]\([^)]*\)")
 _HTML_TAG_RE = re.compile(r"</?[A-Za-z!/?][^>]*>")
 _SPECIAL_DELIM_RE = re.compile(
-    r"<\|[^|]*\|>|\[/?INST\]|<</?SYS>>|</?untrusted_web_content[^>]*>",
+    r"<\|[^|]*\|>|\[/?INST\]|<</?SYS>>",
     re.IGNORECASE,
 )
 _UNCLOSED_DELIM_RE = re.compile(
-    r"</?untrusted_web_content\b|<\|[^|]*|\|>|\[/?INST\b|<</?SYS\b",
+    r"<\|[^|]*|\|>|\[/?INST\b|<</?SYS\b",
     re.IGNORECASE,
 )
+_UNTRUSTED_TAG_WORD_RE = re.compile(r"untrusted_web_content", re.IGNORECASE)
 _HIDDEN_TAGS = frozenset({
     "script", "style", "noscript", "template", "iframe", "object", "embed", "svg",
 })
@@ -252,6 +240,7 @@ def _neutralize_untrusted_text(text: str) -> str:
         if cleaned == prev:
             break
     cleaned = cleaned.replace("<", " ").replace(">", " ")
+    cleaned = _UNTRUSTED_TAG_WORD_RE.sub(" ", cleaned)
     return _clean_text(cleaned)
 
 
@@ -338,7 +327,11 @@ def _decompress_stream(body: bytes, wbits: int, max_decompressed: int) -> bytes:
     total = 0
     remaining_input = body
     is_gzip = wbits == 16 + zlib.MAX_WBITS
+    members = 0
     while True:
+        members += 1
+        if is_gzip and members > _MAX_GZIP_MEMBERS:
+            raise FetchFailure("invalid_response")
         decompressor = zlib.decompressobj(wbits)
         data = remaining_input
         while data:
@@ -466,7 +459,9 @@ async def _request_homelab(
         else:
             wire_body = await _read_close_delimited(reader, max_bytes)
 
-        decoded_body = _safe_decompress(wire_body, content_encoding, max_decompressed_bytes)
+        decoded_body = await asyncio.to_thread(
+            _safe_decompress, wire_body, content_encoding, max_decompressed_bytes
+        )
         return status, headers, decoded_body, address, content_encoding
     finally:
         writer.close()
@@ -584,6 +579,101 @@ def _parse_html_safe(html_text: str) -> Any | None:
         return None
 
 
+def _strip_css_comments_linear(style: str) -> str:
+    """Strip /* ... */ CSS comments in linear O(n) time within _MAX_STYLE_ATTR_CHARS."""
+    text = style[:_MAX_STYLE_ATTR_CHARS]
+    if "/*" not in text:
+        return text
+    out: list[str] = []
+    pos = 0
+    length = len(text)
+    while pos < length:
+        start = text.find("/*", pos)
+        if start < 0:
+            out.append(text[pos:])
+            break
+        out.append(text[pos:start])
+        end = text.find("*/", start + 2)
+        if end < 0:
+            break
+        pos = end + 2
+    return "".join(out)
+
+
+def _strip_css_important(value: str) -> str:
+    val = value.strip().lower()
+    if val.endswith("!important"):
+        val = val[:-len("!important")].strip()
+    return val
+
+
+def _style_hides_element(style: str) -> bool:
+    """Linear O(n) inline CSS hiding check (no backtracking regexes)."""
+    cleaned = _strip_css_comments_linear(style)
+    has_zero_dim = False
+    has_overflow_hidden = False
+    for decl in cleaned.split(";"):
+        prop_raw, sep, val_raw = decl.partition(":")
+        if not sep:
+            continue
+        prop = prop_raw.strip().lower()
+        val = _strip_css_important(val_raw)
+        if not prop or not val:
+            continue
+        if prop == "display" and val == "none":
+            return True
+        if prop == "visibility" and val == "hidden":
+            return True
+        if prop == "color" and val == "transparent":
+            return True
+        if prop == "opacity":
+            try:
+                num = float(val)
+            except ValueError:
+                continue
+            if math.isfinite(num) and 0.0 <= num < 0.05:
+                return True
+        elif prop == "font-size":
+            m = _CSS_UNIT_RE.match(val)
+            if m is not None:
+                try:
+                    if float(m.group(1)) == 0.0:
+                        return True
+                except ValueError:
+                    pass
+        elif prop == "transform":
+            compact = "".join(val.split())
+            if "scale(0)" in compact or "scale(0.0)" in compact or "scale(0,0)" in compact or "scale(0.0,0.0)" in compact:
+                return True
+        elif prop == "clip-path":
+            compact = "".join(val.split())
+            if "inset(100%" in compact:
+                return True
+        elif prop == "clip":
+            compact = "".join(val.split())
+            if "rect(0" in compact:
+                return True
+        elif prop in ("left", "top", "text-indent"):
+            m = _CSS_UNIT_RE.match(val)
+            if m is not None and (m.group(2) or "").lower() in ("px", "em", "rem"):
+                try:
+                    if float(m.group(1)) <= -1000.0:
+                        return True
+                except ValueError:
+                    pass
+        elif prop in ("width", "height"):
+            m = _CSS_UNIT_RE.match(val)
+            if m is not None:
+                try:
+                    if float(m.group(1)) == 0.0:
+                        has_zero_dim = True
+                except ValueError:
+                    pass
+        elif prop in ("overflow", "overflow-x", "overflow-y") and val == "hidden":
+            has_overflow_hidden = True
+    return has_zero_dim and has_overflow_hidden
+
+
 def _is_hidden_node(elem: Any) -> bool:
     tag = getattr(elem, "tag", None)
     if callable(tag):  # Comment / ProcessingInstruction
@@ -608,12 +698,8 @@ def _is_hidden_node(elem: Any) -> bool:
         if isinstance(input_type, str) and input_type.strip().lower() == "hidden":
             return True
     style = attrib.get("style", "")
-    if isinstance(style, str) and style:
-        stripped_style = _CSS_COMMENT_RE.sub("", style)
-        if _HIDDEN_STYLE_RE.search(stripped_style):
-            return True
-        if _ZERO_DIM_RE.search(stripped_style) and _OVERFLOW_HIDDEN_RE.search(stripped_style):
-            return True
+    if isinstance(style, str) and style and _style_hides_element(style):
+        return True
     return False
 
 
