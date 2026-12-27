@@ -11,6 +11,7 @@
 
   let currentRevision = 0;
   let currentConfig = null;
+  let homelabChatEnabled = false;
   let initializationMode = null; // null | 'fresh' | 'migrate' | 'blocked'
   let providerCredentials = {};
   let handlersBound = false;
@@ -133,18 +134,48 @@
   function renderModelRegistry(data) {
     const selectEl = el('setting-model');
     const regEl = el('settings-model-registry');
+    const statusLabelEl = el('setting-model-status-label');
     const selectedStatus = (data && data.selected_model_status) || 'disabled';
     const registry = data && Array.isArray(data.model_registry) ? data.model_registry : [];
+    const homelabEnabled = Boolean(data && data.homelab_chat_enabled === true);
+    homelabChatEnabled = homelabEnabled;
+
+    if (statusLabelEl) {
+      statusLabelEl.textContent = homelabEnabled
+        ? 'Active (homelab opt-in)'
+        : 'Provider calls disabled pending approval';
+    }
 
     if (selectEl) {
-      const primary = registry[0];
-      const modelName = (primary && primary.model) || (currentConfig && currentConfig.chat_model) || 'gemini-3.6-flash';
-      selectEl.disabled = true;
-      if (selectEl.options && selectEl.options[0]) {
-        selectEl.options[0].value = modelName;
-        selectEl.options[0].textContent = modelName + ' (' + selectedStatus + ')';
+      if (homelabEnabled && data.homelab_chat_models && typeof data.homelab_chat_models === 'object') {
+        const curProvider = (currentConfig && currentConfig.chat_provider) || 'gemini';
+        const curModel = (currentConfig && currentConfig.chat_model) || 'gemini-3.6-flash';
+        const desiredVal = curProvider + '::' + curModel;
+        selectEl.disabled = false;
+        if (typeof selectEl.replaceChildren === 'function') selectEl.replaceChildren();
+        else if (selectEl.innerHTML !== undefined) selectEl.innerHTML = '';
+        Object.keys(data.homelab_chat_models).forEach((prov) => {
+          const models = Array.isArray(data.homelab_chat_models[prov]) ? data.homelab_chat_models[prov] : [];
+          models.forEach((m) => {
+            if (!global.document || typeof global.document.createElement !== 'function') return;
+            const opt = global.document.createElement('option');
+            opt.value = prov + '::' + m;
+            opt.textContent = prov + ' / ' + m;
+            if (opt.value === desiredVal) opt.selected = true;
+            selectEl.appendChild(opt);
+          });
+        });
+        selectEl.value = desiredVal;
       } else {
-        selectEl.value = modelName;
+        const primary = registry[0];
+        const modelName = (primary && primary.model) || (currentConfig && currentConfig.chat_model) || 'gemini-3.6-flash';
+        selectEl.disabled = true;
+        if (selectEl.options && selectEl.options[0]) {
+          selectEl.options[0].value = modelName;
+          selectEl.options[0].textContent = modelName + ' (' + selectedStatus + ')';
+        } else {
+          selectEl.value = modelName;
+        }
       }
     }
 
@@ -201,11 +232,14 @@
         statusEl.textContent = 'unconfigured (missing)';
         return;
       }
-      const parts = [info.source || 'unconfigured', info.status || 'missing'];
+      const status = info.status || 'missing';
+      const parts = [info.source || 'unconfigured', status];
       if (info.credential_revision) parts.push(info.credential_revision);
       if (info.key_version) parts.push('key:' + info.key_version);
       if (info.reason) parts.push('(' + info.reason + ')');
       statusEl.textContent = parts.join(' · ');
+      const okStatus = status === 'present_unverified' || status === 'configured' || status === 'verified';
+      statusEl.className = 'font-mono text-[10px] ' + (okStatus ? 'text-[var(--sage)]' : 'text-rose-300');
     });
   }
 
@@ -339,6 +373,15 @@
     baseConfig.max_episodes_retained = retentionVal;
     baseConfig.cron_schedule = cronRaw;
     baseConfig.timezone_id = tzRaw;
+    if (homelabChatEnabled) {
+      const modelSelect = el('setting-model');
+      const rawVal = modelSelect && typeof modelSelect.value === 'string' ? modelSelect.value : '';
+      const sepIdx = rawVal.indexOf('::');
+      if (sepIdx > 0) {
+        baseConfig.chat_provider = rawVal.slice(0, sepIdx);
+        baseConfig.chat_model = rawVal.slice(sepIdx + 2);
+      }
+    }
     if (!baseConfig.chat_provider) baseConfig.chat_provider = 'gemini';
     if (!baseConfig.chat_model) baseConfig.chat_model = 'gemini-3.6-flash';
 
@@ -487,6 +530,29 @@
       return { ok: true, data: body };
     } catch (e) {
       setText('settings-providers-msg', 'Environment provider switch request failed.');
+      return { ok: false, reason: 'network_error' };
+    }
+  }
+
+  async function testProviderConnection(provider) {
+    setText('settings-providers-msg', 'Testing ' + provider + ' connection...');
+    try {
+      const res = await providerPost('/auth/providers/' + encodeURIComponent(provider) + '/test', {});
+      const body = await readJsonSafe(res);
+      if (!res.ok) {
+        setText('settings-providers-msg', formatApiError(body, res.status, 'Connection test failed.'));
+        return { ok: false, status: res.status };
+      }
+      const ok = Boolean(body && body.ok === true);
+      const msg = (body && body.message) || (ok ? (provider + ' API key verified.') : (provider + ' connection test failed.'));
+      setText('settings-providers-msg', msg);
+      const statusEl = el('provider-' + provider + '-status');
+      if (statusEl && ok) {
+        statusEl.className = 'font-mono text-[10px] text-[var(--sage)]';
+      }
+      return { ok, data: body };
+    } catch (e) {
+      setText('settings-providers-msg', 'Provider connection test request failed.');
       return { ok: false, reason: 'network_error' };
     }
   }
@@ -661,6 +727,10 @@
       const envBtn = el('provider-' + provider + '-env-btn');
       if (envBtn && typeof envBtn.addEventListener === 'function') {
         envBtn.addEventListener('click', () => useEnvironmentProviderKey(provider));
+      }
+      const testBtn = el('provider-' + provider + '-test-btn');
+      if (testBtn && typeof testBtn.addEventListener === 'function') {
+        testBtn.addEventListener('click', () => testProviderConnection(provider));
       }
       const disableBtn = el('provider-' + provider + '-disable-btn');
       if (disableBtn && typeof disableBtn.addEventListener === 'function') {

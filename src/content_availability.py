@@ -69,6 +69,7 @@ HEALTH_STATUSES = frozenset({'not_checked', 'healthy', 'partial', 'unavailable',
 LEGACY_HEALTH_STATUSES = HEALTH_STATUSES - {'disabled'}
 RUN_STATUSES = frozenset({'no_content', 'completed', 'failed', 'cancelled', 'skipped'})
 SOURCE_OUTCOMES = frozenset({'available', 'quiet', 'unavailable', 'not_checked'})
+BODY_ACQUISITION_STATES = frozenset({'not_checked', 'admitted', 'partial', 'attempted_none_admitted', 'no_candidates'})
 
 
 def _catalogue():
@@ -494,6 +495,8 @@ def _sanitize_discovery_health(value):
     if isinstance(latest, dict) and latest.get('status') in RUN_STATUSES:
         result['latest_run'] = {'status': latest['status'], 'finished_at': _timestamp(latest.get('finished_at')),
                                 'episode_id': _identifier(latest.get('episode_id'))}
+    raw_body_acq = value.get('body_acquisition')
+    result['body_acquisition'] = raw_body_acq if isinstance(raw_body_acq, str) and raw_body_acq in BODY_ACQUISITION_STATES else 'not_checked'
     return result
 
 
@@ -557,6 +560,18 @@ def _build_source_health(diagnostics, run_id, checked_at):
         result.update(run_id=_identifier(run_id), check_id=_identifier(run_id),
                       checked_at=_timestamp(checked_at), last_attempt_at=_timestamp(checked_at),
                       last_completed_at=_timestamp(checked_at))
+        homelab_acq = diagnostics.get('homelab_acquisition')
+        if isinstance(homelab_acq, dict) and homelab_acq.get('enabled') is True:
+            attempted = homelab_acq.get('attempted') if type(homelab_acq.get('attempted')) is int else 0
+            admitted = homelab_acq.get('admitted') if type(homelab_acq.get('admitted')) is int else 0
+            if attempted <= 0:
+                result['body_acquisition'] = 'no_candidates'
+            elif admitted > 0 and admitted < attempted:
+                result['body_acquisition'] = 'partial'
+            elif admitted > 0:
+                result['body_acquisition'] = 'admitted'
+            else:
+                result['body_acquisition'] = 'attempted_none_admitted'
         return sanitize_source_health(result)
     result = _empty_legacy_source_health()
     feeds = diagnostics.get('feeds', []) if isinstance(diagnostics, dict) else []

@@ -302,6 +302,14 @@
     const botBox = doc.createElement('div');
     botBox.className = 'me-2 p-3 rounded-xl bg-black/40 border border-white/10 text-slate-200 text-xs space-y-2';
 
+    if (typeof turn.disclosure === 'string' && turn.disclosure.trim()) {
+      const discP = doc.createElement('p');
+      discP.className = 'text-[10px] font-mono text-amber-300 bg-amber-500/10 border border-amber-500/30 rounded-md px-2 py-1 tp-wrap';
+      discP.setAttribute('data-chat-disclosure', 'true');
+      discP.textContent = turn.disclosure.trim();
+      botBox.appendChild(discP);
+    }
+
     const answerP = doc.createElement('p');
     answerP.className = 'text-slate-100 leading-relaxed tp-wrap';
     answerP.textContent = turn.answer || '';
@@ -861,6 +869,7 @@
           usage: body.usage || null,
           actual_cost_usd: body.actual_cost_usd != null ? body.actual_cost_usd : null,
           provider_summary: body.provider_summary || '',
+          disclosure: typeof body.disclosure === 'string' ? body.disclosure : '',
         };
         state.turns.push(turnObj);
         state.attempts.push({
@@ -996,6 +1005,7 @@
     state.openAttempts = [];
     state.eventsByAttempt = {};
     state.activeAttemptId = '';
+    state.activityExpanded = false;
     state.lastRetryable = null;
     state.statusBanner = { text: 'Cleared current view for ' + epId + '.', tone: 'info' };
     renderConversation(epId);

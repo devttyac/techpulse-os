@@ -500,7 +500,7 @@
         : (idx + 1) + '. ' + String(title);
 
       return '<div ' + (c.story_id ? 'data-story-id="' + esc(c.story_id) + '" ' : '') +
-        'data-chapter-index="' + idx + '" class="bc-seg' + (idx === 0 ? ' active' : '') + '">' +
+        'data-chapter-index="' + idx + '" class="bc-seg cursor-pointer' + (idx === 0 ? ' active' : '') + '">' +
         '<div class="bc-seg-head">' +
         '<button type="button" ' + (seekable ? 'data-seek-seconds="' + String(seconds) + '" data-seek-label="' + esc(jumpTime) + '"' : 'disabled aria-disabled="true"') +
         ' class="bc-seg-t">' + esc(jumpTime) + '</button>' +
@@ -543,6 +543,16 @@
         if (Number.isInteger(idx) && idx >= 0 && idx < renderedChapters.length) {
           activeChapterIndex = idx;
           syncActiveChapter(null, true);
+          const cardSeekBtn = typeof seg.querySelector === 'function'
+            ? seg.querySelector('button[data-seek-seconds]')
+            : null;
+          if (cardSeekBtn && !cardSeekBtn.disabled) {
+            const sec = Number(cardSeekBtn.getAttribute('data-seek-seconds'));
+            const label = cardSeekBtn.getAttribute('data-seek-label') || '';
+            if (Number.isFinite(sec) && sec >= 0 && typeof jumpTo === 'function') {
+              jumpTo(sec, label);
+            }
+          }
         }
       });
     }

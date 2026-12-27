@@ -413,8 +413,9 @@ def generate_episode_narration(
     *,
     generator_id: str,
     validator_id: str,
-    t57_receipt: T57EvaluationReceipt,
+    t57_receipt: T57EvaluationReceipt | None,
     require_human_frozen_t57: bool = False,
+    allow_homelab_unreceipted: bool = False,
     max_context_tokens: int | None = None,
     max_verification_groups: int | None = None,
 ) -> ValidatedEpisodeScript | NarrationGenerationFailure:
@@ -423,6 +424,8 @@ def generate_episode_narration(
 
     if type(require_human_frozen_t57) is not bool:
         return _failure(safe_ep_id, "invalid_require_human_frozen_t57", "precondition_validation", safe_pairs)
+    if type(allow_homelab_unreceipted) is not bool:
+        return _failure(safe_ep_id, "invalid_allow_homelab_unreceipted", "precondition_validation", safe_pairs)
     if max_context_tokens is not None and (type(max_context_tokens) is not int or max_context_tokens <= 0):
         return _failure(safe_ep_id, "invalid_max_context_tokens", "precondition_validation", safe_pairs)
     if max_verification_groups is not None and (type(max_verification_groups) is not int or max_verification_groups <= 0):
@@ -451,10 +454,13 @@ def generate_episode_narration(
         })
     )
 
-    t57_ok, t57_err = _validate_t57_gate(
-        t57_receipt,
-        require_human_frozen_t57=require_human_frozen_t57,
-    )
+    if allow_homelab_unreceipted and t57_receipt is None:
+        t57_ok, t57_err = True, ""
+    else:
+        t57_ok, t57_err = _validate_t57_gate(
+            t57_receipt,
+            require_human_frozen_t57=require_human_frozen_t57,
+        )
     if not t57_ok:
         return _failure(norm_req.episode_id, t57_err, "t57_validator_gate", bound_versions)
 
@@ -839,7 +845,7 @@ def _validate_and_build_episode_script(
         voice_id=request.voice_id,
         generator_id=generator_id,
         validator_id=validator_id,
-        t57_receipt_digest=t57_receipt.receipt_digest,
+        t57_receipt_digest=t57_receipt.receipt_digest if t57_receipt is not None else "homelab-unreceipted",
         bound_unit_versions=bound_versions,
         story_joins=story_joins,
         support_map_digests=support_map_digests,
