@@ -63,6 +63,17 @@ from src.state_store import StateStore, StoreIntegrityError
 CONTROL_KEY = "settings_snapshot"
 FIELDS = frozenset({"max_episodes_retained", "cron_schedule", "timezone_id",
                     "chat_provider", "chat_model"})
+HOMELAB_CHAT_MODELS = {
+    "gemini": ("gemini-3.6-flash", "gemini-2.5-flash", "gemini-2.5-pro"),
+    "openrouter": ("anthropic/claude-sonnet-4", "openai/gpt-4.1-mini", "google/gemini-2.5-flash"),
+}
+
+
+def _homelab_opt_in_enabled(environ: Optional[Mapping[str, str]] = None) -> bool:
+    """Lazy wrapper avoiding circular import with src.acquisition.homelab_fetch."""
+    from src.acquisition.homelab_fetch import is_homelab_general_fetch_enabled
+
+    return is_homelab_general_fetch_enabled(environ)
 MODEL_BINDINGS = frozenset({"api_endpoint", "model_version", "price_revision",
                             "capability_revision", "adapter_revision", "budget_revision",
                             "grounding_revision", "citation_revision", "pi_revision",
@@ -334,7 +345,7 @@ def assess_model(entry, current_bindings, runtime_bindings=None):
     return {"status": "approved", "reason": "current_reviewed_evidence"}
 
 
-def validate_snapshot(value):
+def validate_snapshot(value, *, allow_homelab_models: bool = False):
     """Return a canonical snapshot or identify every invalid submitted field."""
     if not isinstance(value, dict):
         raise SettingsValidationError({"config": "object_required"})
@@ -365,22 +376,33 @@ def validate_snapshot(value):
                         day_of_week=day_of_week, timezone=zone)
         except ValueError:
             errors["cron_schedule"] = "valid_cron_required"
-    if value.get("chat_provider") != "gemini":
-        errors["chat_provider"] = "approved_provider_required"
-    if value.get("chat_model") != "gemini-3.6-flash":
-        errors["chat_model"] = "named_initial_model_required"
+    if allow_homelab_models:
+        provider = value.get("chat_provider")
+        model = value.get("chat_model")
+        if provider not in HOMELAB_CHAT_MODELS:
+            errors["chat_provider"] = "approved_provider_required"
+        elif model not in HOMELAB_CHAT_MODELS[provider]:
+            errors["chat_model"] = "named_initial_model_required"
+    else:
+        if value.get("chat_provider") != "gemini":
+            errors["chat_provider"] = "approved_provider_required"
+        if value.get("chat_model") != "gemini-3.6-flash":
+            errors["chat_model"] = "named_initial_model_required"
     if errors:
         raise SettingsValidationError(errors)
     return {key: value[key] for key in sorted(FIELDS)}
 
 
-def _decode(raw):
+def _decode(raw, *, allow_homelab_models: bool = False):
     try:
         value = json.loads(raw)
         if (not isinstance(value, dict) or set(value) != {"schema_version", "config", "registry"}
                 or type(value["schema_version"]) is not int or value["schema_version"] != 2):
             raise ValueError("unsupported Settings snapshot")
-        return validate_snapshot(value["config"]), _validate_registry(value["registry"])
+        return (
+            validate_snapshot(value["config"], allow_homelab_models=allow_homelab_models),
+            _validate_registry(value["registry"]),
+        )
     except (TypeError, ValueError, SettingsValidationError) as exc:
         raise SettingsIntegrityError("retained Settings snapshot is unreadable") from exc
 
@@ -472,7 +494,8 @@ class SettingsService:
         revision, raw = row
         if type(revision) is not int or revision < 1:
             raise SettingsIntegrityError("retained Settings revision is invalid")
-        config, registry = _decode(raw)
+        homelab_enabled = _homelab_opt_in_enabled(environ)
+        config, registry = _decode(raw, allow_homelab_models=homelab_enabled)
         return self._present(
             revision, config, registry, provider_rows=provider_rows, environ=environ
         )
@@ -578,6 +601,41 @@ class SettingsService:
             "configured",
             "present_unverified",
         )
+        homelab_chat_enabled = _homelab_opt_in_enabled(environ)
+        if homelab_chat_enabled:
+            curated_registry = []
+            for prov, models in HOMELAB_CHAT_MODELS.items():
+                for model_id in models:
+                    curated_registry.append({
+                        "provider": prov,
+                        "model": model_id,
+                        "evaluation_reference": "homelab opt-in (unreviewed)",
+                        "approval_status": "homelab_opt_in",
+                        "approval_ref": None,
+                        "review_evidence": None,
+                        "status": "active",
+                        "reason": "homelab_opt_in",
+                        "budget": dict(selected["budget"]),
+                    })
+            return {
+                "revision": revision,
+                "config": config,
+                "registry_revision": retained_registry["revision"],
+                "registry_change_ref": retained_registry["change_ref"],
+                "model_registry": curated_registry,
+                "selected_model_status": "active",
+                "approved_chat_available": has_cred,
+                "homelab_chat_enabled": True,
+                "homelab_chat_models": {p: list(m) for p, m in HOMELAB_CHAT_MODELS.items()},
+                "legacy_chat_route_status": "homelab_opt_in",
+                "provider_credentials": credentials,
+                "application_status": {
+                    "storage": "committed",
+                    "chat": "ready" if has_cred else "blocked_pending_provider_key",
+                    "schedule": "committed_pending_scheduler_observation",
+                    "retention": "pending_next_tp26_cleanup",
+                },
+            }
         approved_chat = (has_runtime_override and selected["status"] == "approved" and has_cred)
         return {
             "revision": revision,
@@ -597,8 +655,9 @@ class SettingsService:
             },
         }
 
-    def save(self, snapshot, *, expected_revision, initialization=None):
-        config = validate_snapshot(snapshot)
+    def save(self, snapshot, *, expected_revision, initialization=None, environ=None):
+        homelab_enabled = _homelab_opt_in_enabled(environ)
+        config = validate_snapshot(snapshot, allow_homelab_models=homelab_enabled)
         if type(expected_revision) is not int or expected_revision < 0:
             raise SettingsValidationError({"expected_revision": "nonnegative_integer_required"})
         if initialization not in (None, "fresh", "migrate"):
@@ -636,12 +695,12 @@ class SettingsService:
                     _validate_legacy_config(self.root / "config.json", config["timezone_id"])
                 registry = _initial_registry()
             else:
-                _, registry = _decode(old[1])
+                _, registry = _decode(old[1], allow_homelab_models=homelab_enabled)
                 if initialization is not None:
                     raise SettingsConflict("already initialized")
                 if old[0] != expected_revision:
                     raise SettingsConflict("stale Settings revision")
-            return self._commit(store, config, registry, expected_revision)
+            return self._commit(store, config, registry, expected_revision, environ=environ)
 
     def _commit(self, store, config, registry, expected_revision, *, environ=None):
         try:
