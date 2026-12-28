@@ -57,6 +57,10 @@ from src.generation.briefing_contracts import (
     PracticalImplicationDraft,
 )
 from src.generation.narration import generate_episode_narration
+from src.generation.studio_voiceover import (
+    StudioVoiceoverRenderer,
+    is_studio_voiceover_enabled,
+)
 from src.generation.narration_contracts import (
     CueAlignmentContract,
     EpisodeNarrationDraft,
@@ -1633,6 +1637,8 @@ async def generate_managed_episode(
     audio_renderer: Callable[[str, str, str], Any] | None = None,
     audio_concatenator: Callable[[list[str], str, float], Any] | None = None,
     audio_decoder: Callable[[bytes], float] | None = None,
+    studio_llm_transport: Any = None,
+    studio_tts_transport: Any = None,
     presenter_name: str = DEFAULT_PRESENTER_NAME,
     voice_id: str = DEFAULT_VOICE_ID,
 ) -> GenerationResult:
@@ -1711,6 +1717,7 @@ async def generate_managed_episode(
     audio_reason: str | None = None
     cue_contract_dict: dict[str, Any] | None = None
     chapters_list: list[dict[str, Any]] = []
+    studio_voiceover: StudioVoiceoverRenderer | None = None
 
     if isinstance(script_res, NarrationGenerationFailure):
         audio_reason = sanitize_failure_reason(script_res.failure_reason, fallback="podcast_unavailable")
@@ -1732,18 +1739,44 @@ async def generate_managed_episode(
         if not use_homelab_unpinned and (tts_pin is None or not _SHA256_RE.fullmatch(expected_sha or "")):
             audio_reason = "tts_pin_unready"
         else:
+            effective_renderer = audio_renderer
+            effective_budget = 60.0
+            if use_homelab_unpinned and audio_renderer is None and is_studio_voiceover_enabled(env):
+                plan_by_story_id = {plan.story_id: plan for plan in story_plans}
+                story_by_spoken_text: dict[str, NarrationStoryPlan | None] = {}
+                for seg in script_res.segments:
+                    plan = plan_by_story_id.get(seg.story_id)
+                    if plan is None:
+                        continue
+                    if seg.spoken_text in story_by_spoken_text:
+                        story_by_spoken_text[seg.spoken_text] = None
+                    else:
+                        story_by_spoken_text[seg.spoken_text] = plan
+                store_root = getattr(store, "root", None)
+                storage_dir = store_root.parent if isinstance(store_root, Path) else None
+                studio_voiceover = StudioVoiceoverRenderer(
+                    story_by_spoken_text=story_by_spoken_text,
+                    storage_dir=storage_dir,
+                    environ=env,
+                    allow_env_fallback=False,
+                    llm_transport=studio_llm_transport,
+                    tts_transport=studio_tts_transport,
+                )
+                effective_renderer = studio_voiceover.render_segment
+                effective_budget = 300.0
             outcome = await render_episode_main_audio(
                 script_res,
                 tts_pin_receipt=None if use_homelab_unpinned else tts_pin,
                 state_store=store,
                 version_tag="v1",
-                segment_renderer=audio_renderer,
+                segment_renderer=effective_renderer,
                 audio_concatenator=audio_concatenator,
                 audio_decoder=audio_decoder,
                 expected_pin_package=EXPECTED_TTS_PACKAGE_NAME,
                 expected_pin_version=EXPECTED_TTS_PACKAGE_VERSION,
                 expected_pin_wheel_sha256=None if use_homelab_unpinned else expected_sha,
                 allow_homelab_unpinned=use_homelab_unpinned,
+                budget_seconds=effective_budget,
             )
             if outcome.audio_available and outcome.artifact is not None and outcome.cue_contract is not None:
                 main_audio_artifact_id = outcome.artifact.artifact_id
@@ -1768,6 +1801,12 @@ async def generate_managed_episode(
     }
     if cue_contract_dict is not None:
         metadata["cue_contract"] = cue_contract_dict
+    if (
+        studio_voiceover is not None
+        and main_audio_artifact_id is not None
+        and studio_voiceover.engines_used
+    ):
+        metadata["voiceover"] = studio_voiceover.summary()
 
     return GenerationResult(
         status="ready",
