@@ -1,5 +1,6 @@
 import asyncio
 import hashlib
+import importlib.metadata
 import inspect
 import logging
 import math
@@ -913,6 +914,23 @@ def _classify_renderer_exception(exc: BaseException) -> tuple[str, str]:
     return "segment_render", f"segment_render_{type(exc).__name__}"
 
 
+HOMELAB_UNPINNED_TTS_PIN_DIGEST = hashlib.sha256(b"homelab-unpinned-tts").hexdigest()
+HOMELAB_UNPINNED_WHEEL_SHA256 = hashlib.sha256(b"homelab-unpinned-wheel").hexdigest()
+
+
+def _resolve_homelab_tts_version(package_name: str, fallback: str | None) -> str:
+    try:
+        installed = importlib.metadata.version(package_name)
+    except importlib.metadata.PackageNotFoundError:
+        installed = ""
+    if installed:
+        from src.audio_contracts import is_exact_pinned_version
+
+        if is_exact_pinned_version(installed):
+            return installed
+    return fallback or "7.4.2"
+
+
 def _make_render_failure(
     *,
     episode_id: object,
@@ -969,6 +987,7 @@ async def render_episode_main_audio(
     expected_pin_package: str | None = None,
     expected_pin_version: str | None = None,
     expected_pin_wheel_sha256: str | None = None,
+    allow_homelab_unpinned: bool = False,
     budget_seconds: object = AUDIO_BUDGET_SECONDS,
     chapter_onsets_override: dict[str, float] | tuple[tuple[str, float], ...] | None = None,
     force_plain_audio_reason: str | None = None,
@@ -1116,22 +1135,42 @@ async def render_episode_main_audio(
                 tts_pin_digest=pin_digest_raw,
             )
 
-        pin_ok, pin_err = validate_tts_pin_receipt(
-            tts_pin_receipt,
-            expected_package_name=expected_pin_package,
-            expected_package_version=expected_pin_version,
-            expected_wheel_sha256=expected_pin_wheel_sha256,
-        )
-        if not pin_ok:
+        if type(allow_homelab_unpinned) is not bool:
             return _make_render_failure(
                 episode_id=script.episode_id,
                 version_tag=version_tag,
                 stage_outcome="not_attempted",
                 failure_category="tts_pin_unready",
-                failure_reason=pin_err,
+                failure_reason="invalid_allow_homelab_unpinned",
                 tts_pin_digest=pin_digest_raw,
             )
-        assert isinstance(tts_pin_receipt, TTSPinEvaluationReceipt)
+
+        if allow_homelab_unpinned and tts_pin_receipt is None:
+            pin_digest = HOMELAB_UNPINNED_TTS_PIN_DIGEST
+            pin_package_name = expected_pin_package or "edge-tts"
+            pin_package_version = _resolve_homelab_tts_version(pin_package_name, expected_pin_version)
+            pin_wheel_sha256 = HOMELAB_UNPINNED_WHEEL_SHA256
+        else:
+            pin_ok, pin_err = validate_tts_pin_receipt(
+                tts_pin_receipt,
+                expected_package_name=expected_pin_package,
+                expected_package_version=expected_pin_version,
+                expected_wheel_sha256=expected_pin_wheel_sha256,
+            )
+            if not pin_ok:
+                return _make_render_failure(
+                    episode_id=script.episode_id,
+                    version_tag=version_tag,
+                    stage_outcome="not_attempted",
+                    failure_category="tts_pin_unready",
+                    failure_reason=pin_err,
+                    tts_pin_digest=pin_digest_raw,
+                )
+            assert isinstance(tts_pin_receipt, TTSPinEvaluationReceipt)
+            pin_digest = tts_pin_receipt.receipt_digest
+            pin_package_name = tts_pin_receipt.package_name
+            pin_package_version = tts_pin_receipt.package_version
+            pin_wheel_sha256 = tts_pin_receipt.wheel_sha256
 
         if not (
             hasattr(state_store, "put_artifact")
@@ -1145,7 +1184,7 @@ async def render_episode_main_audio(
                 stage_outcome="not_attempted",
                 failure_category="persistence",
                 failure_reason="invalid_state_store",
-                tts_pin_digest=tts_pin_receipt.receipt_digest,
+                tts_pin_digest=pin_digest,
             )
 
         artifact_id = main_audio_artifact_id(script.episode_id, version_tag)
@@ -1158,7 +1197,7 @@ async def render_episode_main_audio(
                 stage_outcome="not_attempted",
                 failure_category="persistence",
                 failure_reason="state_store_read_check_failed",
-                tts_pin_digest=tts_pin_receipt.receipt_digest,
+                tts_pin_digest=pin_digest,
             )
         if existing is not None:
             return _make_render_failure(
@@ -1167,7 +1206,7 @@ async def render_episode_main_audio(
                 stage_outcome="not_attempted",
                 failure_category="persistence",
                 failure_reason="existing_main_audio_artifact_cannot_be_overwritten",
-                tts_pin_digest=tts_pin_receipt.receipt_digest,
+                tts_pin_digest=pin_digest,
                 existing_preserved=True,
             )
 
@@ -1179,7 +1218,7 @@ async def render_episode_main_audio(
                 stage_outcome="not_attempted",
                 failure_category="segment_render",
                 failure_reason="invalid_segment_renderer",
-                tts_pin_digest=tts_pin_receipt.receipt_digest,
+                tts_pin_digest=pin_digest,
             )
 
         if audio_concatenator is not None and not callable(audio_concatenator):
@@ -1189,7 +1228,7 @@ async def render_episode_main_audio(
                 stage_outcome="not_attempted",
                 failure_category="decode_concat",
                 failure_reason="invalid_audio_concatenator",
-                tts_pin_digest=tts_pin_receipt.receipt_digest,
+                tts_pin_digest=pin_digest,
             )
 
         loop = asyncio.get_running_loop()
@@ -1213,7 +1252,7 @@ async def render_episode_main_audio(
                         stage_outcome="attempted",
                         failure_category="timeout_budget",
                         failure_reason="audio_render_budget_exhausted",
-                        tts_pin_digest=tts_pin_receipt.receipt_digest,
+                        tts_pin_digest=pin_digest,
                         attempted=attempted_count,
                         rendered=len(measured_segments),
                     )
@@ -1233,7 +1272,7 @@ async def render_episode_main_audio(
                         stage_outcome="attempted",
                         failure_category=cat,
                         failure_reason=reason,
-                        tts_pin_digest=tts_pin_receipt.receipt_digest,
+                        tts_pin_digest=pin_digest,
                         attempted=attempted_count,
                         rendered=len(measured_segments),
                     )
@@ -1245,7 +1284,7 @@ async def render_episode_main_audio(
                         stage_outcome="call_returned",
                         failure_category="decode_concat",
                         failure_reason="segment_output_missing_or_unsafe",
-                        tts_pin_digest=tts_pin_receipt.receipt_digest,
+                        tts_pin_digest=pin_digest,
                         attempted=attempted_count,
                         rendered=len(measured_segments),
                     )
@@ -1259,7 +1298,7 @@ async def render_episode_main_audio(
                         stage_outcome="call_returned",
                         failure_category="decode_concat",
                         failure_reason=seg_ver.failure_reason or "invalid_segment_audio",
-                        tts_pin_digest=tts_pin_receipt.receipt_digest,
+                        tts_pin_digest=pin_digest,
                         attempted=attempted_count,
                         rendered=len(measured_segments),
                     )
@@ -1296,7 +1335,7 @@ async def render_episode_main_audio(
                     stage_outcome="call_returned",
                     failure_category="timeout_budget",
                     failure_reason="audio_concat_budget_exhausted",
-                    tts_pin_digest=tts_pin_receipt.receipt_digest,
+                    tts_pin_digest=pin_digest,
                     attempted=attempted_count,
                     rendered=len(measured_segments),
                 )
@@ -1310,7 +1349,7 @@ async def render_episode_main_audio(
                         f"concat_failed_{type(exc).__name__}",
                         fallback="concat_failed",
                     ),
-                    tts_pin_digest=tts_pin_receipt.receipt_digest,
+                    tts_pin_digest=pin_digest,
                     attempted=attempted_count,
                     rendered=len(measured_segments),
                 )
@@ -1322,7 +1361,7 @@ async def render_episode_main_audio(
                     stage_outcome="call_returned",
                     failure_category="decode_concat",
                     failure_reason="concatenated_audio_missing_or_unsafe",
-                    tts_pin_digest=tts_pin_receipt.receipt_digest,
+                    tts_pin_digest=pin_digest,
                     attempted=attempted_count,
                     rendered=len(measured_segments),
                 )
@@ -1336,7 +1375,7 @@ async def render_episode_main_audio(
                     stage_outcome="call_returned",
                     failure_category="decode_concat",
                     failure_reason=final_ver.failure_reason or "final_audio_decode_failed",
-                    tts_pin_digest=tts_pin_receipt.receipt_digest,
+                    tts_pin_digest=pin_digest,
                     attempted=attempted_count,
                     rendered=len(measured_segments),
                 )
@@ -1378,7 +1417,7 @@ async def render_episode_main_audio(
                 stage_outcome="call_returned",
                 failure_category="recipe_version",
                 failure_reason=cue_result.failure_reason,
-                tts_pin_digest=tts_pin_receipt.receipt_digest,
+                tts_pin_digest=pin_digest,
                 attempted=attempted_count,
                 rendered=len(measured_segments),
             )
@@ -1414,7 +1453,7 @@ async def render_episode_main_audio(
                         stage_outcome="call_returned",
                         failure_category="recipe_version",
                         failure_reason=cue_result.failure_reason,
-                        tts_pin_digest=tts_pin_receipt.receipt_digest,
+                        tts_pin_digest=pin_digest,
                         attempted=attempted_count,
                         rendered=len(measured_segments),
                     )
@@ -1435,7 +1474,7 @@ async def render_episode_main_audio(
                 stage_outcome="call_returned",
                 failure_category="recipe_version",
                 failure_reason=cue_err,
-                tts_pin_digest=tts_pin_receipt.receipt_digest,
+                tts_pin_digest=pin_digest,
                 attempted=attempted_count,
                 rendered=len(measured_segments),
             )
@@ -1453,10 +1492,10 @@ async def render_episode_main_audio(
             bound_unit_versions=script.recipe.bound_unit_versions,
             presenter_name=script.presenter_name,
             voice_id=script.voice_id,
-            tts_pin_digest=tts_pin_receipt.receipt_digest,
-            tts_package_name=tts_pin_receipt.package_name,
-            tts_package_version=tts_pin_receipt.package_version,
-            tts_wheel_sha256=tts_pin_receipt.wheel_sha256,
+            tts_pin_digest=pin_digest,
+            tts_package_name=pin_package_name,
+            tts_package_version=pin_package_version,
+            tts_wheel_sha256=pin_wheel_sha256,
             audio_format="mp3",
             content_sha256=final_ver.content_sha256,
             byte_length=final_ver.byte_length,
@@ -1499,7 +1538,7 @@ async def render_episode_main_audio(
                 stage_outcome="call_returned",
                 failure_category="persistence",
                 failure_reason=f"state_store_put_failed_{type(exc).__name__}",
-                tts_pin_digest=tts_pin_receipt.receipt_digest,
+                tts_pin_digest=pin_digest,
                 attempted=attempted_count,
                 rendered=len(measured_segments),
                 existing_preserved=True,
@@ -1512,7 +1551,7 @@ async def render_episode_main_audio(
                 stage_outcome="call_returned",
                 failure_category="persistence",
                 failure_reason="state_store_digest_mismatch",
-                tts_pin_digest=tts_pin_receipt.receipt_digest,
+                tts_pin_digest=pin_digest,
                 attempted=attempted_count,
                 rendered=len(measured_segments),
             )
@@ -1528,7 +1567,7 @@ async def render_episode_main_audio(
                 stage_outcome="call_returned",
                 failure_category="persistence",
                 failure_reason="state_store_readback_missing",
-                tts_pin_digest=tts_pin_receipt.receipt_digest,
+                tts_pin_digest=pin_digest,
                 attempted=attempted_count,
                 rendered=len(measured_segments),
             )
@@ -1546,7 +1585,7 @@ async def render_episode_main_audio(
                 stage_outcome="call_returned",
                 failure_category="persistence",
                 failure_reason=rb_err or "state_store_readback_mismatch",
-                tts_pin_digest=tts_pin_receipt.receipt_digest,
+                tts_pin_digest=pin_digest,
                 attempted=attempted_count,
                 rendered=len(measured_segments),
             )
@@ -1563,7 +1602,7 @@ async def render_episode_main_audio(
             existing_artifact_preserved=True,
             artifact=artifact,
             cue_contract=cue_result,
-            tts_pin_digest=tts_pin_receipt.receipt_digest,
+            tts_pin_digest=pin_digest,
             segment_count_attempted=attempted_count,
             segment_count_rendered=len(measured_segments),
             segment_results=tuple(measured_segments),

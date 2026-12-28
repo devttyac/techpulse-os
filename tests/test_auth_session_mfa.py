@@ -772,6 +772,7 @@ class AsgiAuthRoutesTests(unittest.TestCase):
             "/auth/providers/rotate-key",
             "/auth/providers/{provider}/managed",
             "/auth/providers/{provider}/environment",
+            "/auth/providers/{provider}/test",
             "/auth/providers/{provider}/disable",
         }
         self.assertEqual(set(auth_routes), expected_paths)
@@ -786,6 +787,7 @@ class AsgiAuthRoutesTests(unittest.TestCase):
             "/auth/providers/rotate-key",
             "/auth/providers/{provider}/managed",
             "/auth/providers/{provider}/environment",
+            "/auth/providers/{provider}/test",
             "/auth/providers/{provider}/disable",
         ):
             self.assertIn(app_main._dep_auth_session_csrf, auth_routes[session_path])

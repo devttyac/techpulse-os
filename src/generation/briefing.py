@@ -518,7 +518,7 @@ def _validate_and_build_article_briefing(
     claim_verifier: ClaimVerifier,
     generator_id: str,
     validator_id: str,
-    t57_receipt: T57EvaluationReceipt,
+    t57_receipt: T57EvaluationReceipt | None,
     max_context_tokens: int | None = None,
     max_verification_groups: int | None = None,
 ) -> tuple[ArticleBriefing | None, str | None]:
@@ -709,7 +709,7 @@ def _validate_and_build_article_briefing(
             for ref in c.citations
         })
     )
-    t57_digest = t57_receipt.receipt_digest
+    t57_digest = t57_receipt.receipt_digest if t57_receipt is not None else "homelab-unreceipted"
     recipe_core = {
         "schema_version": BRIEFING_SCHEMA_VERSION,
         "episode_id": episode_id,
@@ -774,7 +774,7 @@ def _run_single_briefing_job(
     claim_verifier: ClaimVerifier,
     generator_id: str,
     validator_id: str,
-    t57_receipt: T57EvaluationReceipt,
+    t57_receipt: T57EvaluationReceipt | None,
     max_context_tokens: int | None = None,
     max_verification_groups: int | None = None,
 ) -> BriefingJobResult:
@@ -915,8 +915,9 @@ def generate_domain_briefings(
     *,
     generator_id: str,
     validator_id: str,
-    t57_receipt: T57EvaluationReceipt,
+    t57_receipt: T57EvaluationReceipt | None,
     require_human_frozen_t57: bool = False,
+    allow_homelab_unreceipted: bool = False,
     max_jobs_budget: int | None = None,
     max_context_tokens: int | None = None,
     max_verification_groups: int | None = None,
@@ -934,6 +935,8 @@ def generate_domain_briefings(
         raise ValueError("invalid_claim_verifier")
     if type(require_human_frozen_t57) is not bool:
         raise ValueError("invalid_require_human_frozen_t57")
+    if type(allow_homelab_unreceipted) is not bool:
+        raise ValueError("invalid_allow_homelab_unreceipted")
     if max_jobs_budget is not None:
         if type(max_jobs_budget) is not int or max_jobs_budget < 0:
             raise ValueError("invalid_max_jobs_budget")
@@ -970,10 +973,13 @@ def generate_domain_briefings(
             )
         )
 
-    t57_ok, t57_err = _validate_t57_gate(
-        t57_receipt,
-        require_human_frozen_t57=require_human_frozen_t57,
-    )
+    if allow_homelab_unreceipted and t57_receipt is None:
+        t57_ok, t57_err = True, ""
+    else:
+        t57_ok, t57_err = _validate_t57_gate(
+            t57_receipt,
+            require_human_frozen_t57=require_human_frozen_t57,
+        )
     jobs: list[BriefingJobResult] = []
     budget_deferred = 0
     attempted = 0
@@ -1058,8 +1064,9 @@ def retry_article_briefing_job(
     episode_id: str,
     generator_id: str,
     validator_id: str,
-    t57_receipt: T57EvaluationReceipt,
+    t57_receipt: T57EvaluationReceipt | None,
     require_human_frozen_t57: bool = False,
+    allow_homelab_unreceipted: bool = False,
     max_context_tokens: int | None = None,
     max_verification_groups: int | None = None,
 ) -> BriefingJobResult:
@@ -1070,6 +1077,8 @@ def retry_article_briefing_job(
     """
     if type(require_human_frozen_t57) is not bool:
         raise ValueError("invalid_require_human_frozen_t57")
+    if type(allow_homelab_unreceipted) is not bool:
+        raise ValueError("invalid_allow_homelab_unreceipted")
     if max_context_tokens is not None:
         if type(max_context_tokens) is not int or max_context_tokens <= 0:
             raise ValueError("invalid_max_context_tokens")
@@ -1114,10 +1123,13 @@ def retry_article_briefing_job(
         raise ValueError("invalid_article_title")
 
     next_attempt = prior_job.attempt_number + 1
-    t57_ok, t57_err = _validate_t57_gate(
-        t57_receipt,
-        require_human_frozen_t57=require_human_frozen_t57,
-    )
+    if allow_homelab_unreceipted and t57_receipt is None:
+        t57_ok, t57_err = True, ""
+    else:
+        t57_ok, t57_err = _validate_t57_gate(
+            t57_receipt,
+            require_human_frozen_t57=require_human_frozen_t57,
+        )
     if not t57_ok:
         return _unavailable_job(
             episode_id=prior_job.episode_id,
