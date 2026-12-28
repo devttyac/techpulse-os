@@ -59,6 +59,10 @@ TECHPULSE_DEPLOYMENT_PROFILE=homelab
 # Fail-closed Wave 2 homelab acquisition opt-ins (set 1 and all in homelab; public remains fail-closed on empty profiles.json)
 TECHPULSE_HOMELAB_GENERAL_FETCH=0
 TECHPULSE_TLDR_DISCOVERY=pilot
+# Optional Wiki-Craft two-host studio voiceover settings (active only in homelab opt-in mode; defaults shown)
+# TECHPULSE_STUDIO_VOICEOVER=1
+# TECHPULSE_STUDIO_VOICE_MALE=Puck
+# TECHPULSE_STUDIO_VOICE_FEMALE=Kore
 # Fail-closed sole-admin browser auth gate (set 1 only after HOST_URL, TRUSTED_PROXIES, and distinct 64-hex keys are configured)
 TECHPULSE_AUTH_SECURITY_ACCEPTED=0
 
@@ -155,6 +159,9 @@ services:
       - TECHPULSE_LISTEN_PORT=${TECHPULSE_LISTEN_PORT:-8000}
       - TRUSTED_PROXIES
       - TECHPULSE_PRIVATE_HTTP_OPT_IN
+      - TECHPULSE_STUDIO_VOICEOVER=${TECHPULSE_STUDIO_VOICEOVER:-1}
+      - TECHPULSE_STUDIO_VOICE_MALE=${TECHPULSE_STUDIO_VOICE_MALE:-Puck}
+      - TECHPULSE_STUDIO_VOICE_FEMALE=${TECHPULSE_STUDIO_VOICE_FEMALE:-Kore}
       - CRON_SCHEDULE
       - STORAGE_DIR=/app/data
       - API_SECRET_KEY
@@ -190,6 +197,9 @@ services:
       - TECHPULSE_DEPLOYMENT_PROFILE=${TECHPULSE_DEPLOYMENT_PROFILE:-homelab}
       - TECHPULSE_HOMELAB_GENERAL_FETCH=${TECHPULSE_HOMELAB_GENERAL_FETCH:-0}
       - TECHPULSE_TLDR_DISCOVERY=${TECHPULSE_TLDR_DISCOVERY:-pilot}
+      - TECHPULSE_STUDIO_VOICEOVER=${TECHPULSE_STUDIO_VOICEOVER:-1}
+      - TECHPULSE_STUDIO_VOICE_MALE=${TECHPULSE_STUDIO_VOICE_MALE:-Puck}
+      - TECHPULSE_STUDIO_VOICE_FEMALE=${TECHPULSE_STUDIO_VOICE_FEMALE:-Kore}
       - TECHPULSE_PRIVATE_HTTP_OPT_IN=${TECHPULSE_PRIVATE_HTTP_OPT_IN:-0}
       - TRUSTED_PROXIES=${TRUSTED_PROXIES:-}
       - CRON_SCHEDULE=${CRON_SCHEDULE:-0 6 * * *}
@@ -777,3 +787,4 @@ Wave 2 wires live chat (`src/chat/runtime.py`), episode generation (`src/generat
 - **Verifier metadata binding:** Generation T57 receipts must include `verifier_binding_sha256` binding `verifier_id`, `verifier_sha256`, and `receipt_digest` (verified with `hmac.compare_digest`).
 - **Canonical paths on macOS:** Step-by-step directory traversal opens every ancestor with `O_DIRECTORY | O_NOFOLLOW`. On macOS hosts running outside Linux containers, use canonical resolved paths (e.g., `/private/tmp/...` or `/etc/...`) rather than symlinked prefixes (`/tmp` or `/var`).
 - **Graceful audio degradation:** When `TECHPULSE_TTS_PIN_RECEIPT_FILE` or `TECHPULSE_TTS_EXPECTED_WHEEL_SHA256` is absent or invalid, managed episodes still publish text briefings and practice cards with `audio_status: "unavailable"`.
+- **Homelab Studio Voiceover egress & scope:** When both `TECHPULSE_DEPLOYMENT_PROFILE=homelab` and `TECHPULSE_HOMELAB_GENERAL_FETCH=1` are set (and no TTS pin receipt is present), `TECHPULSE_STUDIO_VOICEOVER` defaults to ON (unrecognized values fail closed to disabled) and calls the configured Gemini/OpenRouter endpoint directly for conversational script writing plus `gemini-3.8-flash-tts` (falling back to `edge-tts`). Studio voiceover traffic does **not** route through `llm-keygate`, and LLM-rewritten dialogue is labeled `homelab_unverified_paraphrase` (Layer-2 sanitized only, not TP20 claim-verified). Set `TECHPULSE_STUDIO_VOICEOVER=0` to disable it.
