@@ -7,10 +7,12 @@ from datetime import datetime, timezone
 import io
 import json
 from pathlib import Path
+import shutil
 import struct
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 import wave
 
 import httpx
@@ -543,17 +545,29 @@ class DialogueAndTTSSynthesisTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(ValueError):
             validate_wav_pcm(truncated_wav)
 
-    async def test_transcode_wav_to_mp3_and_renderer_paths(self):
+    @unittest.skipUnless(shutil.which("ffmpeg"), "ffmpeg not installed")
+    async def test_transcode_wav_to_mp3_real_ffmpeg(self):
         wav = _make_valid_wav(4800, sample_rate=24000)
-        b64 = base64.b64encode(wav).decode("ascii")
-        plan = _make_story_plan()
-
-        with tempfile.TemporaryDirectory(prefix="tp-pr3-") as tmp:
+        with tempfile.TemporaryDirectory(prefix="tp-pr3-ff-") as tmp:
             out_mp3 = Path(tmp) / "chapter.mp3"
             await transcode_wav_to_mp3(wav, str(out_mp3))
             self.assertTrue(out_mp3.is_file())
             self.assertGreater(out_mp3.stat().st_size, 100)
 
+    async def test_transcode_wav_to_mp3_and_renderer_paths(self):
+        wav = _make_valid_wav(4800, sample_rate=24000)
+        b64 = base64.b64encode(wav).decode("ascii")
+        plan = _make_story_plan()
+        fake_mp3 = b"ID3" + b"\x00" * 128
+
+        async def fake_transcoder(_wav: bytes, dest: str) -> None:
+            validate_wav_pcm(_wav)
+            Path(dest).write_bytes(fake_mp3)
+
+        async def fake_concat(paths: list[str], dest: str, _deadline: float) -> None:
+            Path(dest).write_bytes(b"".join(Path(p).read_bytes() for p in paths))
+
+        with tempfile.TemporaryDirectory(prefix="tp-pr3-") as tmp:
             # Happy path: Gemini TTS primary
             renderer = StudioVoiceoverRenderer(
                 story_by_spoken_text={"spoken": plan},
@@ -569,6 +583,7 @@ class DialogueAndTTSSynthesisTests(unittest.IsolatedAsyncioTestCase):
                 tts_transport=httpx.MockTransport(lambda req: httpx.Response(200, json={
                     "outputs": [{"type": "audio", "data": b64}]
                 })),
+                wav_transcoder=fake_transcoder,
             )
             gemini_mp3 = Path(tmp) / "gemini.mp3"
             await renderer.render_segment("spoken", "en-US-AndrewNeural", str(gemini_mp3))
@@ -581,7 +596,7 @@ class DialogueAndTTSSynthesisTests(unittest.IsolatedAsyncioTestCase):
 
             async def fake_edge(text: str, voice: str, dest: str) -> None:
                 seen_edge_calls.append((text, voice))
-                Path(dest).write_bytes(out_mp3.read_bytes())
+                Path(dest).write_bytes(fake_mp3)
 
             fallback_renderer = StudioVoiceoverRenderer(
                 story_by_spoken_text={"spoken": plan},
@@ -589,6 +604,8 @@ class DialogueAndTTSSynthesisTests(unittest.IsolatedAsyncioTestCase):
                 llm_transport=httpx.MockTransport(lambda req: httpx.Response(500)),
                 tts_transport=httpx.MockTransport(lambda req: httpx.Response(500)),
                 edge_renderer=fake_edge,
+                wav_transcoder=fake_transcoder,
+                turn_concatenator=fake_concat,
             )
             fb_mp3 = Path(tmp) / "fallback.mp3"
             await fallback_renderer.render_segment("spoken", "en-US-AndrewNeural", str(fb_mp3))
@@ -604,7 +621,19 @@ class DialogueAndTTSSynthesisTests(unittest.IsolatedAsyncioTestCase):
     async def test_generate_managed_episode_wires_studio_voiceover_only_in_homelab(self):
         wav = _make_valid_wav(4800, sample_rate=24000)
         b64 = base64.b64encode(wav).decode("ascii")
-        with tempfile.TemporaryDirectory(prefix="tp-pr3-int-") as tmp:
+        fake_mp3 = b"ID3" + b"\x00" * 128
+
+        async def fake_transcoder(_wav: bytes, dest: str) -> None:
+            validate_wav_pcm(_wav)
+            Path(dest).write_bytes(fake_mp3)
+
+        async def fake_concat(paths: list[str], dest: str, _deadline: float) -> None:
+            Path(dest).write_bytes(b"".join(Path(p).read_bytes() for p in paths))
+
+        with tempfile.TemporaryDirectory(prefix="tp-pr3-int-") as tmp, patch(
+            "src.generation.studio_voiceover.transcode_wav_to_mp3",
+            side_effect=fake_transcoder,
+        ):
             root = Path(tmp)
             with StateStore.create(root / "state") as store:
                 zr = capture_zone_rules("Asia/Singapore")
@@ -634,6 +663,8 @@ class DialogueAndTTSSynthesisTests(unittest.IsolatedAsyncioTestCase):
                     store,
                     GenerationRequest("ep-11", 1, (vid,), ()),
                     environ={**HOMELAB_OPT_IN_ENV, "GEMINI_API_KEY": "AIzaTestIntKey123456"},
+                    audio_concatenator=fake_concat,
+                    audio_decoder=lambda _b: 12.0,
                     studio_llm_transport=httpx.MockTransport(lambda req: httpx.Response(200, json={
                         "candidates": [{"content": {"parts": [{"text": json.dumps({
                             "turns": [
@@ -665,6 +696,7 @@ class DialogueAndTTSSynthesisTests(unittest.IsolatedAsyncioTestCase):
                     GenerationRequest("ep-13", 1, (vid,), ()),
                     environ={**HOMELAB_OPT_IN_ENV, "GEMINI_API_KEY": "AIzaTestIntKey123456"},
                     audio_concatenator=fail_concat,
+                    audio_decoder=lambda _b: 12.0,
                     studio_llm_transport=httpx.MockTransport(lambda req: httpx.Response(200, json={
                         "candidates": [{"content": {"parts": [{"text": json.dumps({
                             "turns": [
@@ -683,7 +715,7 @@ class DialogueAndTTSSynthesisTests(unittest.IsolatedAsyncioTestCase):
 
                 # Escape hatch TECHPULSE_STUDIO_VOICEOVER=0 bypasses studio voiceover
                 async def noop_edge(_t, _v, dest):
-                    await transcode_wav_to_mp3(wav, str(dest))
+                    Path(dest).write_bytes(fake_mp3)
 
                 off_res = await gen_runtime.generate_managed_episode(
                     ctx,
@@ -691,6 +723,8 @@ class DialogueAndTTSSynthesisTests(unittest.IsolatedAsyncioTestCase):
                     GenerationRequest("ep-12", 1, (vid,), ()),
                     environ={**HOMELAB_OPT_IN_ENV, "TECHPULSE_STUDIO_VOICEOVER": "0"},
                     audio_renderer=noop_edge,
+                    audio_concatenator=fake_concat,
+                    audio_decoder=lambda _b: 12.0,
                 )
                 self.assertEqual(off_res.status, "ready")
                 self.assertNotIn("voiceover", off_res.metadata)
