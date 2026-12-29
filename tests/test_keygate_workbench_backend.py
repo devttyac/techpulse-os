@@ -1607,6 +1607,85 @@ class HomelabAuthProvidersAndWorkbenchBackendTests(unittest.TestCase):
         self.assertEqual(target_url, "http://127.0.0.1:4195/v1/techpulse/gemini-3.6-flash")
         self.assertEqual(seen_probe_urls, ["http://127.0.0.1:4195/v1/techpulse/gemini-3.6-flash"])
 
+    def test_public_mode_revoice_fails_closed_without_receipts_and_keygate_comment_parity(self):
+        compose_kg_text = (REPO_ROOT / "docker-compose.keygate.yml").read_text(encoding="utf-8")
+        self.assertIn("0440 keygate:1000", compose_kg_text)
+        self.assertNotIn("0640 keygate:", compose_kg_text)
+
+        unit = _make_multispan_unit("art-602")
+        _seed_managed_episode(self.root / "state", "ep-602", unit)
+        mp3_v2 = _unique_mp3_bytes("ep-602-v2-revoiced")
+        renderer_calls = 0
+
+        async def _fake_revoice_seg(_text: str, _voice: str, output_path: str) -> None:
+            nonlocal renderer_calls
+            renderer_calls += 1
+            Path(output_path).write_bytes(mp3_v2)
+
+        async def _fake_revoice_concat(segment_paths: list[str], output_path: str, _deadline: float) -> None:
+            Path(output_path).write_bytes(b"".join(Path(p).read_bytes() for p in segment_paths))
+
+        def _fake_revoice_decoder(raw_bytes: bytes) -> float:
+            seg_count = max(1, round(len(raw_bytes) / max(1, len(mp3_v2))))
+            return 42.0 * seg_count
+
+        pub_env = {
+            "HOST_URL": "http://127.0.0.1:8088",
+            "TECHPULSE_PRIVATE_HTTP_OPT_IN": "1",
+            "API_SECRET_KEY": "test-public-revoice-guard-key",
+            "TECHPULSE_DEPLOYMENT_PROFILE": "public",
+            "TECHPULSE_HOMELAB_GENERAL_FETCH": "0",
+            "TECHPULSE_GENERATION_T57_RECEIPT_FILE": "",
+            "TECHPULSE_TTS_PIN_RECEIPT_FILE": "",
+        }
+
+        async def _scenario():
+            with (
+                patch.dict(os.environ, pub_env, clear=False),
+                patch.object(app_main, "STORAGE_DIR", str(self.root)),
+                patch.object(app_main, "EPISODES_DIR", str(self.root / "episodes")),
+                patch.object(app_main, "AUDIO_DIR", str(self.root / "audio")),
+                patch.object(app_main, "_REVOICE_RENDERER_OVERRIDE", _fake_revoice_seg),
+                patch.object(app_main, "_REVOICE_CONCATENATOR_OVERRIDE", _fake_revoice_concat),
+                patch.object(app_main, "_REVOICE_DECODER_OVERRIDE", _fake_revoice_decoder),
+            ):
+                # Direct async call must fail closed on missing T57 receipt in public mode.
+                with self.assertRaises(RuntimeError) as ctx:
+                    await app_main._run_managed_episode_revoice_async(
+                        str(self.root),
+                        "ep-602",
+                        2,
+                        male_voice="Puck",
+                        female_voice="Kore",
+                    )
+                self.assertIn("narration_failed", str(ctx.exception))
+                self.assertEqual(renderer_calls, 0)
+
+                # Background worker via POST /api/episodes/ep-602/revoice also fails closed and preserves v1 audio.
+                transport = httpx.ASGITransport(app=app_main.app)
+                headers = {"X-API-Key": "test-public-revoice-guard-key"}
+                async with httpx.AsyncClient(transport=transport, base_url="http://127.0.0.1:8088") as client:
+                    r_rv = await client.post("/api/episodes/ep-602/revoice", headers=headers)
+                    self.assertEqual(r_rv.status_code, 202)
+                    deadline = time.monotonic() + 5.0
+                    st_payload = None
+                    while time.monotonic() < deadline:
+                        r_st = await client.get("/api/episodes/ep-602/revoice/status", headers=headers)
+                        self.assertEqual(r_st.status_code, 200)
+                        st_payload = r_st.json()
+                        if st_payload.get("status") in ("completed", "failed"):
+                            break
+                        await asyncio.sleep(0.05)
+                    self.assertIsNotNone(st_payload)
+                    self.assertEqual(st_payload["status"], "failed", st_payload)
+                    self.assertEqual(renderer_calls, 0)
+
+                    r_det = await client.get("/api/episodes/ep-602", headers=headers)
+                    self.assertEqual(r_det.status_code, 200)
+                    self.assertEqual(r_det.json()["audio_url"], "/audio/ep-602.mp3")
+
+        asyncio.run(_scenario())
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
