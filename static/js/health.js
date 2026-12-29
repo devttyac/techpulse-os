@@ -165,29 +165,24 @@
     return null;
   }
 
-  function formatFunnelSummary(health, refreshState) {
+  function extractFunnelNumbers(health, refreshState) {
     const funnel = (refreshState && refreshState.funnel) ||
       (health && health.latest_run && health.latest_run.funnel) ||
       (health && health.funnel) || null;
-    if (funnel && typeof funnel === 'object') {
-      const disc = firstFunnelMetric(
-        funnel.discovered_candidates,
-        funnel.discovered_count,
-        funnel.discovered
-      );
-      const adm = firstFunnelMetric(
-        funnel.admitted_articles,
-        funnel.admitted_count,
-        funnel.admitted
-      );
-      const syn = firstFunnelMetric(
-        funnel.synthesized_stories,
-        funnel.synthesized_count,
-        funnel.synthesized
-      );
-      if (disc !== null || adm !== null || syn !== null) {
-        return 'Discovered (' + (disc !== null ? disc : 0) + ') -> Admitted (' + (adm !== null ? adm : 0) + ') -> Synthesized (' + (syn !== null ? syn : 0) + ')';
-      }
+    if (!funnel || typeof funnel !== 'object') {
+      return { discovered: null, admitted: null, synthesized: null };
+    }
+    return {
+      discovered: firstFunnelMetric(funnel.discovered_candidates, funnel.discovered_count, funnel.discovered),
+      admitted: firstFunnelMetric(funnel.admitted_articles, funnel.admitted_count, funnel.admitted),
+      synthesized: firstFunnelMetric(funnel.synthesized_stories, funnel.synthesized_count, funnel.synthesized),
+    };
+  }
+
+  function formatFunnelSummary(health, refreshState) {
+    const nums = extractFunnelNumbers(health, refreshState);
+    if (nums.discovered !== null || nums.admitted !== null || nums.synthesized !== null) {
+      return 'Discovered (' + (nums.discovered !== null ? nums.discovered : 0) + ') -> Admitted (' + (nums.admitted !== null ? nums.admitted : 0) + ') -> Synthesized (' + (nums.synthesized !== null ? nums.synthesized : 0) + ')';
     }
     const latestStages = health && health.latest && health.latest.stages;
     if (latestStages && typeof latestStages === 'object') {
@@ -226,6 +221,15 @@
     return 'Source health: Unknown' + (health.reason ? ' (' + health.reason + ')' : '');
   }
 
+  function stagePillState(rawState) {
+    const s = String(rawState || '').toLowerCase();
+    if (s === 'healthy' || s === 'ready' || s === 'ok' || s === 'completed') return 'ready';
+    if (s === 'running' || s === 'processing' || s === 'valid_empty') return 'syncing';
+    if (s === 'unready' || s === 'partial' || s === 'blocked') return 'blocked';
+    if (s === 'unavailable' || s === 'failed' || s === 'error') return 'offline';
+    return 'checking';
+  }
+
   function renderStageRows(container, health) {
     if (!container) return;
     const stages = health.stages && typeof health.stages === 'object' ? health.stages : {};
@@ -239,15 +243,18 @@
           ? stages[stageName]
           : { state: 'never_checked', reason: null, checked_at: null, run_id: null };
         const row = doc.createElement('div');
-        row.className = 'flex items-center justify-between gap-2 rounded bg-[var(--bg-panel)] px-2 py-1 border border-[var(--border-subtle)]';
+        row.className = 'flex items-center justify-between gap-3 rounded-xl bg-[var(--bg-card)] px-3.5 py-2.5 border border-[var(--border-subtle)]';
         const left = doc.createElement('span');
-        left.className = 'text-[var(--fg-secondary)] font-semibold';
+        left.className = 'capitalize text-[var(--fg-primary)] font-semibold';
         left.textContent = stageName;
         const right = doc.createElement('span');
-        right.className = 'text-[var(--fg-primary)] tp-wrap';
+        right.className = 'bc-status-pill tp-wrap';
+        if (typeof right.setAttribute === 'function') {
+          right.setAttribute('data-state', stagePillState(entry.state));
+        }
         const parts = [entry.state || 'unknown'];
         if (entry.reason) parts.push('(' + entry.reason + ')');
-        if (entry.checked_at) parts.push('@ ' + entry.checked_at);
+        if (entry.checked_at) parts.push('@ ' + formatSingaporeTimestamp(entry.checked_at));
         right.textContent = parts.join(' ');
         row.appendChild(left);
         row.appendChild(right);
@@ -332,43 +339,105 @@
     }).join('');
   }
 
+  function renderStatusStatsOverview(health, refreshState) {
+    const pillEl = el('stats-run-status-pill');
+    const tsEl = el('stats-run-timestamp');
+    const summaryEl = el('stats-run-summary');
+    const kpiDisc = el('stats-kpi-discovered');
+    const kpiAdm = el('stats-kpi-admitted');
+    const kpiSyn = el('stats-kpi-synthesized');
+
+    const nums = extractFunnelNumbers(health, refreshState);
+    if (kpiDisc) kpiDisc.textContent = nums.discovered !== null ? String(nums.discovered) : '\u2014';
+    if (kpiAdm) kpiAdm.textContent = nums.admitted !== null ? String(nums.admitted) : '\u2014';
+    if (kpiSyn) kpiSyn.textContent = nums.synthesized !== null ? String(nums.synthesized) : '\u2014';
+
+    const lr = health && health.latest_run && typeof health.latest_run === 'object' ? health.latest_run : null;
+    const finishedRaw = (lr && lr.finished_at) || (refreshState && refreshState.completed_at) || (health && health.last_completed_at) || '';
+    const sgt = finishedRaw ? formatSingaporeTimestamp(finishedRaw) : '';
+
+    let pillLabel = 'Idle';
+    let pillState = 'checking';
+    let summaryText = 'No recent run recorded. Click Generate Fresh Run on the Studio home page to synthesize a fresh briefing.';
+
+    if (refreshState && refreshState.running) {
+      pillLabel = 'Generating';
+      pillState = 'syncing';
+      summaryText = 'Generating your daily briefing\u2026 Live funnel metrics update automatically as sources are checked and synthesized.';
+    } else if (refreshState && refreshState.stage === 'blocked') {
+      pillLabel = 'Blocked';
+      pillState = 'blocked';
+      summaryText = 'Pipeline run is currently blocked (' + (refreshState.error || refreshState.message || 'blocked') + '). Check Studio Settings or stage health.';
+    } else if (lr) {
+      const st = String(lr.status || lr.outcome || 'unknown').toLowerCase();
+      if (st === 'completed' || st === 'succeeded' || st === 'ok' || st === 'healthy') {
+        pillLabel = 'Completed';
+        pillState = 'ready';
+        const epPart = lr.episode_id ? ('Published ' + lr.episode_id + '. ') : 'Briefing generation succeeded. ';
+        const yieldPart = (nums.discovered !== null || nums.admitted !== null || nums.synthesized !== null)
+          ? ((nums.synthesized !== null ? nums.synthesized : 0) + ' stories synthesized from ' + (nums.admitted !== null ? nums.admitted : 0) + ' admitted articles out of ' + (nums.discovered !== null ? nums.discovered : 0) + ' discovered candidates.')
+          : 'All configured pipeline stages completed.';
+        summaryText = epPart + yieldPart;
+      } else if (st === 'no_content' || st === 'empty' || st === 'valid_empty') {
+        pillLabel = 'No New Stories';
+        pillState = 'checking';
+        summaryText = 'Checked configured sources cleanly, but no new qualifying stories met admission criteria for this window.';
+      } else if (st === 'failed' || st === 'blocked' || st === 'error') {
+        pillLabel = 'Failed';
+        pillState = 'offline';
+        summaryText = 'The latest pipeline run failed before publishing an episode. Expand the stage and worker details below to diagnose.';
+      } else if (st === 'cancelled' || st === 'canceled') {
+        pillLabel = 'Cancelled';
+        pillState = 'blocked';
+        summaryText = 'The latest pipeline run was stopped before completion.';
+      } else {
+        pillLabel = String(lr.status || 'Recorded');
+        pillState = 'checking';
+        summaryText = 'Latest run status: ' + pillLabel + '.';
+      }
+    }
+
+    if (pillEl) {
+      pillEl.textContent = pillLabel;
+      if (typeof pillEl.setAttribute === 'function') pillEl.setAttribute('data-state', pillState);
+    }
+    if (tsEl) {
+      tsEl.textContent = (refreshState && refreshState.running)
+        ? 'Pipeline run currently active'
+        : (sgt ? ('Last run: ' + sgt) : 'No recent run timestamp recorded');
+    }
+    if (summaryEl) summaryEl.textContent = summaryText;
+  }
+
   function renderLatestRunBanner(health, refreshState) {
+    renderStatusStatsOverview(health, refreshState);
     const banner = el('latest-check-banner');
     if (!banner) return;
     const lr = health && health.latest_run && typeof health.latest_run === 'object' ? health.latest_run : null;
-    const parts = [];
+    let text = '';
     let tone = 'info';
+
     if (refreshState && refreshState.running) {
-      parts.push('Pipeline running (' + (refreshState.stage || 'processing') + '): ' + (refreshState.message || 'Active'));
+      text = 'Generating your daily briefing\u2026';
       tone = 'info';
     } else if (refreshState && refreshState.stage === 'blocked') {
-      parts.push('Pipeline blocked: ' + (refreshState.error || refreshState.message || 'blocked'));
+      text = 'Run blocked (' + (refreshState.error || refreshState.message || 'blocked') + ') \u2014 view Status & Stats';
       tone = 'err';
     } else if (lr) {
-      const st = String(lr.status || 'unknown').toLowerCase();
-      parts.push('Latest run: ' + (lr.status || 'unknown'));
-      if (lr.episode_id) parts.push('published ' + lr.episode_id);
-      if (lr.finished_at) parts.push(formatSingaporeTimestamp(lr.finished_at));
-      if (st === 'completed' || st === 'succeeded' || st === 'ok' || st === 'healthy') {
-        tone = 'ok';
-      } else if (st === 'failed' || st === 'blocked' || st === 'error') {
+      const st = String(lr.status || lr.outcome || '').toLowerCase();
+      if (st === 'failed' || st === 'blocked' || st === 'error') {
+        text = 'Run failed \u2014 view Status & Stats';
         tone = 'err';
-      } else if (st === 'cancelled' || st === 'canceled' || st === 'partial') {
-        tone = 'warn';
-      } else {
+      } else if (st === 'no_content' || st === 'empty' || st === 'valid_empty') {
+        text = 'No new stories today \u2014 view Status & Stats';
         tone = 'info';
       }
-    } else if (refreshState && refreshState.message && refreshState.message !== 'Ready') {
-      parts.push(refreshState.message);
-      tone = (refreshState.stage === 'failed' || refreshState.stage === 'error') ? 'err' : 'info';
+    } else if (refreshState && (refreshState.stage === 'failed' || refreshState.stage === 'error')) {
+      text = 'Run failed \u2014 view Status & Stats';
+      tone = 'err';
     }
 
-    const funnelSummary = formatFunnelSummary(health, refreshState);
-    if (funnelSummary && parts.length) {
-      parts.push(funnelSummary);
-    }
-
-    if (!parts.length) {
+    if (!text) {
       banner.textContent = '';
       if (banner.classList) banner.classList.add('hidden');
       return;
@@ -376,7 +445,7 @@
     if (typeof banner.setAttribute === 'function') {
       banner.setAttribute('data-tone', tone);
     }
-    banner.textContent = parts.join(' · ');
+    banner.textContent = text;
     if (banner.classList) banner.classList.remove('hidden');
   }
 

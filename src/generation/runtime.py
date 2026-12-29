@@ -46,7 +46,7 @@ from src.evidence_contracts import (
     validate_source_unit,
 )
 from src.evidence_store import EvidenceStore, EvidenceUnavailable
-from src.run_coordinator import capture_zone_rules, frozen_window
+from src.run_coordinator import FrozenWindow, capture_zone_rules, frozen_window
 from src.generation.briefing import _validate_t57_gate, generate_domain_briefings
 from src.generation.briefing_contracts import (
     ALLOWED_PRIMARY_DOMAINS,
@@ -1223,15 +1223,55 @@ def _load_retained_history_snapshot(
     )
 
 
-def _resolve_curation_window(context: Any, store: Any) -> tuple[Any, Any]:
+HOMELAB_WINDOW_DAYS_ENV_VAR = "TECHPULSE_HOMELAB_WINDOW_DAYS"
+DEFAULT_HOMELAB_WINDOW_DAYS = 14
+MIN_HOMELAB_WINDOW_DAYS = 7
+MAX_HOMELAB_WINDOW_DAYS = 30
+
+
+def resolve_curation_window_days(environ: Mapping[str, str] | None = None) -> int:
+    """Resolve curation freshness window in days (always 7 outside homelab general fetch)."""
+    env = os.environ if environ is None else environ
+    if not is_homelab_general_fetch_enabled(env):
+        return 7
+    raw = env.get(HOMELAB_WINDOW_DAYS_ENV_VAR)
+    if raw is None or (type(raw) is str and not raw.strip()):
+        return DEFAULT_HOMELAB_WINDOW_DAYS
+    if type(raw) is not str:
+        return DEFAULT_HOMELAB_WINDOW_DAYS
+    cleaned = raw.strip()
+    if not re.fullmatch(r"[+-]?[0-9]+", cleaned):
+        return DEFAULT_HOMELAB_WINDOW_DAYS
+    parsed = int(cleaned)
+    if parsed < MIN_HOMELAB_WINDOW_DAYS or parsed > MAX_HOMELAB_WINDOW_DAYS:
+        return max(MIN_HOMELAB_WINDOW_DAYS, min(MAX_HOMELAB_WINDOW_DAYS, parsed))
+    return parsed
+
+
+def _resolve_curation_window(
+    context: Any,
+    store: Any,
+    *,
+    environ: Mapping[str, str] | None = None,
+) -> tuple[Any, Any]:
+    window_days = resolve_curation_window_days(environ)
     if hasattr(context, "zone_rules") and callable(context.zone_rules):
         zone_rules = context.zone_rules(store)
     else:
         zone_rules = capture_zone_rules(getattr(context, "timezone_id", "UTC"))
     if hasattr(context, "window") and callable(context.window):
-        window = context.window()
+        base_window = context.window()
+        if (
+            window_days > 7
+            and isinstance(base_window, FrozenWindow)
+            and getattr(base_window, "upper_utc", None) is not None
+            and base_window == frozen_window(base_window.upper_utc, zone_rules, window_days=7)
+        ):
+            window = frozen_window(base_window.upper_utc, zone_rules, window_days=window_days)
+        else:
+            window = base_window
     else:
-        window = frozen_window(context.started_utc, zone_rules)
+        window = frozen_window(context.started_utc, zone_rules, window_days=window_days)
     return window, zone_rules
 
 
@@ -1266,13 +1306,20 @@ async def curate_admitted_sources(
     if not uncovered_units:
         return CurationResult("no_content", (), (), "no_eligible_uncovered_sources")
 
+    window_days = resolve_curation_window_days(env)
     try:
-        window, zone_rules = _resolve_curation_window(context, store)
+        window, zone_rules = _resolve_curation_window(context, store, environ=env)
     except (ValueError, TypeError, AttributeError):
         return CurationResult("failed", (), (), "invalid_frozen_window")
 
     candidate = _runtime_curator_binding()
-    batch = evaluate_curation_batch(uncovered_units, window, zone_rules, candidate)
+    batch = evaluate_curation_batch(
+        uncovered_units,
+        window,
+        zone_rules,
+        candidate,
+        window_days=window_days,
+    )
     if not batch.eligible_inputs:
         return CurationResult("no_content", (), (), "no_eligible_uncovered_sources")
 

@@ -19,6 +19,7 @@ import ipaddress
 import json
 import os
 import re
+import ssl
 from typing import Any, Callable, Mapping
 import unicodedata
 from urllib.parse import urljoin, urlsplit
@@ -36,7 +37,6 @@ from src.acquisition.http import (
     _REDIRECTS,
     _address,
     _connect,
-    _parse_headers,
     _read_chunked,
     _resolve,
     _target,
@@ -421,6 +421,51 @@ def _safe_decompress(body: bytes, encoding: str, max_decompressed: int) -> bytes
     raise FetchFailure("unsupported_encoding")
 
 
+_SINGLE_VALUE_HEADERS = frozenset({
+    "content-length",
+    "transfer-encoding",
+    "location",
+    "content-type",
+    "content-encoding",
+    "host",
+})
+_HOMELAB_HEADER_NAME_RE = re.compile(r"[a-z0-9!#$%&'*+.^_`|~-]+\Z")
+
+
+def _parse_homelab_headers(header_bytes: bytes) -> tuple[int, dict[str, str]]:
+    """Parse HTTP/1.x headers while rejecting duplicate framing/redirect/type headers and skipping benign repeated headers."""
+    try:
+        lines = header_bytes.decode("iso-8859-1").split("\r\n")
+        version, status_text, *_ = lines[0].split(" ", 2)
+        if not status_text.isascii() or not status_text.isdecimal() or len(status_text) != 3:
+            raise ValueError
+        status = int(status_text)
+        if version not in ("HTTP/1.0", "HTTP/1.1") or not (100 <= status <= 599):
+            raise ValueError
+        headers: dict[str, str] = {}
+        for line in lines[1:]:
+            if not line:
+                continue
+            if line[0] in " \t" or ":" not in line:
+                raise ValueError
+            name, value = line.split(":", 1)
+            name = name.lower()
+            value = value.strip()
+            if (
+                not _HOMELAB_HEADER_NAME_RE.fullmatch(name)
+                or any(ord(ch) < 32 or ord(ch) == 127 for ch in value)
+            ):
+                raise ValueError
+            if name in headers:
+                if name in _SINGLE_VALUE_HEADERS:
+                    raise ValueError
+                continue
+            headers[name] = value
+        return status, headers
+    except (ValueError, IndexError):
+        raise FetchFailure("invalid_response") from None
+
+
 async def _read_close_delimited(reader: Any, limit: int) -> bytes:
     chunks: list[bytes] = []
     total = 0
@@ -465,7 +510,7 @@ async def _request_homelab(
         header_bytes = await reader.readuntil(b"\r\n\r\n")
         if len(header_bytes) > _MAX_HEADERS:
             raise FetchFailure("invalid_response")
-        status, headers = _parse_headers(header_bytes[:-4])
+        status, headers = _parse_homelab_headers(header_bytes[:-4])
         content_encoding = headers.get("content-encoding", "identity").strip().lower()
         transfer = headers.get("transfer-encoding")
         length = headers.get("content-length")
@@ -498,7 +543,10 @@ async def _request_homelab(
         return status, headers, decoded_body, address, content_encoding
     finally:
         writer.close()
-        await writer.wait_closed()
+        try:
+            await writer.wait_closed()
+        except (OSError, ssl.SSLError):
+            pass
 
 
 async def fetch_homelab_public_html(

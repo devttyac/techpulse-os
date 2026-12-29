@@ -342,6 +342,9 @@ class KeygateFullCutoverTests(unittest.TestCase):
         self.assertIn("read -r -s", script_text)
         self.assertIn("127.0.0.1", script_text)
         self.assertIn('TECHPULSE_CONTAINER_GID="${TECHPULSE_CONTAINER_GID:-1000}"', script_text)
+        self.assertIn('chmod 0440 "${TOKEN_PATH}.tmp"', script_text)
+        self.assertIn('chmod 0440 "${TOKEN_PATH}"', script_text)
+        self.assertNotIn('chmod 0640 "${TOKEN_PATH}', script_text)
 
     def test_stdlib_only_settings_preflight_and_healthcheck_without_third_party_packages(self):
         import subprocess
@@ -669,7 +672,7 @@ class HomelabAuthProvidersAndWorkbenchBackendTests(unittest.TestCase):
         async def _fake_keygate_probe(provider: str, credential, transport=None):
             target_url = resolve_keygate_generate_url(
                 provider,
-                model="gemini-2.5-flash",
+                model="gemini-3.6-flash",
                 endpoint_override=credential.endpoint_override,
                 environ=os.environ,
             )
@@ -1328,6 +1331,281 @@ class HomelabAuthProvidersAndWorkbenchBackendTests(unittest.TestCase):
                     self.assertEqual(r_env_switch.json()["error"]["code"], "keygate_managed")
 
         asyncio.run(_auth_env_409_scenario())
+
+    def test_pr70_tls_close_notify_resilience_homelab_14d_window_and_gemini_3_6_defaults(self):
+        from datetime import datetime, timezone
+        import ssl
+
+        from src.acquisition.homelab_fetch import fetch_homelab_public_html
+        from src.acquisition.http import _request as controlled_http_request
+        from src.evidence_store import EvidenceStore
+        from src.generation.runtime import (
+            _resolve_curation_window,
+            curate_admitted_sources,
+            resolve_curation_window_days,
+        )
+        from src.generation.studio_voiceover import _resolve_script_credential
+        from src.run_coordinator import capture_zone_rules, frozen_window
+
+        # 1. TLS teardown APPLICATION_DATA_AFTER_CLOSE_NOTIFY resilience in homelab_fetch & http.py.
+        html_body = b"<html><body><article><h1>Valid Body</h1><p>Complete wire bytes.</p></article></body></html>"
+        wire_resp = (
+            b"HTTP/1.1 200 OK\r\n"
+            b"Content-Type: text/html; charset=utf-8\r\n"
+            + f"Content-Length: {len(html_body)}\r\n".encode("ascii")
+            + b"Connection: close\r\n\r\n"
+            + html_body
+        )
+
+        class _CloseNotifyWriter:
+            def __init__(self):
+                self.closed = False
+
+            def write(self, _data: bytes) -> None:
+                pass
+
+            async def drain(self) -> None:
+                pass
+
+            def close(self) -> None:
+                self.closed = True
+
+            async def wait_closed(self) -> None:
+                err = ssl.SSLError(1, "[SSL: APPLICATION_DATA_AFTER_CLOSE_NOTIFY] application data after close notify")
+                raise err
+
+        async def _fake_resolver(_host: str, _port: int):
+            return ["93.184.216.34"]
+
+        async def _fake_connector(_addr: str, _port: int, _hostname: str, _tls: bool):
+            reader = asyncio.StreamReader()
+            reader.feed_data(wire_resp)
+            reader.feed_eof()
+            return reader, _CloseNotifyWriter()
+
+        hl_fetch = asyncio.run(
+            fetch_homelab_public_html(
+                "https://publisher.example.test/post",
+                resolver=_fake_resolver,
+                connector=_fake_connector,
+            )
+        )
+        self.assertEqual(hl_fetch.reason, "fetched")
+        self.assertEqual(hl_fetch.raw_bytes, html_body)
+
+        # 1b. Benign repeated Set-Cookie / Vary / Link headers succeed in homelab fetch,
+        # while duplicate framing/redirect headers (Content-Length, Location) fail closed.
+        multi_cookie_wire = (
+            b"HTTP/1.1 200 OK\r\n"
+            b"Content-Type: text/html; charset=utf-8\r\n"
+            + f"Content-Length: {len(html_body)}\r\n".encode("ascii")
+            + b"Set-Cookie: __cf_bm=aaa; Secure; HttpOnly\r\n"
+            + b"Set-Cookie: _cfuvid=bbb; Secure; HttpOnly\r\n"
+            + b"Vary: Accept-Encoding\r\n"
+            + b"Vary: Origin\r\n"
+            + b"Link: <https://publisher.example.test/a>; rel=\"preconnect\"\r\n"
+            + b"Link: <https://publisher.example.test/b>; rel=\"dns-prefetch\"\r\n"
+            + b"Connection: close\r\n\r\n"
+            + html_body
+        )
+
+        async def _multi_cookie_connector(_addr: str, _port: int, _hostname: str, _tls: bool):
+            reader = asyncio.StreamReader()
+            reader.feed_data(multi_cookie_wire)
+            reader.feed_eof()
+            return reader, _CloseNotifyWriter()
+
+        hl_multi = asyncio.run(
+            fetch_homelab_public_html(
+                "https://publisher.example.test/cloudflare-post",
+                resolver=_fake_resolver,
+                connector=_multi_cookie_connector,
+            )
+        )
+        self.assertEqual(hl_multi.reason, "fetched")
+        self.assertEqual(hl_multi.raw_bytes, html_body)
+
+        for smuggled_wire in (
+            (
+                b"HTTP/1.1 200 OK\r\n"
+                b"Content-Type: text/html; charset=utf-8\r\n"
+                + f"Content-Length: {len(html_body)}\r\n".encode("ascii")
+                + f"Content-Length: {len(html_body)}\r\n".encode("ascii")
+                + b"\r\n"
+                + html_body
+            ),
+            (
+                b"HTTP/1.1 302 Found\r\n"
+                b"Location: https://publisher.example.test/one\r\n"
+                b"Location: https://publisher.example.test/two\r\n\r\n"
+            ),
+            (
+                b"HTTP/1.1 200 OK\r\n"
+                b"Content-Type: text/html\r\n"
+                b"Content-Type: application/json\r\n"
+                + f"Content-Length: {len(html_body)}\r\n\r\n".encode("ascii")
+                + html_body
+            ),
+        ):
+            async def _bad_hdr_conn(_addr: str, _port: int, _hostname: str, _tls: bool, payload=smuggled_wire):
+                reader = asyncio.StreamReader()
+                reader.feed_data(payload)
+                reader.feed_eof()
+                return reader, _CloseNotifyWriter()
+
+            hl_bad = asyncio.run(
+                fetch_homelab_public_html(
+                    "https://publisher.example.test/smuggled",
+                    resolver=_fake_resolver,
+                    connector=_bad_hdr_conn,
+                )
+            )
+            self.assertEqual(hl_bad.reason, "invalid_response")
+            self.assertIsNone(hl_bad.raw_bytes)
+
+        from urllib.parse import urlsplit
+
+        parsed_u = urlsplit("https://publisher.example.test/post")
+        status_h, _hdrs_h, body_h, addr_h = asyncio.run(
+            controlled_http_request(
+                "https://publisher.example.test/post",
+                parsed_u,
+                "publisher.example.test",
+                443,
+                _fake_resolver,
+                _fake_connector,
+                2_000_000,
+            )
+        )
+        self.assertEqual(status_h, 200)
+        self.assertEqual(body_h, html_body)
+        self.assertEqual(addr_h, "93.184.216.34")
+
+        # 2. Homelab 14-day freshness window (bounded 7..30) vs fail-closed 7-day public window.
+        hl_env = {
+            "TECHPULSE_DEPLOYMENT_PROFILE": "homelab",
+            "TECHPULSE_HOMELAB_GENERAL_FETCH": "1",
+        }
+        pub_env = {
+            "TECHPULSE_DEPLOYMENT_PROFILE": "public",
+            "TECHPULSE_HOMELAB_GENERAL_FETCH": "1",
+            "TECHPULSE_HOMELAB_WINDOW_DAYS": "30",
+        }
+        self.assertEqual(resolve_curation_window_days(hl_env), 14)
+        self.assertEqual(resolve_curation_window_days({**hl_env, "TECHPULSE_HOMELAB_WINDOW_DAYS": "21"}), 21)
+        self.assertEqual(resolve_curation_window_days({**hl_env, "TECHPULSE_HOMELAB_WINDOW_DAYS": "3"}), 7)
+        self.assertEqual(resolve_curation_window_days({**hl_env, "TECHPULSE_HOMELAB_WINDOW_DAYS": "99"}), 30)
+        self.assertEqual(resolve_curation_window_days({**hl_env, "TECHPULSE_HOMELAB_WINDOW_DAYS": "invalid"}), 14)
+        self.assertEqual(resolve_curation_window_days(pub_env), 7)
+
+        rules = capture_zone_rules("Asia/Singapore")
+        run_now = datetime(2026, 12, 30, 6, 0, tzinfo=timezone.utc)  # 10 days after 2026-12-20 unit!
+        base_7d_win = frozen_window(run_now, rules)
+        self.assertEqual((base_7d_win.local_date - base_7d_win.lower_date).days, 6)
+        win_14d = frozen_window(run_now, rules, window_days=14)
+        self.assertEqual((win_14d.local_date - win_14d.lower_date).days, 13)
+        with self.assertRaises(ValueError):
+            frozen_window(run_now, rules, window_days=0)
+        with self.assertRaises(ValueError):
+            frozen_window(run_now, rules, window_days=31)
+
+        class _StubRunCtx:
+            started_utc = run_now
+
+            @staticmethod
+            def zone_rules(_s):
+                return rules
+
+            @staticmethod
+            def window():
+                return base_7d_win
+
+        ten_day_old_unit = _make_multispan_unit("art-10d-old")  # published 2026-12-20T06:00:00Z
+        with StateStore.create(self.root / "state") as store:
+            resolved_hl_win, _ = _resolve_curation_window(_StubRunCtx(), store, environ=hl_env)
+            self.assertEqual((resolved_hl_win.local_date - resolved_hl_win.lower_date).days, 13)
+            resolved_pub_win, _ = _resolve_curation_window(_StubRunCtx(), store, environ=pub_env)
+            self.assertEqual((resolved_pub_win.local_date - resolved_pub_win.lower_date).days, 6)
+
+            raw_u_bytes = "\n".join(b.text for b in ten_day_old_unit.blocks).encode("utf-8")
+            store.put_artifact(
+                "source-raw:" + ten_day_old_unit.version_id,
+                "source-representation-v1",
+                raw_u_bytes,
+                {
+                    "kind": "source-representation-v1",
+                    "version_id": ten_day_old_unit.version_id,
+                    "ordinal": "raw",
+                    "identity": "raw",
+                    "digest": ten_day_old_unit.acquisition.raw_representation_sha256,
+                },
+            )
+            for idx, member in enumerate(ten_day_old_unit.acquisition.members):
+                store.put_artifact(
+                    f"source-member:{ten_day_old_unit.version_id}:{idx}",
+                    "source-representation-v1",
+                    raw_u_bytes,
+                    {
+                        "kind": "source-representation-v1",
+                        "version_id": ten_day_old_unit.version_id,
+                        "ordinal": idx,
+                        "identity": member.member_id,
+                        "digest": member.sha256,
+                    },
+                )
+            store.put_artifact(
+                "source-unit:" + ten_day_old_unit.version_id,
+                "complete-source-unit-v1",
+                json.dumps(source_unit_to_dict(ten_day_old_unit), sort_keys=True, separators=(",", ":")).encode("utf-8"),
+                {
+                    "schema_version": 1,
+                    "kind": "complete-source-unit-v1",
+                    "version_id": ten_day_old_unit.version_id,
+                    "article_id": ten_day_old_unit.article_id,
+                },
+            )
+            cur_pub = asyncio.run(
+                curate_admitted_sources(_StubRunCtx(), store, (ten_day_old_unit.version_id,), environ=pub_env)
+            )
+            self.assertEqual(cur_pub.status, "no_content")
+
+            cur_hl = asyncio.run(
+                curate_admitted_sources(_StubRunCtx(), store, (ten_day_old_unit.version_id,), environ=hl_env)
+            )
+            self.assertEqual(cur_hl.status, "selected")
+            self.assertEqual(cur_hl.selected_version_ids, (ten_day_old_unit.version_id,))
+
+        # 3. _probe_keygate_provider_connection & studio_voiceover default to active gemini-3.6-flash.
+        kg_env = {
+            "TECHPULSE_DEPLOYMENT_PROFILE": "homelab",
+            "TECHPULSE_HOMELAB_GENERAL_FETCH": "1",
+            "TECHPULSE_GEMINI_KEYGATE_URL": "http://127.0.0.1:4195/v1/techpulse/gemini-stream?alt=sse",
+            "TECHPULSE_KEYGATE_CALLER_TOKEN_FILE": str(self.token_file),
+            "GEMINI_API_KEY": "",
+        }
+        prov, default_mod, kg_cred, _ = _resolve_script_credential(None, kg_env, allow_env_fallback=False)
+        self.assertEqual(prov, "gemini")
+        self.assertEqual(default_mod, "gemini-3.6-flash")
+        self.assertIsNotNone(kg_cred)
+
+        seen_probe_urls: list[str] = []
+
+        def _probe_transport(req: httpx.Request) -> httpx.Response:
+            seen_probe_urls.append(str(req.url))
+            return httpx.Response(200, json={"candidates": [{"content": {"parts": [{"text": "ok"}]}}]})
+
+        with patch.dict(os.environ, kg_env, clear=False):
+            ok, status_str, _msg, target_url = asyncio.run(
+                app_main._probe_keygate_provider_connection(
+                    "gemini",
+                    kg_cred,
+                    transport=httpx.MockTransport(_probe_transport),
+                )
+            )
+        self.assertTrue(ok)
+        self.assertEqual(status_str, "verified")
+        self.assertEqual(target_url, "http://127.0.0.1:4195/v1/techpulse/gemini-3.6-flash")
+        self.assertEqual(seen_probe_urls, ["http://127.0.0.1:4195/v1/techpulse/gemini-3.6-flash"])
 
 
 if __name__ == "__main__":

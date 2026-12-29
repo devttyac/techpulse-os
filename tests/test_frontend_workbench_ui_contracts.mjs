@@ -61,7 +61,12 @@ function makeNode(tag = 'div', id = '') {
     parentNode: null,
     options: [],
     dataset: {},
-    style: { width: '0%', setProperty() {} },
+    style: {
+      width: '0%',
+      _props: {},
+      setProperty(k, v) { this._props[k] = String(v); },
+      getPropertyValue(k) { return this._props[k] || ''; },
+    },
     classList: makeClassList(),
     children,
     setAttribute(k, v) {
@@ -859,6 +864,8 @@ test('Dockge-Style Welcome Setup, Keygate Zero-Secret Settings, Host Voices PUT 
     'live-status-badge', 'source-health', 'source-health-stages', 'source-health-latest',
     'source-health-historical', 'latest-check-banner', 'manual-run-btn', 'manual-run-label',
     'manual-run-spinner', 'cancel-run-btn', 'ingestion-funnel-summary',
+    'stats-run-status-pill', 'stats-run-timestamp', 'stats-kpi-discovered',
+    'stats-kpi-admitted', 'stats-kpi-synthesized', 'stats-run-summary',
   ]) {
     const tag = id.startsWith('setting-voice') || id === 'setting-retention' || id === 'setting-model' || id === 'setting-initialization'
       ? 'select'
@@ -1004,7 +1011,7 @@ test('Dockge-Style Welcome Setup, Keygate Zero-Secret Settings, Host Voices PUT 
   assert.equal(savedBody.config.voice_male, 'Charon');
   assert.equal(savedBody.config.voice_female, 'Aoede');
 
-  // 3. Health readiness formats Asia/Singapore timestamps, reads live discovered_candidates/admitted_articles/synthesized_stories funnel, and sets calm emerald data-tone="ok" on completed runs
+  // 3. Health readiness formats Asia/Singapore timestamps, hides Hero #latest-check-banner at rest on completed runs, and populates Status & Stats KPIs
   await ctx.pollRefreshStatus({ skipHealthzRefresh: true });
   assert.equal(doc.getElementById('manual-run-label').textContent, 'Generate Fresh Run');
   assert.equal(
@@ -1029,15 +1036,25 @@ test('Dockge-Style Welcome Setup, Keygate Zero-Secret Settings, Host Voices PUT 
     },
     { running: false, stage: 'idle' }
   );
-  assert.equal(doc.getElementById('latest-check-banner').getAttribute('data-tone'), 'ok');
-  assert.match(doc.getElementById('latest-check-banner').textContent, /Discovered \(68\) -> Admitted \(19\) -> Synthesized \(8\)/);
-  assert.doesNotMatch(doc.getElementById('latest-check-banner').textContent, /\(\?\)/);
+  assert.equal(doc.getElementById('latest-check-banner').classList.contains('hidden'), true);
+  assert.equal(doc.getElementById('latest-check-banner').textContent, '');
+  assert.equal(doc.getElementById('stats-run-status-pill').textContent, 'Completed');
+  assert.equal(doc.getElementById('stats-kpi-discovered').textContent, '68');
+  assert.equal(doc.getElementById('stats-kpi-admitted').textContent, '19');
+  assert.equal(doc.getElementById('stats-kpi-synthesized').textContent, '8');
 
-  ctx.TechPulse.health.renderLatestRunBanner(null, { running: true, stage: 'synthesis', message: 'Drafting dialogue' });
+  ctx.TechPulse.health.renderLatestRunBanner(null, { running: true, stage: 'synthesis', message: 'Coordinated worker accepted; read durable run status' });
+  assert.equal(doc.getElementById('latest-check-banner').classList.contains('hidden'), false);
   assert.equal(doc.getElementById('latest-check-banner').getAttribute('data-tone'), 'info');
+  assert.equal(doc.getElementById('latest-check-banner').textContent, 'Generating your daily briefing\u2026');
+
+  ctx.TechPulse.health.renderLatestRunBanner({ latest_run: { status: 'no_content' } }, { running: false });
+  assert.equal(doc.getElementById('latest-check-banner').classList.contains('hidden'), false);
+  assert.match(doc.getElementById('latest-check-banner').textContent, /No new stories today/);
 
   ctx.TechPulse.health.renderLatestRunBanner({ latest_run: { status: 'failed' } }, { running: false });
   assert.equal(doc.getElementById('latest-check-banner').getAttribute('data-tone'), 'err');
+  assert.match(doc.getElementById('latest-check-banner').textContent, /Run failed/);
   assert.match(ctx.TechPulse.health.formatSingaporeTimestamp('2026-12-28T06:00:00Z'), /SGT/);
 });
 
@@ -1353,4 +1370,194 @@ test('Direction C Studio v2: standalone auth hides app shell, topbar one-click S
   assert.match(aiHtml, /Sources &amp; verification \(2 passages\)/);
   assert.equal((aiHtml.match(/Inspect passage #1/g) || []).length, 1, 'Zero duplicate Inspect passage #1 button spam');
   assert.equal((aiHtml.match(/Inspect passage #2/g) || []).length, 1);
+});
+
+test('PR #70 Studio UX fixes: full-page Status & Stats, single audio progress bar + aria-valuetext/aria-pressed, Sources tab rename, and Reading Notes publisher-suffix dedup + bullet strip + domain counts + roving tabindex guard', () => {
+  const html = fs.readFileSync(path.join(REPO_ROOT, 'static', 'index.html'), 'utf8');
+  const stylesCss = fs.readFileSync(path.join(REPO_ROOT, 'static', 'styles.css'), 'utf8');
+
+  // Static markup & CSS contract checks
+  assert.match(html, /id="toggle-provenance-drawer-btn"[^>]*>[\s\S]*?Status &amp; Stats/);
+  assert.match(html, /id="live-status-badge"[^>]*data-tp-action="toggleProvenanceDrawer"/);
+  assert.match(html, /id="console-tab-passages"[^>]*>Sources</);
+  assert.match(html, /Episode Sources/);
+  assert.match(html, /id="export-zip-btn"[^>]*>[\s\S]*?Export Sources \(ZIP\)/);
+  assert.match(html, /id="progress-container"[^>]*class="[^"]*\bhidden\b/);
+  assert.match(stylesCss, /\.tp-measure-78\{max-width:78ch\}/);
+
+  const { doc } = makeHarness();
+  for (const id of [
+    'tp-studio-shell', 'system-provenance-drawer', 'provenance-drawer-close-btn', 'toggle-provenance-drawer-btn',
+    'audio-scrubber', 'progress-bar', 'current-time', 'total-time', 'play-btn', 'play-icon', 'pause-icon',
+    'saved-passages-list', 'saved-passages-count', 'tab-btn-all', 'tab-btn-ai', 'tab-btn-cloud', 'tab-btn-data',
+    'tab-btn-sec', 'tab-btn-devops', 'tab-btn-arch', 'tab-btn-finops', 'tab-btn-gov',
+    'content-ai', 'content-finops', 'console-tablist', 'console-tab-synced', 'console-tab-domains',
+    'console-tab-practice', 'player-practice-btn',
+  ]) {
+    const tag = id === 'audio-scrubber' ? 'input' : 'div';
+    const cls = id === 'system-provenance-drawer' ? ['hidden'] : [];
+    doc.register(id, tag, cls);
+  }
+  doc.getElementById('tab-btn-all').textContent = 'All Domains';
+  doc.getElementById('tab-btn-ai').textContent = 'AI & Agents';
+  doc.getElementById('tab-btn-finops').textContent = 'FinOps';
+
+  // Top console tabs vs bottom bar Practice shortcut button
+  const consoleTablist = doc.getElementById('console-tablist');
+  consoleTablist.setAttribute('role', 'tablist');
+  for (const [tid, view] of [['console-tab-synced', 'synced'], ['console-tab-domains', 'domains'], ['console-tab-practice', 'practice']]) {
+    const tEl = doc.getElementById(tid);
+    tEl.setAttribute('role', 'tab');
+    tEl.setAttribute('data-console-tab', view);
+    consoleTablist.appendChild(tEl);
+  }
+  const bottomPracticeBtn = doc.getElementById('player-practice-btn');
+  bottomPracticeBtn.setAttribute('data-console-tab', 'practice'); // NO role="tab"!
+
+  // Speed buttons
+  for (const sp of ['1.0', '1.25', '1.5']) {
+    const sb = doc.register('speed-' + sp, 'button', ['speed-btn']);
+    sb.setAttribute('data-speed', sp);
+    sb.setAttribute('aria-pressed', sp === '1.0' ? 'true' : 'false');
+    sb.textContent = sp + 'x';
+  }
+
+  const audioEl = doc.register('native-audio', 'audio');
+  audioEl.paused = true;
+  audioEl.duration = 240;
+  audioEl.currentTime = 0;
+  audioEl.playbackRate = 1.0;
+  audioEl.pause = function () { this.paused = true; };
+  audioEl.load = function () {};
+  audioEl.play = function () { this.paused = false; return Promise.resolve(); };
+
+  const ctx = vm.createContext({
+    console,
+    document: doc,
+    localStorage: { getItem: () => null, setItem: () => {} },
+    fetch: async () => ({ ok: true, status: 200, headers: new Headers(), json: async () => ({}) }),
+    Headers,
+    URL,
+    Promise,
+    setTimeout: () => 1,
+    clearTimeout: () => {},
+  });
+  ctx.window = ctx;
+  ctx.globalThis = ctx;
+  for (const mod of ['api.js', 'episodes.js', 'audio.js', 'briefings.js']) {
+    vm.runInContext(fs.readFileSync(path.join(REPO_ROOT, 'static', 'js', mod), 'utf8'), ctx);
+  }
+
+  // 1. Full-page Status & Stats toggles #tp-studio-shell visibility and opens/closes #system-provenance-drawer
+  ctx.TechPulse.workbench.toggleProvenanceDrawer();
+  assert.equal(doc.getElementById('system-provenance-drawer').classList.contains('hidden'), false);
+  assert.equal(doc.getElementById('tp-studio-shell').classList.contains('hidden'), true);
+  assert.equal(doc.getElementById('toggle-provenance-drawer-btn').getAttribute('aria-expanded'), 'true');
+  ctx.TechPulse.workbench.closeProvenanceDrawer();
+  assert.equal(doc.getElementById('system-provenance-drawer').classList.contains('hidden'), true);
+  assert.equal(doc.getElementById('tp-studio-shell').classList.contains('hidden'), false);
+
+  // 2. Single audio progress bar updates --scrub-pct and aria-valuetext; setSpeed toggles aria-pressed
+  ctx.TechPulse.state = {
+    getCurrentEpisodeId: () => 'ep-305',
+    getEpisode: () => ({ id: 'ep-305', audio_url: '/audio/ep-305.mp3', total_seconds: 240 }),
+  };
+  ctx.TechPulse.audio.bindAudioEvents();
+  const scrubber = doc.getElementById('audio-scrubber');
+  ctx.TechPulse.audio.seekFromScrubberValue('500');
+  assert.equal(scrubber.style.getPropertyValue('--scrub-pct'), '50.0%');
+  assert.equal(scrubber.getAttribute('aria-valuetext'), '02:00 of 04:00');
+
+  ctx.setSpeed(1.25);
+  assert.equal(doc.getElementById('speed-1.25').getAttribute('aria-pressed'), 'true');
+  assert.equal(doc.getElementById('speed-1.0').getAttribute('aria-pressed'), 'false');
+
+  // 3 & 4. Episode Sources clean rendering + Reading Notes publisher-suffix dedup, bullet-marker strip, and domain counts
+  const pr70Ep = {
+    id: 'ep-305',
+    schema: 'techpulse-managed-episode-v1',
+    is_managed: true,
+    source_units: [{
+      article_id: 'art-ctech',
+      version_id: 'ver-ctech-01',
+      title: 'Hailo raises fresh capital ahead of edge AI chip commercial launch | CTech',
+      source_kind: 'publisher_article',
+      unit_scope: 'single_html_article',
+      publication: {
+        publisher: 'publisher_article',
+        source_url: 'https://www.calcalistech.com/ctechnews/article/hailo-launch',
+      },
+      passages: [{
+        passage_id: 'p-ctech-1',
+        text: 'Hailo raises fresh capital ahead of edge AI chip commercial launch',
+      }, {
+        passage_id: 'p-ctech-2',
+        text: 'Production silicon targets 40 TOPS under a 5W thermal envelope for automotive and industrial gateways.',
+      }],
+    }],
+    briefings_by_domain: {
+      ai: [{
+        job_id: 'job-ctech',
+        article_id: 'art-ctech',
+        version_id: 'ver-ctech-01',
+        primary_domain: 'ai',
+        status: 'available',
+        briefing: {
+          article_title: 'Hailo raises fresh capital ahead of edge AI chip commercial launch | CTech',
+          publisher_name: 'CTech',
+          publisher_url: 'https://www.calcalistech.com/ctechnews/article/hailo-launch',
+          summary: 'Hailo raises fresh capital ahead of edge AI chip commercial launch',
+          takeaways: [{
+            text: 'Production silicon targets 40 TOPS under a 5W thermal envelope.',
+            attribution_label: 'publisher_claim',
+            citations: [{ article_id: 'art-ctech', version_id: 'ver-ctech-01', passage_id: 'p-ctech-2' }],
+          }],
+          interview_angle: {
+            question: 'How do power budgets shape edge inference hardware?',
+            talking_points: [
+              '- Compare TOPS-per-watt efficiency against memory bandwidth bottlenecks.',
+              '• Quantization fidelity under INT8/FP8 execution.',
+            ],
+            citations: [],
+          },
+        },
+      }],
+    },
+  };
+
+  ctx.TechPulse.briefings.bindPassageDelegation();
+  ctx.TechPulse.briefings.updateAllDomainContent(pr70Ep);
+
+  // Episode Sources: clean hostname ('calcalistech.com'), zero 'publisher_article', non-duplicate snippet selected
+  const sourcesHtml = doc.getElementById('saved-passages-list').innerHTML;
+  assert.doesNotMatch(sourcesHtml, /publisher_article/);
+  assert.match(sourcesHtml, /calcalistech\.com/);
+  assert.match(sourcesHtml, /Production silicon targets 40 TOPS/);
+  assert.doesNotMatch(sourcesHtml, /<p[^>]*>\s*Hailo raises fresh capital ahead of edge AI chip commercial launch\s*<\/p>/);
+
+  // Reading Notes: publisher-suffixed title vs summary deduplicated, single bullets (no '• -'), 78ch measure, domain counts
+  const readingAiHtml = doc.getElementById('content-ai').innerHTML;
+  assert.doesNotMatch(
+    readingAiHtml,
+    /<p class="text-sm[^"]*">Hailo raises fresh capital ahead of edge AI chip commercial launch<\/p>/,
+    'Summary identical to headline minus "| CTech" suffix must be suppressed'
+  );
+  assert.match(readingAiHtml, /<li class="tp-wrap">Compare TOPS-per-watt efficiency/);
+  assert.match(readingAiHtml, /<li class="tp-wrap">Quantization fidelity under INT8\/FP8 execution\.<\/li>/);
+  assert.doesNotMatch(readingAiHtml, /<li[^>]*>\s*[-•*]/);
+  assert.match(readingAiHtml, /tp-measure-78/);
+
+  assert.equal(doc.getElementById('tab-btn-ai').textContent, 'AI & Agents (1)');
+  assert.equal(doc.getElementById('tab-btn-ai').getAttribute('data-empty'), 'false');
+  assert.equal(doc.getElementById('tab-btn-finops').textContent, 'FinOps (0)');
+  assert.equal(doc.getElementById('tab-btn-finops').getAttribute('data-empty'), 'true');
+  assert.equal(doc.getElementById('tab-btn-all').textContent, 'All Domains (1)');
+
+  // Roving tabindex guard: ArrowRight on #player-practice-btn (no role="tab") must NOT steal focus
+  let stolenFocus = false;
+  doc.getElementById('console-tab-synced').focus = () => { stolenFocus = true; };
+  doc.getElementById('console-tab-domains').focus = () => { stolenFocus = true; };
+  const arrowEvt = doc.dispatch('keydown', { key: 'ArrowRight', target: bottomPracticeBtn });
+  assert.equal(arrowEvt.defaultPrevented, false);
+  assert.equal(stolenFocus, false);
 });

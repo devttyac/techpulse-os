@@ -389,14 +389,14 @@
     <!-- TOP STUDIO NAVIGATION BAR -->
     <header class="tp-topbar tp-masthead">
       <div class="tp-topbar-inner">
-        <!-- Brand + Live Status -->
+        <!-- Brand + Live Status (Clickable -> Opens Status & Stats) -->
         <div class="tp-brand-cluster">
           <span class="tp-brand-dot" aria-hidden="true"></span>
           <span class="tp-brand-word">TechPulse Studio</span>
-          <span id="live-status-badge" class="bc-status-pill" data-state="checking" role="status" aria-live="polite" title="Checking server status">
+          <button type="button" id="live-status-badge" data-tp-action="toggleProvenanceDrawer" class="bc-status-pill cursor-pointer" data-state="checking" aria-live="polite" title="View Status &amp; Stats">
             <span class="bc-status-dot" aria-hidden="true"></span>
             <span id="live-status-text">CHECKING</span>
-          </span>
+          </button>
         </div>
 
         <!-- Mode Navigation Tabs + Drawer Toggles -->
@@ -405,7 +405,7 @@
             <button type="button" role="tab" aria-selected="true" aria-controls="console-view-synced" tabindex="0" id="console-tab-synced" data-console-view="synced" class="tp-nav-link">Now Playing</button>
             <button type="button" role="tab" aria-selected="false" aria-controls="console-view-domains" tabindex="-1" id="console-tab-domains" data-console-view="domains" class="tp-nav-link">Reading</button>
             <button type="button" role="tab" aria-selected="false" aria-controls="practice-deck-section" tabindex="-1" id="console-tab-practice" data-console-view="practice" class="tp-nav-link">Practice</button>
-            <button type="button" role="tab" aria-selected="false" aria-controls="console-view-passages" tabindex="-1" id="console-tab-passages" data-console-view="passages" class="tp-nav-link">Saved</button>
+            <button type="button" role="tab" aria-selected="false" aria-controls="console-view-passages" tabindex="-1" id="console-tab-passages" data-console-view="passages" class="tp-nav-link">Sources</button>
           </div>
 
           <button type="button" id="toggle-left-drawer-btn" data-tp-action="toggleLeftDrawer" aria-expanded="false" aria-controls="left-archive-drawer" class="tp-nav-link" title="Open Episodes Archive">
@@ -453,8 +453,8 @@
             </div>
           </details>
 
-          <button type="button" id="toggle-provenance-drawer-btn" data-tp-action="toggleProvenanceDrawer" aria-expanded="false" aria-controls="system-provenance-drawer" class="tp-pill-btn text-xs py-1.5 px-3" title="System Health &amp; Provenance">
-            <span>Provenance</span>
+          <button type="button" id="toggle-provenance-drawer-btn" data-tp-action="toggleProvenanceDrawer" aria-expanded="false" aria-controls="system-provenance-drawer" class="tp-pill-btn text-xs py-1.5 px-3" title="Pipeline Status &amp; Stats">
+            <span>Status &amp; Stats</span>
           </button>
 
           <button type="button" id="open-settings-btn" data-tp-action="openSettingsModal" class="tp-pill-btn text-xs py-1.5 px-3.5" aria-label="Open Studio Settings">
@@ -526,7 +526,7 @@
             </button>
           </div>
 
-          <p id="latest-check-banner" class="hidden tp-status-box text-xs font-mono tp-wrap mt-4" data-tone="ok" role="status"></p>
+          <p id="latest-check-banner" data-tp-action="toggleProvenanceDrawer" class="hidden tp-status-box text-xs font-medium tp-wrap mt-4 cursor-pointer" data-tone="info" role="status"></p>
         </div>
       </section>
 
@@ -641,14 +641,24 @@
         </div>
       </section>
 
-      <!-- MODE 4: SAVED — SAVED SUPPORTING PASSAGES -->
+      <!-- MODE 4: SOURCES — EPISODE SOURCES & ZIP EXPORT -->
       <div id="console-view-passages" role="tabpanel" aria-labelledby="console-tab-passages" class="hidden space-y-4">
         <div class="tp-sec-head">
-          <h2 class="tp-sec-title">Saved Supporting Passages</h2>
-          <span id="saved-passages-count" class="font-mono text-xs text-[var(--fg-muted)]">0 units</span>
+          <div class="flex flex-wrap items-baseline gap-3">
+            <h2 class="tp-sec-title">Episode Sources</h2>
+            <span id="saved-passages-count" class="font-mono text-xs text-[var(--fg-muted)]">0 sources</span>
+          </div>
+          <div class="flex flex-wrap items-center gap-2">
+            <button type="button" data-tp-action="exportEpisodeZip" id="export-zip-btn" class="tp-pill-btn text-xs py-1.5 px-3.5">
+              <span class="truncate" data-export-label="true">Export Sources (ZIP)</span>
+              <span class="font-mono text-[11px] theme-accent-text">.zip</span>
+            </button>
+            <button type="button" data-tp-action="retryEpisodeZipExport" id="export-zip-retry-btn" class="hidden tp-pill-btn bc-tbtn-warn text-xs py-1.5 px-3">Retry Export</button>
+          </div>
         </div>
+        <p id="export-zip-status" role="status" class="hidden text-xs font-mono tp-wrap"></p>
         <div id="saved-passages-list" class="space-y-3">
-          <p class="text-sm text-[var(--fg-muted)]">No saved supporting passages available for this episode.</p>
+          <p class="text-sm text-[var(--fg-muted)]">No saved sources available for this episode.</p>
         </div>
       </div>
 
@@ -670,15 +680,6 @@
       </div>
 
       <div id="tape-shelf-list" class="bc-tape-list"></div>
-
-      <div class="pt-3 border-t border-[var(--border-subtle)] space-y-2 flex-shrink-0">
-        <button type="button" data-tp-action="exportEpisodeZip" id="export-zip-btn" class="tp-pill-btn w-full justify-between text-xs">
-          <span class="truncate" data-export-label="true">Export Saved Articles (ZIP)</span>
-          <span class="font-mono text-[11px] theme-accent-text">.zip</span>
-        </button>
-        <button type="button" data-tp-action="retryEpisodeZipExport" id="export-zip-retry-btn" class="hidden tp-pill-btn bc-tbtn-warn w-full text-xs">Retry Export</button>
-        <p id="export-zip-status" role="status" class="hidden text-xs font-mono tp-wrap"></p>
-      </div>
     </aside>
 
     <!-- SLIDE-OUT DRAWER 2: PRODUCER AI CHAT (On-Demand, 100% DOM-Only) -->
@@ -738,68 +739,10 @@
       </div>
     </aside>
 
-    <!-- SLIDE-OUT DRAWER 3: SYSTEM & PROVENANCE INSPECTOR (On-Demand) -->
-    <aside id="system-provenance-drawer" class="tp-slide-drawer tp-slide-drawer-right hidden" role="dialog" aria-modal="false" aria-labelledby="provenance-drawer-title">
-      <div class="flex items-center justify-between gap-3 pb-3 border-b border-[var(--border-subtle)]">
-        <div>
-          <span class="tp-kicker-violet">Diagnostics</span>
-          <h2 id="provenance-drawer-title" class="font-serif text-lg font-semibold text-[var(--fg-primary)]">System &amp; Provenance</h2>
-        </div>
-        <button type="button" id="close-provenance-drawer-btn" data-tp-action="closeProvenanceDrawer" aria-label="Close System and Provenance drawer" class="tp-pill-btn text-xs py-1 px-3">&times;</button>
-      </div>
-
-      <section class="space-y-2" aria-label="Episode generation provenance">
-        <h3 class="bc-kicker">Episode Provenance</h3>
-        <div id="ep-generation-status" role="status" aria-live="polite" class="tp-status-box text-xs space-y-1">
-          <p id="ep-generation-label" class="font-semibold text-[var(--fg-primary)]">Generation provenance unavailable</p>
-          <p id="ep-generation-detail" class="text-[var(--fg-muted)] text-[11px] tp-wrap">This episode has no supported generation record.</p>
-        </div>
-        <p id="ep-legacy-status" class="hidden text-[11px] font-mono text-[var(--status-warn)] tp-wrap"></p>
-        <p id="ep-captured-window" class="hidden font-mono text-[11px] text-[var(--fg-muted)] tp-wrap"></p>
-        <div id="ep-lifecycle-status" role="status" class="hidden tp-status-box text-[11px] font-mono tp-wrap"></div>
-      </section>
-
-      <section class="space-y-2" aria-label="Pipeline source health">
-        <h3 class="bc-kicker">Recorded Source Health</h3>
-        <details id="source-health" open class="rounded-xl bg-[var(--bg-card)] border border-[var(--border-subtle)] p-3.5 space-y-2">
-          <summary id="source-health-summary" class="font-semibold text-xs text-[var(--fg-primary)] cursor-pointer" aria-live="polite">Source health: Not yet checked</summary>
-          <div class="space-y-1.5 pt-2 border-t border-[var(--border-subtle)]">
-            <p id="source-health-time" class="text-[11px] text-[var(--fg-muted)]">Last completed check: Not recorded</p>
-            <p id="source-health-body" class="text-[11px] text-[var(--fg-secondary)]">Article bodies: Not checked</p>
-            <p id="source-health-note" class="text-[11px] text-[var(--fg-muted)] tp-wrap"></p>
-            <div id="source-health-stages" class="space-y-1 font-mono text-[10.5px]"></div>
-            <div id="source-health-latest" class="text-[10.5px] font-mono text-[var(--fg-primary)] tp-wrap"></div>
-            <div id="source-health-historical" class="text-[10.5px] font-mono text-[var(--fg-muted)] tp-wrap"></div>
-            <ul id="source-health-details" class="space-y-1"></ul>
-          </div>
-        </details>
-      </section>
-
-      <section class="space-y-2" aria-label="Measured chapter cue alignment">
-        <div class="flex items-center justify-between gap-2">
-          <h3 class="bc-kicker">Measured Chapter Cues</h3>
-          <span id="chapters-cue-status" class="text-[10.5px] font-mono tabular-nums text-[var(--fg-muted)]">Tap timestamp</span>
-        </div>
-        <div id="chapters-list" class="bc-timeline" aria-label="Episode chapters timeline"></div>
-      </section>
-
-      <div class="hidden" aria-hidden="true">
-        <div id="up-next-card" class="hidden">
-          <div id="up-next-kicker">UP NEXT</div>
-          <div id="up-next-title"></div>
-          <button type="button" id="up-next-jump-btn">Jump</button>
-        </div>
-        <div id="synced-episode-feed" class="hidden">
-          <span id="synced-feed-count"></span>
-          <div id="synced-feed-list"></div>
-        </div>
-      </div>
-    </aside>
-
     <!-- Slide-Out Drawer Scrim -->
     <div id="workbench-drawer-scrim" data-tp-action="closeMobileDrawers" data-open="false" class="tp-drawer-scrim" aria-hidden="true"></div>
 
-    <!-- FULL-WIDTH 76PX BOTTOM STUDIO AUDIO TRANSPORT BAR -->
+    <!-- FULL-WIDTH BOTTOM STUDIO AUDIO TRANSPORT BAR (Single Progress Bar) -->
     <footer class="tp-player-bar" aria-label="Episode studio audio transport">
       <!-- Left: Mini Cover Art + Equalizer + Active Chapter + Host Cast -->
       <div class="tp-player-left">
@@ -826,7 +769,7 @@
         </div>
       </div>
 
-      <!-- Center: Tactile Play + Timecodes + Accessible Scrubber + Native Audio -->
+      <!-- Center: Tactile Play + Timecodes + Single Interactive Range Scrubber + Native Audio -->
       <div class="tp-scrubber-cluster">
         <button type="button" id="play-btn" data-tp-action="togglePlay" disabled aria-label="Play or pause main episode audio" class="tp-play-btn">
           <svg id="play-icon" class="w-5 h-5 ml-0.5" fill="currentColor" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5v14l11-7z"/></svg>
@@ -835,8 +778,8 @@
 
         <span id="current-time" class="tp-timecode theme-accent-text">00:00</span>
         <div class="tp-range-wrap" data-tp-action="seekAudio">
-          <input type="range" id="audio-scrubber" min="0" max="1000" value="0" aria-label="Seek episode audio" class="tp-audio-range">
-          <div class="bc-scrub-track" aria-hidden="true">
+          <input type="range" id="audio-scrubber" min="0" max="1000" value="0" aria-label="Seek episode audio" aria-valuetext="00:00 of 00:00" class="tp-audio-range">
+          <div id="progress-container" class="hidden" aria-hidden="true">
             <div id="progress-bar" class="studio-progress-fill h-full w-0"></div>
           </div>
         </div>
@@ -847,9 +790,9 @@
       <!-- Right: Speed Pills + Practice + Re-Voice -->
       <div class="tp-player-right">
         <div class="inline-flex items-center bg-[var(--bg-card)] rounded-full p-0.5 border border-[var(--border-subtle)]" role="group" aria-label="Playback speed">
-          <button type="button" data-playback-speed="1.0" class="speed-btn is-active">1.0x</button>
-          <button type="button" data-playback-speed="1.25" class="speed-btn">1.25x</button>
-          <button type="button" data-playback-speed="1.5" class="speed-btn">1.5x</button>
+          <button type="button" data-playback-speed="1.0" aria-pressed="true" class="speed-btn is-active">1.0x</button>
+          <button type="button" data-playback-speed="1.25" aria-pressed="false" class="speed-btn">1.25x</button>
+          <button type="button" data-playback-speed="1.5" aria-pressed="false" class="speed-btn">1.5x</button>
         </div>
 
         <button type="button" id="player-practice-btn" data-console-view="practice" class="tp-pill-btn text-xs py-1.5 px-3">Practice</button>
@@ -865,6 +808,122 @@
     </footer>
 
   </div>
+
+  <!-- ==========================================================================
+       VIEW 4: FULL-PAGE SPACIOUS 2-COLUMN STATUS & STATS VIEW
+       (Replaces cramped Provenance drawer — matching Studio Settings layout)
+       ========================================================================== -->
+  <section id="system-provenance-drawer" role="dialog" aria-modal="true" aria-labelledby="provenance-drawer-title" class="tp-settings-page hidden">
+    <div class="tp-settings-wrap">
+      <header class="tp-settings-head">
+        <div>
+          <span class="tp-kicker-violet">TechPulse Studio</span>
+          <h1 id="provenance-drawer-title" class="tp-settings-headline">Status &amp; Stats</h1>
+          <p class="text-sm text-[var(--fg-muted)]">Pipeline yield funnel, per-stage health, and selected episode provenance.</p>
+        </div>
+        <div class="flex flex-wrap items-center gap-2.5">
+          <button type="button" id="close-provenance-drawer-btn" data-tp-action="closeProvenanceDrawer" aria-label="Back to Studio" class="tp-pill-btn">&larr; Back to Studio</button>
+        </div>
+      </header>
+
+      <div class="tp-settings-columns">
+        <!-- CARD 1: LATEST RUN & FUNNEL -->
+        <div class="tp-settings-card">
+          <div class="flex flex-wrap items-start justify-between gap-2">
+            <div>
+              <h2 class="text-lg font-bold text-[var(--fg-primary)]">Latest Run &amp; Funnel</h2>
+              <p id="stats-run-timestamp" class="text-xs font-mono text-[var(--fg-muted)] mt-0.5">No recent run recorded</p>
+            </div>
+            <span id="stats-run-status-pill" class="bc-status-pill" data-state="checking">Idle</span>
+          </div>
+
+          <div class="tp-kpi-tiles" aria-label="Latest run yield funnel">
+            <div class="tp-kpi-tile">
+              <span class="tp-kpi-label">Discovered</span>
+              <strong id="stats-kpi-discovered" class="tp-kpi-value">&mdash;</strong>
+            </div>
+            <div class="tp-kpi-tile">
+              <span class="tp-kpi-label">Admitted</span>
+              <strong id="stats-kpi-admitted" class="tp-kpi-value">&mdash;</strong>
+            </div>
+            <div class="tp-kpi-tile">
+              <span class="tp-kpi-label">Synthesized</span>
+              <strong id="stats-kpi-synthesized" class="tp-kpi-value">&mdash;</strong>
+            </div>
+          </div>
+
+          <p id="stats-run-summary" class="text-sm text-[var(--fg-secondary)] tp-wrap">No run activity recorded yet. Click Generate Fresh Run on the Studio home page to synthesize a fresh briefing.</p>
+
+          <details class="tp-tech-details">
+            <summary>Raw worker &amp; run history details</summary>
+            <div class="tp-tech-details-body">
+              <div id="source-health-latest" class="text-[11px] font-mono text-[var(--fg-primary)] tp-wrap"></div>
+              <div id="source-health-historical" class="text-[11px] font-mono text-[var(--fg-muted)] tp-wrap"></div>
+            </div>
+          </details>
+        </div>
+
+        <!-- CARD 2: PIPELINE STAGE HEALTH -->
+        <div class="tp-settings-card">
+          <div>
+            <h2 class="text-lg font-bold text-[var(--fg-primary)]">Pipeline Stage Health</h2>
+            <p id="source-health-summary" class="text-xs text-[var(--fg-muted)] mt-0.5" aria-live="polite">Source health: Not yet checked</p>
+          </div>
+
+          <div id="source-health-stages" class="space-y-2 text-xs"></div>
+
+          <details id="source-health" class="tp-tech-details">
+            <summary>Source-by-source edition breakdown</summary>
+            <div class="tp-tech-details-body">
+              <p id="source-health-time" class="text-[11px] font-mono text-[var(--fg-muted)]">Last completed check: Not recorded</p>
+              <p id="source-health-body" class="text-[11px] font-mono text-[var(--fg-secondary)]">Article bodies: Not checked</p>
+              <p id="source-health-note" class="text-[11px] text-[var(--fg-muted)] tp-wrap"></p>
+              <ul id="source-health-details" class="space-y-1"></ul>
+            </div>
+          </details>
+        </div>
+
+        <!-- CARD 3: EPISODE PROVENANCE & COVERAGE -->
+        <div class="tp-settings-card tp-settings-span-2">
+          <div>
+            <h2 class="text-lg font-bold text-[var(--fg-primary)]">Episode Provenance &amp; Coverage</h2>
+            <p class="text-xs text-[var(--fg-muted)] mt-0.5">Selected episode evidence integrity, capture window, and measured chapter cues.</p>
+          </div>
+
+          <div id="ep-generation-status" role="status" aria-live="polite" class="tp-status-box text-xs space-y-1">
+            <p id="ep-generation-label" class="font-semibold text-[var(--fg-primary)]">Generation provenance unavailable</p>
+            <p id="ep-generation-detail" class="text-[var(--fg-muted)] text-xs tp-wrap">This episode has no supported generation record.</p>
+          </div>
+          <p id="ep-captured-window" class="hidden font-mono text-xs text-[var(--fg-muted)] tp-wrap"></p>
+          <div id="ep-lifecycle-status" role="status" class="hidden tp-status-box text-xs font-mono tp-wrap"></div>
+
+          <details class="tp-tech-details">
+            <summary>Measured chapter cues &amp; compatibility details</summary>
+            <div class="tp-tech-details-body">
+              <p id="ep-legacy-status" class="hidden text-xs font-mono text-[var(--status-warn)] tp-wrap"></p>
+              <div class="flex items-center justify-between gap-2">
+                <span class="bc-kicker">Measured Chapter Cues</span>
+                <span id="chapters-cue-status" class="text-[11px] font-mono tabular-nums text-[var(--fg-muted)]">Tap timestamp</span>
+              </div>
+              <div id="chapters-list" class="bc-timeline" aria-label="Episode chapters timeline"></div>
+            </div>
+          </details>
+
+          <div class="hidden" aria-hidden="true">
+            <div id="up-next-card" class="hidden">
+              <div id="up-next-kicker">UP NEXT</div>
+              <div id="up-next-title"></div>
+              <button type="button" id="up-next-jump-btn">Jump</button>
+            </div>
+            <div id="synced-episode-feed" class="hidden">
+              <span id="synced-feed-count"></span>
+              <div id="synced-feed-list"></div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
 
   <!-- SAVED PASSAGE VIEWER MODAL (TP30, TP42: inert text nodes, safe publisher link) -->
   <div id="passage-viewer-modal" role="dialog" aria-modal="true" aria-labelledby="passage-modal-title" class="fixed inset-0 tp-modal-backdrop z-50 hidden flex items-center justify-center p-4">

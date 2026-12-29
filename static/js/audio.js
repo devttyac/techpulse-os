@@ -118,6 +118,28 @@
     revoiceActiveEpisodeId = '';
   }
 
+  function formatClockSeconds(rawSeconds) {
+    if (typeof rawSeconds !== 'number' || !Number.isFinite(rawSeconds) || rawSeconds < 0) return '00:00';
+    const whole = Math.floor(rawSeconds);
+    return String(Math.floor(whole / 60)).padStart(2, '0') + ':' + String(whole % 60).padStart(2, '0');
+  }
+
+  function syncScrubberVisualAndAria(pct, curText, totalText) {
+    const doc = global.document;
+    if (!doc) return;
+    const scrubber = doc.getElementById('audio-scrubber');
+    if (!scrubber) return;
+    const clampedPct = Math.max(0, Math.min(100, Number(pct) || 0));
+    if (scrubber.style && typeof scrubber.style.setProperty === 'function') {
+      scrubber.style.setProperty('--scrub-pct', clampedPct.toFixed(1) + '%');
+    }
+    const curLabel = curText || ((doc.getElementById('current-time') && doc.getElementById('current-time').textContent) || '00:00');
+    const totLabel = totalText || ((doc.getElementById('total-time') && doc.getElementById('total-time').textContent) || '00:00');
+    if (typeof scrubber.setAttribute === 'function') {
+      scrubber.setAttribute('aria-valuetext', curLabel + ' of ' + totLabel);
+    }
+  }
+
   function clearAudio() {
     clearRevoicePoll();
     const audio = getAudio();
@@ -139,6 +161,7 @@
     if (heroPlayLabel) heroPlayLabel.textContent = '\u25b6 Play Episode';
     const scrubber = doc.getElementById('audio-scrubber');
     if (scrubber) scrubber.value = '0';
+    syncScrubberVisualAndAria(0, '00:00', '00:00');
   }
 
   function mediaUrl(value) {
@@ -567,6 +590,7 @@
       scrubber.disabled = !url;
       scrubber.value = '0';
     }
+    syncScrubberVisualAndAria(0, '00:00', (ep && ep.duration) || '00:00');
 
     updateVoiceMetadata(ep);
 
@@ -636,6 +660,9 @@
     doc.querySelectorAll('.speed-btn').forEach((b) => {
       const match = b.textContent === speed + 'x' || b.innerText === speed + 'x' || Number(b.getAttribute('data-playback-speed')) === speed;
       b.className = match ? 'speed-btn is-active' : 'speed-btn';
+      if (typeof b.setAttribute === 'function') {
+        b.setAttribute('aria-pressed', match ? 'true' : 'false');
+      }
     });
   }
 
@@ -658,6 +685,13 @@
       const doc = global.document;
       const curTime = doc ? doc.getElementById('current-time') : null;
       if (curTime && label) curTime.textContent = label;
+      const dur = (!isNaN(a.duration) && a.duration > 0)
+        ? a.duration
+        : (ep && typeof ep.total_seconds === 'number' && ep.total_seconds > 0 ? ep.total_seconds : 0);
+      const pct = dur > 0 ? Math.max(0, Math.min(100, (seconds / dur) * 100)) : 0;
+      const scrubber = doc ? doc.getElementById('audio-scrubber') : null;
+      if (scrubber && dur > 0) scrubber.value = String(Math.round(pct * 10));
+      syncScrubberVisualAndAria(pct, label || formatClockSeconds(seconds), dur > 0 ? formatClockSeconds(dur) : undefined);
       applySafeCurrentTime(a, seconds);
       syncActiveChapter(seconds, true);
       if (a.paused) {
@@ -692,7 +726,11 @@
       ? a.duration
       : (ep && typeof ep.total_seconds === 'number' && ep.total_seconds > 0 ? ep.total_seconds : 0);
     if (a && dur > 0) {
-      applySafeCurrentTime(a, (pct / 100) * dur);
+      const targetSecs = (pct / 100) * dur;
+      syncScrubberVisualAndAria(pct, formatClockSeconds(targetSecs), formatClockSeconds(dur));
+      applySafeCurrentTime(a, targetSecs);
+    } else {
+      syncScrubberVisualAndAria(pct);
     }
   }
 
@@ -712,12 +750,14 @@
       : (ep && typeof ep.total_seconds === 'number' && ep.total_seconds > 0 ? ep.total_seconds : 0);
     if (a && dur > 0) {
       const targetSecs = (pct / 100) * dur;
-      const mins = String(Math.floor(targetSecs / 60)).padStart(2, '0');
-      const secs = String(Math.floor(targetSecs % 60)).padStart(2, '0');
+      const curLabel = formatClockSeconds(targetSecs);
       const curTime = doc ? doc.getElementById('current-time') : null;
-      if (curTime) curTime.textContent = mins + ':' + secs;
+      if (curTime) curTime.textContent = curLabel;
+      syncScrubberVisualAndAria(pct, curLabel, formatClockSeconds(dur));
       applySafeCurrentTime(a, targetSecs);
       syncActiveChapter(targetSecs, true);
+    } else {
+      syncScrubberVisualAndAria(pct);
     }
   }
 
@@ -1035,18 +1075,29 @@
       showAudioStatus('Episode audio playback failed; article evidence remains readable.', true);
     });
 
+    audio.addEventListener('loadedmetadata', () => {
+      if (!isNaN(audio.duration) && audio.duration > 0) {
+        const totLabel = formatClockSeconds(audio.duration);
+        const totalEl = doc ? doc.getElementById('total-time') : null;
+        if (totalEl && (!totalEl.textContent || totalEl.textContent === '00:00')) {
+          totalEl.textContent = totLabel;
+        }
+        syncScrubberVisualAndAria(0, formatClockSeconds(audio.currentTime || 0), totLabel);
+      }
+    });
+
     audio.addEventListener('timeupdate', () => {
       if (!isNaN(audio.duration) && audio.duration > 0) {
-        const curSecs = Math.floor(audio.currentTime);
-        const mins = Math.floor(curSecs / 60).toString().padStart(2, '0');
-        const secs = (curSecs % 60).toString().padStart(2, '0');
+        const curLabel = formatClockSeconds(audio.currentTime);
+        const totLabel = formatClockSeconds(audio.duration);
         const curTime = doc.getElementById('current-time');
-        if (curTime) curTime.textContent = mins + ':' + secs;
+        if (curTime) curTime.textContent = curLabel;
         const pct = Math.max(0, Math.min(100, (audio.currentTime / audio.duration) * 100));
         const prog = doc.getElementById('progress-bar');
         if (prog) prog.style.width = pct + '%';
         const range = doc.getElementById('audio-scrubber');
         if (range) range.value = String(Math.round(pct * 10));
+        syncScrubberVisualAndAria(pct, curLabel, totLabel);
         syncActiveChapter(audio.currentTime, true);
       }
     });
@@ -1064,6 +1115,7 @@
       if (prog) prog.style.width = '0%';
       const range = doc.getElementById('audio-scrubber');
       if (range) range.value = '0';
+      syncScrubberVisualAndAria(0, '00:00');
     });
   }
 

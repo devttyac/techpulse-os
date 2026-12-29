@@ -644,7 +644,7 @@ def _resolve_script_credential(
 ) -> tuple[str, str, ResolvedProviderCredential | None, tuple[str, ...]]:
     """Resolve (provider, model, credential, secrets) honoring keygate + SettingsService custody."""
     default_provider = "gemini"
-    default_model = "gemini-2.5-flash" if "gemini-2.5-flash" in HOMELAB_CHAT_MODELS["gemini"] else HOMELAB_CHAT_MODELS["gemini"][0]
+    default_model = "gemini-3.6-flash" if "gemini-3.6-flash" in HOMELAB_CHAT_MODELS["gemini"] else HOMELAB_CHAT_MODELS["gemini"][0]
     if storage_dir is not None:
         settings_service = SettingsService(storage_dir)
         provider = default_provider

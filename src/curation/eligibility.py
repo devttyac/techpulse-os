@@ -186,7 +186,14 @@ def estimate_block_tokens(block: SourceBlock) -> int:
     return text_tokens + _BLOCK_METADATA_OVERHEAD_TOKENS
 
 
-def _validate_window(window: FrozenWindow, zone_rules: ZoneRules):
+def _validate_window(
+    window: FrozenWindow,
+    zone_rules: ZoneRules,
+    *,
+    window_days: int = 7,
+):
+    if type(window_days) is not int or not (1 <= window_days <= 30):
+        raise ValueError("invalid frozen run window_days")
     if (
         not isinstance(window, FrozenWindow)
         or not isinstance(zone_rules, ZoneRules)
@@ -204,11 +211,11 @@ def _validate_window(window: FrozenWindow, zone_rules: ZoneRules):
         or window.timezone_id != zone_rules.zone_id
         or window.rule_sha256 != zone_rules.sha256
         or window.lower_utc > window.upper_utc
-        or window.lower_date != window.local_date - timedelta(days=6)
+        or window.lower_date != window.local_date - timedelta(days=window_days - 1)
     ):
         raise ValueError("invalid frozen run window or timezone rules")
     zone = zone_rules.zone()
-    expected = frozen_window(window.upper_utc, zone_rules)
+    expected = frozen_window(window.upper_utc, zone_rules, window_days=window_days)
     if window != expected:
         raise ValueError("frozen run window does not match frozen start and timezone rules")
     return zone
@@ -479,6 +486,7 @@ def prepare_curation_input(
     discovery: DiscoveryProvenance | None = None,
     visual_limitations: tuple[str, ...] = (),
     max_chunks_budget: int | None = None,
+    window_days: int = 7,
 ) -> CurationEligibilityDecision:
     """Validate and prepare one admitted SourceUnit for TP13 semantic judgment."""
     raw_article_id = getattr(unit, "article_id", "") if isinstance(unit, SourceUnit) else ""
@@ -499,7 +507,7 @@ def prepare_curation_input(
 
     # 2. Fail closed on frozen run window / timezone rules.
     try:
-        zone = _validate_window(window, zone_rules)
+        zone = _validate_window(window, zone_rules, window_days=window_days)
     except ValueError as exc:
         return CurationEligibilityDecision(
             status="excluded",
@@ -693,6 +701,7 @@ def evaluate_curation_batch(
     discoveries: dict[str, DiscoveryProvenance] | None = None,
     visual_limitations_by_article: dict[str, tuple[str, ...]] | None = None,
     max_chunks_budget: int | None = None,
+    window_days: int = 7,
 ) -> CurationBatchResult:
     """Evaluate a run's candidate units, deduplicating exact normalized bodies."""
     discoveries = discoveries or {}
@@ -718,6 +727,7 @@ def evaluate_curation_batch(
             discovery=discoveries.get(article_id) if article_id else None,
             visual_limitations=visual_map.get(article_id, ()) if article_id else (),
             max_chunks_budget=max_chunks_budget,
+            window_days=window_days,
         )
         if decision.status == "eligible" and decision.curation_input is not None:
             digest = decision.curation_input.normalized_sha256
