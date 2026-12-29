@@ -9,10 +9,59 @@
       "auth_prefix": "",
       "key_id": "gemini",
       "stream": true,
-      "caller_token_file": "techpulse.token",
       "allowed_query_params": {
         "alt": ["sse"]
-      }
+      },
+      "caller_token_file": "techpulse.token",
+      "max_req_bytes": 524288
+    },
+    "techpulse-gemini-3-6-flash": {
+      "path": "/v1/techpulse/gemini-3.6-flash",
+      "upstream_host": "generativelanguage.googleapis.com",
+      "upstream_path": "/v1beta/models/gemini-3.6-flash:generateContent",
+      "auth_header": "x-goog-api-key",
+      "auth_prefix": "",
+      "key_id": "gemini",
+      "stream": false,
+      "allowed_query_params": {},
+      "caller_token_file": "techpulse.token",
+      "max_req_bytes": 1048576
+    },
+    "techpulse-gemini-2-5-flash": {
+      "path": "/v1/techpulse/gemini-2.5-flash",
+      "upstream_host": "generativelanguage.googleapis.com",
+      "upstream_path": "/v1beta/models/gemini-2.5-flash:generateContent",
+      "auth_header": "x-goog-api-key",
+      "auth_prefix": "",
+      "key_id": "gemini",
+      "stream": false,
+      "allowed_query_params": {},
+      "caller_token_file": "techpulse.token",
+      "max_req_bytes": 1048576
+    },
+    "techpulse-gemini-2-5-pro": {
+      "path": "/v1/techpulse/gemini-2.5-pro",
+      "upstream_host": "generativelanguage.googleapis.com",
+      "upstream_path": "/v1beta/models/gemini-2.5-pro:generateContent",
+      "auth_header": "x-goog-api-key",
+      "auth_prefix": "",
+      "key_id": "gemini",
+      "stream": false,
+      "allowed_query_params": {},
+      "caller_token_file": "techpulse.token",
+      "max_req_bytes": 1048576
+    },
+    "techpulse-gemini-interactions": {
+      "path": "/v1/techpulse/gemini-interactions",
+      "upstream_host": "generativelanguage.googleapis.com",
+      "upstream_path": "/v1beta/interactions",
+      "auth_header": "x-goog-api-key",
+      "auth_prefix": "",
+      "key_id": "gemini",
+      "stream": false,
+      "allowed_query_params": {},
+      "caller_token_file": "techpulse.token",
+      "max_req_bytes": 1048576
     },
     "techpulse-openrouter": {
       "path": "/v1/techpulse/openrouter",
@@ -22,8 +71,21 @@
       "auth_prefix": "Bearer ",
       "key_id": "openrouter",
       "stream": true,
+      "allowed_query_params": {},
       "caller_token_file": "techpulse.token",
-      "allowed_query_params": {}
+      "max_req_bytes": 524288
+    },
+    "techpulse-openrouter-generate": {
+      "path": "/v1/techpulse/openrouter-generate",
+      "upstream_host": "openrouter.ai",
+      "upstream_path": "/api/v1/chat/completions",
+      "auth_header": "authorization",
+      "auth_prefix": "Bearer ",
+      "key_id": "openrouter",
+      "stream": false,
+      "allowed_query_params": {},
+      "caller_token_file": "techpulse.token",
+      "max_req_bytes": 1048576
     }
   }
 }

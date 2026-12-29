@@ -15,6 +15,7 @@ import re
 import stat
 from typing import Any, Callable, Mapping
 import unicodedata
+from urllib.parse import urlsplit
 import uuid
 
 import httpx
@@ -35,6 +36,7 @@ from src.generation.support_contracts import (
     T57CaseOutcome,
     T57EvaluationReceipt,
 )
+from src.provider_keys import resolve_keygate_generate_url
 from src.settings import (
     HOMELAB_CHAT_MODELS,
     SettingsIntegrityError,
@@ -683,10 +685,17 @@ def _provider_summary(record: Any, usage: dict[str, Any] | None, secrets: tuple[
 
 
 _HOMELAB_EPISODE_ID_RE = re.compile(r"ep-[0-9]{1,29}\Z")
+_HOMELAB_EXTRA_BRACKETS = frozenset("\u2329\u232a\u27e8\u27e9\u3008\u3009\u300a\u300b\u3010\u3011")
 _HOMELAB_DELIM_RE = re.compile(
-    r"</?untrusted_(?:saved_evidence|episode_summary|user_question)\b[^>]*>?"
-    r"|<\|(?:im_start|im_end|system|assistant|user)\|>"
+    r"</?untrusted_(?:saved_evidence|episode_summary|user_question|article_evidence)\b[^>]*>?"
+    r"|<\|(?:im_start|im_end|system|assistant|user|eot_id|start_header_id|end_header_id|begin_of_text|endoftext)\|>"
+    r"|</?(?:start_of_turn|end_of_turn|system_instruction|instructions)\b[^>]*>?"
+    r"|<<?/?SYS>?>>"
     r"|\[/?INST\]",
+    re.IGNORECASE,
+)
+_HOMELAB_RESIDUAL_TAG_RE = re.compile(
+    r"untrusted_(?:saved_evidence|episode_summary|user_question|article_evidence)",
     re.IGNORECASE,
 )
 _HOMELAB_MISSING_KEY_DETAIL = "Configure a Gemini or OpenRouter API key in Settings -> Providers or .env to use Producer AI."
@@ -697,6 +706,41 @@ _HOMELAB_UNVERIFIED_UNCERTAINTY = (
 _HOMELAB_MAX_EVIDENCE_CHARS = 24_000
 _HOMELAB_MAX_QUESTION_CHARS = 2_000
 _HOMELAB_MAX_LEGACY_FILE_BYTES = 262_144
+_HOMELAB_MAX_PROVIDER_RESP_BYTES = 262_144
+
+
+class _HomelabResponseTooLargeError(ValueError):
+    """Raised when an upstream homelab chat JSON payload exceeds the byte cap."""
+
+
+class _HomelabInvalidJsonError(ValueError):
+    """Raised when an upstream homelab chat JSON payload is malformed or contains duplicate/non-standard tokens."""
+
+
+def _homelab_no_duplicate_pairs_hook(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    obj: dict[str, Any] = {}
+    for key, value in pairs:
+        if key in obj:
+            raise _HomelabInvalidJsonError("duplicate_json_key")
+        obj[key] = value
+    return obj
+
+
+def _homelab_reject_json_constant(token: str) -> Any:
+    raise _HomelabInvalidJsonError(f"invalid_json_constant:{token}")
+
+
+def _replace_homelab_nfkc_angle_confusables(text: str) -> str:
+    """Replace non-ASCII characters whose NFKC form contains '<' or '>' with spaces."""
+    out: list[str] = []
+    for ch in text:
+        if ch not in ("<", ">"):
+            norm = unicodedata.normalize("NFKC", ch)
+            if "<" in norm or ">" in norm:
+                out.append(" ")
+                continue
+        out.append(ch)
+    return "".join(out)
 
 
 def _strip_homelab_unsafe_chars(text: str, *, preserve_newlines: bool = True) -> str:
@@ -705,7 +749,7 @@ def _strip_homelab_unsafe_chars(text: str, *, preserve_newlines: bool = True) ->
         code = ord(ch)
         if 0xE0000 <= code <= 0xE007F:
             continue
-        if unicodedata.category(ch) == "Cf":
+        if unicodedata.category(ch) in ("Cf", "Me", "Co", "Cs"):
             continue
         if ch in _LINE_BREAK_CONTROLS:
             chars.append("\n" if preserve_newlines else " ")
@@ -715,18 +759,78 @@ def _strip_homelab_unsafe_chars(text: str, *, preserve_newlines: bool = True) ->
             continue
         if code < 0x20 or code == 0x7F or 0x80 <= code <= 0x9F:
             continue
+        if ch in _HOMELAB_EXTRA_BRACKETS:
+            continue
         chars.append(ch)
     return "".join(chars)
 
 
 def _sanitize_homelab_prompt_data(text: str, max_chars: int = _HOMELAB_MAX_EVIDENCE_CHARS) -> str:
-    cleaned = _strip_homelab_unsafe_chars(text, preserve_newlines=True)
-    for _ in range(5):
+    cleaned = _replace_homelab_nfkc_angle_confusables(str(text or ""))
+    cleaned = unicodedata.normalize("NFKC", cleaned)
+    cleaned = _strip_homelab_unsafe_chars(cleaned, preserve_newlines=True)
+    for _ in range(32):
         updated = _HOMELAB_DELIM_RE.sub(" ", cleaned)
         if updated == cleaned:
             break
         cleaned = updated
+    cleaned = _HOMELAB_RESIDUAL_TAG_RE.sub(" ", cleaned)
     return cleaned[:max_chars].strip()
+
+
+def _sanitize_homelab_http_url(raw_url: Any, secrets: tuple[str, ...]) -> str:
+    if not isinstance(raw_url, str):
+        return ""
+    scrubbed = _scrub_homelab_text(raw_url, secrets).strip()
+    if not scrubbed or any(ord(ch) <= 0x20 or ord(ch) == 0x7F for ch in scrubbed):
+        return ""
+    try:
+        parsed = urlsplit(scrubbed)
+    except ValueError:
+        return ""
+    if parsed.scheme.lower() not in ("http", "https") or not parsed.netloc:
+        return ""
+    return scrubbed
+
+
+async def _post_homelab_json_bounded(
+    client: httpx.AsyncClient,
+    url: str,
+    *,
+    headers: Mapping[str, str],
+    json_body: dict[str, Any],
+    max_bytes: int = _HOMELAB_MAX_PROVIDER_RESP_BYTES,
+) -> tuple[int, Any]:
+    """Stream POST response up to max_bytes and parse outer JSON strictly."""
+    req_headers = {**headers, "Accept-Encoding": "identity"}
+    async with client.stream("POST", url, headers=req_headers, json=json_body) as resp:
+        status = resp.status_code
+        if status != 200:
+            return status, None
+        raw_cl = resp.headers.get("content-length")
+        if raw_cl and raw_cl.strip().isdecimal() and int(raw_cl.strip()) > max_bytes:
+            raise _HomelabResponseTooLargeError("http_response_too_large")
+        chunks: list[bytes] = []
+        total = 0
+        async for chunk in resp.aiter_bytes():
+            if not chunk:
+                continue
+            total += len(chunk)
+            if total > max_bytes:
+                raise _HomelabResponseTooLargeError("http_response_too_large")
+            chunks.append(chunk)
+    raw = b"".join(chunks)
+    try:
+        parsed = json.loads(
+            raw.decode("utf-8"),
+            object_pairs_hook=_homelab_no_duplicate_pairs_hook,
+            parse_constant=_homelab_reject_json_constant,
+        )
+    except _HomelabInvalidJsonError:
+        raise
+    except (UnicodeDecodeError, ValueError, TypeError, RecursionError) as exc:
+        raise _HomelabInvalidJsonError("invalid_provider_json") from exc
+    return status, parsed
 
 
 def _scrub_homelab_text(text: str, secrets: tuple[str, ...]) -> str:
@@ -916,7 +1020,13 @@ async def _execute_homelab_chat(
             )
 
     credential = settings_service.resolve_provider_credential(provider, environ=environ)
-    if not credential.available or not credential.api_key:
+    is_keygate_cred = (
+        credential.available
+        and credential.source == "keygate"
+        and bool(credential.caller_token)
+        and bool(credential.endpoint_override)
+    )
+    if not credential.available or (not is_keygate_cred and not credential.api_key):
         return 503, {"detail": _HOMELAB_MISSING_KEY_DETAIL}
 
     secrets = _collect_secrets(credential, environ)
@@ -964,39 +1074,91 @@ async def _execute_homelab_chat(
         async with httpx.AsyncClient(
             trust_env=False,
             follow_redirects=False,
-            timeout=25.0,
+            timeout=35.0,
             transport=transport,
         ) as client:
             if provider == "gemini":
-                url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
-                resp = await client.post(
+                if is_keygate_cred:
+                    url = resolve_keygate_generate_url(
+                        "gemini",
+                        model=model,
+                        endpoint_override=credential.endpoint_override,
+                        environ=environ,
+                    )
+                    req_headers = {
+                        "Authorization": f"Bearer {credential.caller_token}",
+                        "Content-Type": "application/json",
+                    }
+                else:
+                    url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
+                    req_headers = {
+                        "x-goog-api-key": str(credential.api_key),
+                        "Content-Type": "application/json",
+                    }
+                status_code, data = await _post_homelab_json_bounded(
+                    client,
                     url,
-                    headers={"x-goog-api-key": credential.api_key, "Content-Type": "application/json"},
-                    json={
+                    headers=req_headers,
+                    json_body={
                         "systemInstruction": {"parts": [{"text": system_instruction}]},
                         "contents": [{"role": "user", "parts": [{"text": user_content}]}],
-                        "generationConfig": {"maxOutputTokens": 1024, "temperature": 0.2},
+                        "generationConfig": {"maxOutputTokens": 4096, "temperature": 0.2},
                     },
                 )
             else:
-                url = "https://openrouter.ai/api/v1/chat/completions"
-                resp = await client.post(
+                if is_keygate_cred:
+                    url = resolve_keygate_generate_url(
+                        "openrouter",
+                        model=model,
+                        endpoint_override=credential.endpoint_override,
+                        environ=environ,
+                    )
+                    auth_token = str(credential.caller_token)
+                else:
+                    url = "https://openrouter.ai/api/v1/chat/completions"
+                    auth_token = str(credential.api_key)
+                status_code, data = await _post_homelab_json_bounded(
+                    client,
                     url,
                     headers={
-                        "Authorization": f"Bearer {credential.api_key}",
+                        "Authorization": f"Bearer {auth_token}",
                         "Content-Type": "application/json",
                     },
-                    json={
+                    json_body={
                         "model": model,
                         "messages": [
                             {"role": "system", "content": system_instruction},
                             {"role": "user", "content": user_content},
                         ],
-                        "max_tokens": 1024,
+                        "max_tokens": 2048,
                         "temperature": 0.2,
                     },
                 )
-    except (httpx.HTTPError, OSError, TimeoutError):
+    except _HomelabResponseTooLargeError:
+        events.append({"stage": "provider", "status": "failed", "kind": "terminal", "reason": "provider_response_too_large"})
+        return 200, {
+            "status": "failed",
+            "reason": "provider_response_too_large",
+            "episode_id": episode_id,
+            "request_id": req_id,
+            "attempt_id": att_id,
+            "events": events,
+            "provider_summary": f"{provider}/{model} · outcome=provider_response_too_large",
+            "message": "Provider response exceeded the safety size limit.",
+        }
+    except _HomelabInvalidJsonError:
+        events.append({"stage": "provider", "status": "failed", "kind": "terminal", "reason": "invalid_provider_json"})
+        return 200, {
+            "status": "failed",
+            "reason": "invalid_provider_json",
+            "episode_id": episode_id,
+            "request_id": req_id,
+            "attempt_id": att_id,
+            "events": events,
+            "provider_summary": f"{provider}/{model} · outcome=invalid_provider_json",
+            "message": "Provider returned an unreadable response.",
+        }
+    except (httpx.HTTPError, OSError, TimeoutError, ValueError):
         events.append({"stage": "provider", "status": "failed", "kind": "terminal", "reason": "provider_unreachable"})
         return 200, {
             "status": "failed",
@@ -1009,8 +1171,8 @@ async def _execute_homelab_chat(
             "message": "Could not reach the configured AI provider.",
         }
 
-    if resp.status_code != 200:
-        reason = f"provider_http_{resp.status_code}"
+    if status_code != 200:
+        reason = f"provider_http_{status_code}"
         events.append({"stage": "provider", "status": "failed", "kind": "terminal", "reason": reason})
         return 200, {
             "status": "failed",
@@ -1020,22 +1182,7 @@ async def _execute_homelab_chat(
             "attempt_id": att_id,
             "events": events,
             "provider_summary": f"{provider}/{model} · outcome={reason}",
-            "message": f"Provider returned HTTP {resp.status_code}. Check your API key and model selection in Settings.",
-        }
-
-    try:
-        data = resp.json()
-    except (ValueError, TypeError):
-        events.append({"stage": "provider", "status": "failed", "kind": "terminal", "reason": "invalid_provider_json"})
-        return 200, {
-            "status": "failed",
-            "reason": "invalid_provider_json",
-            "episode_id": episode_id,
-            "request_id": req_id,
-            "attempt_id": att_id,
-            "events": events,
-            "provider_summary": f"{provider}/{model} · outcome=invalid_provider_json",
-            "message": "Provider returned an unreadable response.",
+            "message": f"Provider returned HTTP {status_code}. Check your API key and model selection in Settings.",
         }
 
     answer_raw = ""
@@ -1047,7 +1194,11 @@ async def _execute_homelab_chat(
             parts = content.get("parts") if isinstance(content, dict) else []
             if isinstance(parts, list):
                 answer_raw = "".join(
-                    p.get("text", "") for p in parts if isinstance(p, dict) and isinstance(p.get("text"), str)
+                    p.get("text", "")
+                    for p in parts
+                    if isinstance(p, dict)
+                    and not bool(p.get("thought"))
+                    and isinstance(p.get("text"), str)
                 )
         um = data.get("usageMetadata") if isinstance(data, dict) else None
         if isinstance(um, dict):
@@ -1093,7 +1244,7 @@ async def _execute_homelab_chat(
             **cit,
             "title": _scrub_homelab_text(cit.get("title", ""), secrets),
             "publisher": _scrub_homelab_text(cit.get("publisher", ""), secrets),
-            "source_url": _scrub_homelab_text(cit.get("source_url", ""), secrets),
+            "source_url": _sanitize_homelab_http_url(cit.get("source_url", ""), secrets),
         }
         for cit in citations
     ]

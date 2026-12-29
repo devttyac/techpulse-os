@@ -18,7 +18,10 @@ import unittest
 import urllib.request
 from unittest.mock import patch
 
-import yaml
+try:
+    import yaml
+except ImportError:  # pragma: no cover - PyYAML optional outside dev venv
+    yaml = None
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 if str(REPO_ROOT) not in sys.path:
@@ -179,12 +182,13 @@ class DeploymentConfigTests(unittest.TestCase):
         self.assertIn("- /srv/alpha/data:/var/lib/techpulse-alpha", model_a)
         self.assertNotIn("\nvolumes:\n", model_a)
 
-        parsed_a = yaml.safe_load(model_a)
-        self.assertEqual(parsed_a["services"]["techpulse-os"]["ports"], ["8443:9101"])
-        self.assertIn("TECHPULSE_LISTEN_PORT=9101", parsed_a["services"]["techpulse-os"]["environment"])
-        self.assertIn("HOST_URL=https://alpha.example.test", parsed_a["services"]["techpulse-os"]["environment"])
-        self.assertEqual(parsed_a["services"]["techpulse-os"]["volumes"], ["/srv/alpha/data:/var/lib/techpulse-alpha"])
-        self.assertNotIn("volumes", parsed_a)
+        if yaml is not None:
+            parsed_a = yaml.safe_load(model_a)
+            self.assertEqual(parsed_a["services"]["techpulse-os"]["ports"], ["8443:9101"])
+            self.assertIn("TECHPULSE_LISTEN_PORT=9101", parsed_a["services"]["techpulse-os"]["environment"])
+            self.assertIn("HOST_URL=https://alpha.example.test", parsed_a["services"]["techpulse-os"]["environment"])
+            self.assertEqual(parsed_a["services"]["techpulse-os"]["volumes"], ["/srv/alpha/data:/var/lib/techpulse-alpha"])
+            self.assertNotIn("volumes", parsed_a)
 
         self.assertIn('"18080:9202"', model_b)
         self.assertIn("- TECHPULSE_LISTEN_PORT=9202", model_b)
@@ -194,12 +198,13 @@ class DeploymentConfigTests(unittest.TestCase):
         self.assertIn("- techpulse_b_data:/app/data", model_b)
         self.assertIn("\nvolumes:\n  techpulse_b_data:\n    driver: local", model_b)
 
-        parsed_b = yaml.safe_load(model_b)
-        self.assertEqual(parsed_b["services"]["techpulse-os"]["ports"], ["18080:9202"])
-        self.assertIn("TECHPULSE_LISTEN_PORT=9202", parsed_b["services"]["techpulse-os"]["environment"])
-        self.assertIn("HOST_URL=http://127.0.0.1:18080", parsed_b["services"]["techpulse-os"]["environment"])
-        self.assertEqual(parsed_b["services"]["techpulse-os"]["volumes"], ["techpulse_b_data:/app/data"])
-        self.assertEqual(parsed_b["volumes"], {"techpulse_b_data": {"driver": "local"}})
+        if yaml is not None:
+            parsed_b = yaml.safe_load(model_b)
+            self.assertEqual(parsed_b["services"]["techpulse-os"]["ports"], ["18080:9202"])
+            self.assertIn("TECHPULSE_LISTEN_PORT=9202", parsed_b["services"]["techpulse-os"]["environment"])
+            self.assertIn("HOST_URL=http://127.0.0.1:18080", parsed_b["services"]["techpulse-os"]["environment"])
+            self.assertEqual(parsed_b["services"]["techpulse-os"]["volumes"], ["techpulse_b_data:/app/data"])
+            self.assertEqual(parsed_b["volumes"], {"techpulse_b_data": {"driver": "local"}})
 
         for model, env in ((model_a, env_a), (model_b, env_b)):
             self.assertNotIn("TECHPULSE_AUTH_SECURITY_ACCEPTED", model)
@@ -695,7 +700,11 @@ class DeploymentConfigTests(unittest.TestCase):
                 self.assertNotIn("8000", line)
 
         compose = (REPO_ROOT / "docker-compose.yml").read_text(encoding="utf-8")
-        self.assertIn('"${PORT:-8000}:${TECHPULSE_LISTEN_PORT:-8000}"', compose)
+        self.assertIn('"${TECHPULSE_BIND_HOST:-127.0.0.1}:${PORT:-8000}:${TECHPULSE_LISTEN_PORT:-8000}"', compose)
+        self.assertIn("cap_drop:\n      - ALL", compose)
+        self.assertIn("no-new-privileges:true", compose)
+        self.assertIn("mem_limit: 1g", compose)
+        self.assertIn("cpus: 2.0", compose)
         self.assertIn("${TECHPULSE_DATA_DIR:-techpulse_data}:/app/data", compose)
         self.assertNotIn("http://localhost:8000", compose)
         self.assertIn("TECHPULSE_AUTH_SECURITY_ACCEPTED=${TECHPULSE_AUTH_SECURITY_ACCEPTED:-false}", compose)
@@ -732,9 +741,18 @@ class DeploymentConfigTests(unittest.TestCase):
             REPO_ROOT / "DEPLOYMENT.md",
             REPO_ROOT / "README.md",
         ]
+        binary_exts = {
+            ".woff2", ".woff", ".ttf", ".otf",
+            ".png", ".jpg", ".jpeg", ".gif", ".webp", ".ico",
+            ".mp3", ".wav",
+        }
         for folder in (REPO_ROOT / "src", REPO_ROOT / "static"):
             for path in sorted(folder.rglob("*")):
-                if path.is_file() and "__pycache__" not in path.parts:
+                if (
+                    path.is_file()
+                    and "__pycache__" not in path.parts
+                    and path.suffix.lower() not in binary_exts
+                ):
                     scan_targets.append(path)
 
         for target in scan_targets:

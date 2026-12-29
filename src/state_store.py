@@ -1106,6 +1106,131 @@ class StateStore:
         with self._transaction():
             self._db.execute("DELETE FROM lifecycle_leases WHERE lease_id=?", (_id(lease_id),))
 
+    def next_main_audio_version(self, episode_id):
+        """Return next monotonic integer version (e.g. 2 after v1) for main-audio:{episode_id}:v<N>."""
+        episode_id = _id(episode_id)
+        prefix = f"main-audio:{episode_id}:v"
+        rows = self._db.execute(
+            "SELECT artifact_id FROM artifacts WHERE artifact_id GLOB ?",
+            (f"{prefix}[0-9]*",),
+        ).fetchall()
+        max_ver = 0
+        for (aid,) in rows:
+            if isinstance(aid, str) and aid.startswith(prefix):
+                tail = aid[len(prefix):]
+                if tail.isdecimal():
+                    max_ver = max(max_ver, int(tail))
+        return max_ver + 1 if max_ver >= 1 else 1
+
+    def swap_episode_main_audio_atomic(
+        self,
+        episode_id,
+        *,
+        new_audio_artifact_id,
+        audio_meta,
+        cue_contract,
+        chapters,
+        voiceover,
+    ):
+        """Atomically swap a managed episode's main_audio artifact, cue_contract, chapters, and voiceover."""
+        episode_id = _id(episode_id)
+        new_aid = _id(new_audio_artifact_id)
+        if not isinstance(audio_meta, dict) or not isinstance(cue_contract, dict) or not isinstance(voiceover, dict):
+            raise ValueError("audio_meta, cue_contract, and voiceover must be dicts")
+        if not isinstance(chapters, list):
+            raise ValueError("chapters must be a list")
+        if self.read_artifact(new_aid) is None:
+            raise StoreIntegrityError("new main_audio artifact unavailable")
+        kind_row = self._db.execute(
+            "SELECT kind FROM artifacts WHERE artifact_id = ?",
+            (new_aid,),
+        ).fetchone()
+        if kind_row is None or kind_row[0] != "main_audio":
+            raise StoreIntegrityError("replacement artifact is not main_audio")
+
+        with self._transaction():
+            if self.schema_version() >= 4 and self._db.execute(
+                "SELECT 1 FROM lifecycle_episode_status WHERE episode_id = ? AND status = 'retired'",
+                (episode_id,),
+            ).fetchone() is not None:
+                raise StoreIntegrityError("retired episode cannot be revoiced")
+            ep_row = self._db.execute(
+                "SELECT metadata_json FROM episodes WHERE episode_id = ?",
+                (episode_id,),
+            ).fetchone()
+            if ep_row is None:
+                raise StoreIntegrityError("managed episode is unknown")
+            metadata = _read_json_object(ep_row[0])
+            existing_rows = self._db.execute(
+                "SELECT ea.artifact_id, a.kind FROM episode_artifacts ea "
+                "JOIN artifacts a ON a.artifact_id = ea.artifact_id "
+                "WHERE ea.episode_id = ? ORDER BY ea.position",
+                (episode_id,),
+            ).fetchall()
+            if not existing_rows:
+                raise StoreIntegrityError("published episode has no evidence")
+
+            new_artifact_ids = []
+            superseded_audio_ids = []
+            inserted_audio = False
+            for aid, kind in existing_rows:
+                if kind == "main_audio":
+                    if aid != new_aid:
+                        superseded_audio_ids.append(aid)
+                    if not inserted_audio:
+                        new_artifact_ids.append(new_aid)
+                        inserted_audio = True
+                else:
+                    new_artifact_ids.append(aid)
+            if not inserted_audio:
+                new_artifact_ids.append(new_aid)
+            if len(set(new_artifact_ids)) != len(new_artifact_ids):
+                raise StoreIntegrityError("duplicate episode artifact binding")
+
+            updated_meta = dict(metadata)
+            updated_meta["audio"] = dict(audio_meta)
+            updated_meta["cue_contract"] = dict(cue_contract)
+            updated_meta["chapters"] = list(chapters)
+            updated_meta["voiceover"] = dict(voiceover)
+            encoded_meta = _json_object(updated_meta)
+
+            self._db.execute(
+                "UPDATE episodes SET metadata_json = ? WHERE episode_id = ?",
+                (encoded_meta, episode_id),
+            )
+            self._db.execute(
+                "DELETE FROM episode_artifacts WHERE episode_id = ?",
+                (episode_id,),
+            )
+            self._db.executemany(
+                "INSERT INTO episode_artifacts (episode_id, artifact_id, position) VALUES (?, ?, ?)",
+                ((episode_id, item, pos) for pos, item in enumerate(new_artifact_ids)),
+            )
+            for old_aid in superseded_audio_ids:
+                ref_count = self._db.execute(
+                    "SELECT COUNT(*) FROM episode_artifacts WHERE artifact_id = ?",
+                    (old_aid,),
+                ).fetchone()[0]
+                lease_count = (
+                    self._db.execute(
+                        "SELECT COUNT(*) FROM lifecycle_leases WHERE artifact_id = ?",
+                        (old_aid,),
+                    ).fetchone()[0]
+                    if self.schema_version() >= 4
+                    else 0
+                )
+                tomb_count = (
+                    self._db.execute(
+                        "SELECT COUNT(*) FROM lifecycle_tombstones WHERE artifact_id = ?",
+                        (old_aid,),
+                    ).fetchone()[0]
+                    if self.schema_version() >= 4
+                    else 0
+                )
+                if ref_count == 0 and lease_count == 0 and tomb_count == 0:
+                    self._db.execute("DELETE FROM artifacts WHERE artifact_id = ?", (old_aid,))
+        return {"metadata": updated_meta, "artifacts": new_artifact_ids}
+
     def plan_lifecycle_retirement(self, episode_id):
         """Commit one exact media tombstone and visibility change with required audit."""
         episode_id = _id(episode_id)

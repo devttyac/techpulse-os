@@ -1,24 +1,25 @@
-# Optional Linux Docker Compose override for routing TechPulse OS chat calls
-# through host-local devttyac/llm-keygate (127.0.0.1:4195).
+# Zero-Secret Linux Docker Compose override for routing 100% of TechPulse OS
+# LLM, Chat, Studio Voiceover script, and Gemini 3.8 Flash TTS calls through
+# host-local devttyac/llm-keygate (127.0.0.1:4195).
 #
-# Usage (from repository root on Linux):
+# Host provisioning (run once as root on Linux):
+#   sudo ./deploy/llm-keygate/provision-linux-host.sh
+#
+# Launch (from repository root on Linux, with zero API keys in .env):
 #   docker compose -f docker-compose.yml -f docker-compose.keygate.yml up -d --build
 #
-# Security defaults & trade-offs:
+# Security defaults & invariants:
 # - Uses network_mode: host because llm-keygate binds strictly to host loopback
 #   (127.0.0.1:4195) and rejects non-loopback Host headers.
 # - Resets inherited port mappings with `ports: !reset []` (Compose v2.24.4+).
-# - Binds uvicorn strictly to TECHPULSE_LISTEN_HOST=127.0.0.1 by default so
-#   only a local reverse proxy/tunnel reaches TECHPULSE_LISTEN_PORT (default 8000).
-# - Enables llm-keygate v1.4.0 per-caller Bearer auth by default via a read-only
-#   regular token file (enforced st_mode & 0o027 == 0, e.g. 0400/0440/0600/0640;
-#   group-writable or world-accessible files fail closed). Provision it on the
-#   host with scripts/enroll-caller.sh. A caller token file is mandatory
-#   whenever a keygate provider URL is configured (empty/missing token fails
-#   closed with keygate_caller_token_required).
-# - Leave GEMINI_API_KEY and OPENROUTER_API_KEY empty in the container environment
-#   so raw provider keys never enter the container. (Legacy google-genai synthesis
-#   in src/synthesizer.py has no Gemini credential while GEMINI_API_KEY is blank.)
+# - Binds uvicorn strictly to TECHPULSE_LISTEN_HOST=127.0.0.1 on
+#   TECHPULSE_LISTEN_PORT=8088 by default so only a local reverse proxy/tunnel
+#   reaches TechPulse OS.
+# - Mounts /etc/llm-keygate/callers/techpulse.token (0640 keygate:1000 matching
+#   Dockerfile USER app UID/GID 1000, non-symlink) read-only into
+#   /run/secrets/techpulse.token for per-caller Bearer auth.
+# - Forces GEMINI_API_KEY and OPENROUTER_API_KEY blank so raw upstream keys never
+#   enter .env, container environment, or SQLite.
 
 services:
   techpulse-os:
@@ -28,9 +29,10 @@ services:
       - GEMINI_API_KEY=
       - OPENROUTER_API_KEY=
       - TECHPULSE_LISTEN_HOST=${TECHPULSE_LISTEN_HOST:-127.0.0.1}
+      - TECHPULSE_LISTEN_PORT=${TECHPULSE_LISTEN_PORT:-8088}
       - TECHPULSE_LLM_KEYGATE_ENABLED=${TECHPULSE_LLM_KEYGATE_ENABLED:-1}
-      - TECHPULSE_LLM_KEYGATE_GEMINI_URL=${TECHPULSE_LLM_KEYGATE_GEMINI_URL:-http://127.0.0.1:4195/v1/techpulse/gemini-stream?alt=sse}
-      - TECHPULSE_LLM_KEYGATE_OPENROUTER_URL=${TECHPULSE_LLM_KEYGATE_OPENROUTER_URL:-http://127.0.0.1:4195/v1/techpulse/openrouter}
-      - TECHPULSE_LLM_KEYGATE_CALLER_TOKEN_FILE=${TECHPULSE_LLM_KEYGATE_CALLER_TOKEN_FILE-/run/secrets/llm_keygate_caller.token}
+      - TECHPULSE_GEMINI_KEYGATE_URL=${TECHPULSE_GEMINI_KEYGATE_URL:-http://127.0.0.1:4195/v1/techpulse/gemini-stream?alt=sse}
+      - TECHPULSE_OPENROUTER_KEYGATE_URL=${TECHPULSE_OPENROUTER_KEYGATE_URL:-http://127.0.0.1:4195/v1/techpulse/openrouter}
+      - TECHPULSE_KEYGATE_CALLER_TOKEN_FILE=${TECHPULSE_KEYGATE_CALLER_TOKEN_FILE-/run/secrets/techpulse.token}
     volumes:
-      - ${TECHPULSE_LLM_KEYGATE_CALLER_TOKEN_HOST_PATH:-/etc/llm-keygate/callers/techpulse.token}:/run/secrets/llm_keygate_caller.token:ro
+      - ${TECHPULSE_KEYGATE_CALLER_TOKEN_HOST_PATH:-/etc/llm-keygate/callers/techpulse.token}:/run/secrets/techpulse.token:ro

@@ -359,7 +359,10 @@ class PipelineAuditTests(unittest.IsolatedAsyncioTestCase):
                         config={**config, "max_episodes_retained": 30}, expected_revision=1))
         self.assertEqual(failure.exception.status_code, 503)
         self.assertEqual(SettingsService(self.root).read()["revision"], 1)
-        self.assertEqual(SettingsService(self.root).read()["config"], config)
+        self.assertEqual(
+            SettingsService(self.root).read()["config"],
+            {**config, "studio_voice_male": "Puck", "studio_voice_female": "Kore"},
+        )
         rows = self.rows("audit.jsonl")
         self.assertEqual([r["action"] for r in rows], ["settings_cleanup"])
         self.assertEqual(rows[0]["outcome"], "handler_failed")

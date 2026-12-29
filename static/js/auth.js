@@ -1,5 +1,6 @@
 /**
- * TechPulse OS — Sole-Admin Session Auth, Bootstrap, MFA & Transport Warning (TP24, TP40)
+ * TechPulse OS — Sole-Admin Session Auth, First-Boot Welcome Setup, MFA & Transport Warning
+ * (TP24, TP40)
  * Uses cookie-backed sessions (credentials: 'same-origin') and in-memory CSRF tokens only.
  * Never persists session tokens, CSRF tokens, MFA secrets, or recovery codes in Web Storage.
  */
@@ -38,7 +39,7 @@
     const list = el('auth-mfa-recovery-codes-list');
     if (list) {
       if (typeof list.replaceChildren === 'function') list.replaceChildren();
-      else list.innerHTML = '';
+      else list.textContent = '';
     }
     show('auth-mfa-recovery-codes-panel', false);
   }
@@ -58,6 +59,23 @@
     ]) {
       clearValue(id);
     }
+  }
+
+  function isBootstrapTokenRequired(snapshot) {
+    if (!snapshot || typeof snapshot !== 'object') return true;
+    if (snapshot.bootstrap_token_required === false) return false;
+    if (snapshot.bootstrap_state && snapshot.bootstrap_state.bootstrap_token_required === false) return false;
+    return true;
+  }
+
+  function isWelcomeSetupOpen(snapshot) {
+    if (!snapshot || typeof snapshot !== 'object') return false;
+    if (snapshot.setup_open !== true || snapshot.authenticated === true) return false;
+    if (snapshot.account_present === false) return true;
+    if (snapshot.bootstrap_state && snapshot.bootstrap_state.account_present === false && snapshot.account_configured !== true) {
+      return true;
+    }
+    return false;
   }
 
   async function readJsonSafe(res) {
@@ -152,14 +170,16 @@
     const acceptanceActive = lastStatus.security_acceptance_active === true;
     const authenticated = lastStatus.authenticated === true;
     const setupOpen = lastStatus.setup_open === true;
-    const accountConfigured = lastStatus.account_configured === true;
+    const accountConfigured = lastStatus.account_configured === true || lastStatus.account_present === true;
+    const tokenRequired = isBootstrapTokenRequired(lastStatus);
+    show('auth-setup-bootstrap-row', tokenRequired);
 
     if (!acceptanceActive) {
       setText('auth-status-badge', 'Auth Pending');
     } else if (authenticated) {
       setText('auth-status-badge', 'Admin: ' + (lastStatus.username || 'Signed In'));
     } else if (setupOpen) {
-      setText('auth-status-badge', 'Setup Open');
+      setText('auth-status-badge', 'Create Admin');
     } else if (accountConfigured) {
       setText('auth-status-badge', 'Sign In');
     } else {
@@ -167,6 +187,7 @@
     }
 
     if (authenticated) {
+      setText('auth-modal-title', 'Sole-Admin Authentication & MFA');
       show('auth-setup-panel', false);
       show('auth-login-panel', false);
       show('auth-session-panel', true);
@@ -189,14 +210,18 @@
 
     show('auth-session-panel', false);
     if (setupOpen) {
+      setText('auth-modal-title', 'Welcome to TechPulse OS — Create Admin Account');
+      setText('auth-setup-heading', 'Create Admin Account');
       show('auth-setup-panel', true);
       show('auth-login-panel', false);
       setText('auth-modal-status', '');
     } else if (accountConfigured) {
+      setText('auth-modal-title', 'Sole-Admin Sign In');
       show('auth-setup-panel', false);
       show('auth-login-panel', true);
       setText('auth-modal-status', '');
     } else {
+      setText('auth-modal-title', 'Sole-Admin Authentication & MFA');
       show('auth-setup-panel', false);
       show('auth-login-panel', false);
       const bs = lastStatus.bootstrap_state || {};
@@ -249,18 +274,26 @@
     if (event && typeof event.preventDefault === 'function') event.preventDefault();
     const username = (el('auth-setup-username') && el('auth-setup-username').value || '').trim();
     const password = (el('auth-setup-password') && el('auth-setup-password').value) || '';
-    const bootstrapToken = (el('auth-setup-bootstrap-token') && el('auth-setup-bootstrap-token').value || '').trim();
+    const tokenRequired = isBootstrapTokenRequired(lastStatus);
+    const bootstrapToken = tokenRequired
+      ? ((el('auth-setup-bootstrap-token') && el('auth-setup-bootstrap-token').value) || '').trim()
+      : '';
 
-    if (!username || !password || !bootstrapToken) {
-      setText('auth-setup-status', 'Username, password, and one-use bootstrap token are required.');
+    if (!username || !password || (tokenRequired && !bootstrapToken)) {
+      setText(
+        'auth-setup-status',
+        tokenRequired
+          ? 'Username, password, and one-use bootstrap token are required.'
+          : 'Admin username and password are required.'
+      );
       return { ok: false, reason: 'validation_error' };
     }
 
-    setText('auth-setup-status', 'Completing bootstrap setup...');
+    setText('auth-setup-status', 'Creating admin account...');
     try {
       const res = await authFetch('/auth/setup', {
         method: 'POST',
-        body: JSON.stringify({ username, password, bootstrap_token: bootstrapToken }),
+        body: JSON.stringify({ username, password, bootstrap_token: tokenRequired ? bootstrapToken : '' }),
       });
       const body = await readJsonSafe(res);
       if (!res.ok) {
@@ -279,11 +312,11 @@
         setText('auth-transport-warning', body.transport_warning);
         show('auth-transport-warning', true);
       }
-      setText('auth-setup-status', 'Bootstrap complete. Signed in as ' + (body.username || username) + '.');
+      setText('auth-setup-status', 'Admin account created. Signed in as ' + (body.username || username) + '.');
       await refreshAuthStatus();
       return { ok: true, data: body };
     } catch (e) {
-      setText('auth-setup-status', 'Bootstrap request failed.');
+      setText('auth-setup-status', 'Admin setup request failed.');
       return { ok: false, reason: 'network_error' };
     }
   }
@@ -429,7 +462,7 @@
       const codes = body && Array.isArray(body.recovery_codes) ? body.recovery_codes : [];
       if (list && global.document) {
         if (typeof list.replaceChildren === 'function') list.replaceChildren();
-        else list.innerHTML = '';
+        else list.textContent = '';
         codes.forEach((code) => {
           const li = global.document.createElement('li');
           li.textContent = String(code);
@@ -534,7 +567,7 @@
     }
     setText('auth-status-badge', 'Sign In');
     show('auth-session-panel', false);
-    if (lastStatus && lastStatus.account_configured) {
+    if (lastStatus && (lastStatus.account_configured || lastStatus.account_present)) {
       show('auth-login-panel', true);
     }
     setText('auth-login-status', 'Session expired or unauthorized. Sign in again; unsent form inputs remain preserved.');
@@ -582,17 +615,38 @@
     }
   }
 
-  function initAuth() {
+  function applyInitialAuthStatus(snapshot, opts = {}) {
     bindHandlers();
-    return refreshAuthStatus();
+    if (!snapshot || typeof snapshot !== 'object') return null;
+    renderAuthStatus(snapshot);
+    if (isWelcomeSetupOpen(snapshot) && opts.autoOpenWelcomeSetup !== false) {
+      showAuthDialog({
+        initialFocusEl: el('auth-setup-username') || el('auth-modal-close'),
+      });
+    }
+    return lastStatus;
+  }
+
+  async function initAuth(opts = {}) {
+    bindHandlers();
+    const snapshot = await refreshAuthStatus();
+    if (isWelcomeSetupOpen(snapshot) && opts.autoOpenWelcomeSetup !== false) {
+      showAuthDialog({
+        initialFocusEl: el('auth-setup-username') || el('auth-modal-close'),
+      });
+    }
+    return snapshot;
   }
 
   const TechPulse = global.TechPulse || {};
   TechPulse.auth = {
     initAuth,
+    applyInitialAuthStatus,
     refreshAuthStatus,
     getCsrfToken,
     isSessionAuthActive,
+    isBootstrapTokenRequired,
+    isWelcomeSetupOpen,
     handleUnauthorized,
     openAuthModal,
     closeAuthModal,

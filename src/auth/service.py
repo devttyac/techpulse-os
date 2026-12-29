@@ -33,6 +33,7 @@ from src.auth.contracts import (
     TransportPolicy,
 )
 from src.auth.crypto import (
+    MFA_KEY_FILE_ENV_VAR,
     MfaCryptoError,
     MfaKeyError,
     build_otpauth_uri,
@@ -43,8 +44,10 @@ from src.auth.crypto import (
     generate_recovery_codes,
     generate_totp_secret,
     hash_password,
+    is_homelab_auto_auth_enabled,
     load_mfa_encryption_key,
     recovery_code_verifier,
+    resolve_bootstrap_token_from_env,
     sha256_hex,
     token_verifier,
     verify_password,
@@ -621,6 +624,15 @@ def is_security_acceptance_active(environ: Optional[Mapping[str, str]] = None) -
     return env.get("TECHPULSE_AUTH_SECURITY_ACCEPTED", "").strip().lower() in ("1", "true")
 
 
+def is_homelab_first_user_claim_mode(environ: Optional[Mapping[str, str]] = None) -> bool:
+    """Return True when homelab opt-in mode has no bootstrap token configured (tokenless first-user claim)."""
+    env = os.environ if environ is None else environ
+    if not is_homelab_auto_auth_enabled(env):
+        return False
+    tok, err = resolve_bootstrap_token_from_env(env)
+    return tok is None and err is None
+
+
 def _compute_csrf_token(csrf_salt_hex: str, session_token: str) -> str:
     return hmac.new(
         bytes.fromhex(csrf_salt_hex),
@@ -826,9 +838,42 @@ class AdminAuthService:
             db.close()
         return self.bootstrap_state(environ=environ)
 
+    def ensure_homelab_bootstrap_ready(
+        self,
+        *,
+        now_epoch: Optional[float] = None,
+        environ: Optional[Mapping[str, str]] = None,
+    ) -> BootstrapState:
+        """Idempotently auto-initialize fresh_open marker and 0600 mfa_encryption.key in homelab opt-in mode."""
+        env = os.environ if environ is None else environ
+        if not is_homelab_auto_auth_enabled(env):
+            return self.bootstrap_state(environ=env)
+        self._assert_safe_paths(require_db=False)
+        if not self.db_path.exists() and not self.db_path.is_symlink():
+            self.initialize_fresh_marker(now_epoch=now_epoch, environ=env)
+        has_explicit_mfa = bool(
+            str(env.get("TECHPULSE_MFA_ENCRYPTION_KEY", "") or "").strip()
+            or str(env.get(MFA_KEY_FILE_ENV_VAR, "") or "").strip()
+        )
+        if not has_explicit_mfa:
+            mfa_already_enabled = False
+            if self.db_path.exists() and not self.db_path.is_symlink():
+                try:
+                    with self._open_db() as db:
+                        row = db.execute("SELECT enabled FROM mfa_state WHERE id = 1").fetchone()
+                        mfa_already_enabled = bool(row and row[0])
+                except AuthIntegrityError:
+                    mfa_already_enabled = True
+            if not mfa_already_enabled:
+                load_mfa_encryption_key(env, storage_root=self.root, allow_auto_create=True)
+        return self.bootstrap_state(environ=env)
+
     def bootstrap_state(self, *, environ: Optional[Mapping[str, str]] = None) -> BootstrapState:
         env = os.environ if environ is None else environ
-        token_ok = bool(env.get("TECHPULSE_BOOTSTRAP_TOKEN", "").strip())
+        resolved_token, token_err = resolve_bootstrap_token_from_env(env)
+        token_ok = bool(resolved_token) and token_err is None
+        tokenless_ok = is_homelab_first_user_claim_mode(env)
+        token_required = not tokenless_ok
         if not self.db_path.exists() and not self.db_path.is_symlink():
             return BootstrapState(
                 marker_present=False,
@@ -836,18 +881,20 @@ class AdminAuthService:
                 account_present=False,
                 setup_open=False,
                 bootstrap_token_configured=token_ok,
+                bootstrap_token_required=token_required,
             )
         try:
             with self._open_db() as db:
                 state = db.execute("SELECT state FROM bootstrap_marker WHERE id = 1").fetchone()[0]
                 acct = db.execute("SELECT 1 FROM admin_account WHERE id = 1").fetchone() is not None
-                setup_open = state == "fresh_open" and not acct and token_ok
+                setup_open = state == "fresh_open" and not acct and (token_ok or tokenless_ok)
                 return BootstrapState(
                     marker_present=True,
                     marker_state=state,
                     account_present=acct,
                     setup_open=setup_open,
                     bootstrap_token_configured=token_ok,
+                    bootstrap_token_required=token_required,
                 )
         except AuthIntegrityError:
             return BootstrapState(
@@ -856,6 +903,7 @@ class AdminAuthService:
                 account_present=False,
                 setup_open=False,
                 bootstrap_token_configured=token_ok,
+                bootstrap_token_required=token_required,
             )
 
     def _issue_session_locked(
@@ -904,13 +952,13 @@ class AdminAuthService:
         self,
         username: str,
         password: str,
-        bootstrap_token: str,
+        bootstrap_token: Optional[str] = "",
         *,
         client_ip: str = "unknown",
         now_epoch: Optional[float] = None,
         environ: Optional[Mapping[str, str]] = None,
     ) -> AuthOutcome:
-        """Atomically verify durable marker + one-use token, create sole admin, and close setup."""
+        """Atomically verify durable marker + one-use token (or homelab first-user claim), create sole admin, and close setup."""
         env = os.environ if environ is None else environ
         now = time.time() if now_epoch is None else float(now_epoch)
         now_utc = _utc_iso(now)
@@ -928,8 +976,11 @@ class AdminAuthService:
         ):
             raise AuthValidationError("password must be 8-1024 non-whitespace characters")
 
-        expected_token = env.get("TECHPULSE_BOOTSTRAP_TOKEN", "").strip()
-        if not expected_token:
+        expected_token, token_err = resolve_bootstrap_token_from_env(env)
+        if token_err is not None:
+            return AuthOutcome(ok=False, status="blocked", reason=token_err)
+        tokenless_ok = is_homelab_first_user_claim_mode(env)
+        if not expected_token and not tokenless_ok:
             return AuthOutcome(ok=False, status="blocked", reason="bootstrap_token_unconfigured")
 
         with self._open_db() as db:
@@ -941,28 +992,35 @@ class AdminAuthService:
             if self._is_rate_limited(db, boot_buckets, MAX_FAILED_ATTEMPTS, now):
                 return AuthOutcome(ok=False, status="rate_limited", reason="rate_limited")
 
-            if not isinstance(bootstrap_token, str) or not constant_time_equals(bootstrap_token.strip(), expected_token):
-                db.execute("BEGIN IMMEDIATE")
-                self._record_rate_failure(db, boot_buckets, now)
-                self._insert_audit_event(
-                    db,
-                    OperationEvent.build(
-                        "auth",
-                        f"auth-bootstrap-{generate_opaque_token(16)}",
-                        "result",
-                        {
-                            "control_key": "admin_bootstrap",
-                            "outcome": "rejected",
-                            "reason": "token_invalid",
-                        },
-                        component="auth",
-                    ),
-                )
-                db.commit()
-                return AuthOutcome(ok=False, status="rejected", reason="invalid_bootstrap_token")
+            if expected_token:
+                if not isinstance(bootstrap_token, str) or not constant_time_equals(bootstrap_token.strip(), expected_token):
+                    db.execute("BEGIN IMMEDIATE")
+                    self._record_rate_failure(db, boot_buckets, now)
+                    self._insert_audit_event(
+                        db,
+                        OperationEvent.build(
+                            "auth",
+                            f"auth-bootstrap-{generate_opaque_token(16)}",
+                            "result",
+                            {
+                                "control_key": "admin_bootstrap",
+                                "outcome": "rejected",
+                                "reason": "token_invalid",
+                            },
+                            component="auth",
+                        ),
+                    )
+                    db.commit()
+                    return AuthOutcome(ok=False, status="rejected", reason="invalid_bootstrap_token")
+                token_digest = sha256_hex(expected_token)
+            else:
+                # Homelab first-user tokenless claim: allow empty/omitted bootstrap_token ONLY while unclaimed.
+                submitted_tok = "" if bootstrap_token is None else (bootstrap_token.strip() if isinstance(bootstrap_token, str) else None)
+                if submitted_tok is None or submitted_tok != "":
+                    return AuthOutcome(ok=False, status="rejected", reason="invalid_bootstrap_token")
+                token_digest = sha256_hex(f"homelab-first-user:{norm_username}:{now_utc}")
 
             pw_hash = hash_password(password)
-            token_digest = sha256_hex(expected_token)
 
             db.execute("BEGIN IMMEDIATE")
             try:
@@ -1106,7 +1164,7 @@ class AdminAuthService:
 
             if mfa_enabled:
                 try:
-                    mfa_key = load_mfa_encryption_key(env)
+                    mfa_key = load_mfa_encryption_key(env, storage_root=self.root, allow_auto_create=False)
                     envelope = json.loads(mfa_row[1])
                     seed_b32 = decrypt_mfa_seed(
                         envelope, key=mfa_key, account_id=stored_user, purpose="totp_seed", version=1
@@ -1551,8 +1609,20 @@ class AdminAuthService:
             return AuthOutcome(ok=False, status="rejected", reason="session_invalid")
         session_rec, _ = validated
 
+        already_enabled = False
         try:
-            mfa_key = load_mfa_encryption_key(env)
+            with self._open_db() as db_probe:
+                probe_row = db_probe.execute("SELECT enabled FROM mfa_state WHERE id = 1").fetchone()
+                already_enabled = bool(probe_row and probe_row[0])
+        except AuthIntegrityError:
+            already_enabled = True
+
+        try:
+            mfa_key = load_mfa_encryption_key(
+                env,
+                storage_root=self.root,
+                allow_auto_create=not already_enabled,
+            )
         except MfaKeyError:
             return AuthOutcome(ok=False, status="blocked", reason="mfa_encryption_key_unavailable")
 
@@ -1686,7 +1756,7 @@ class AdminAuthService:
         session_rec, _ = validated
 
         try:
-            mfa_key = load_mfa_encryption_key(env)
+            mfa_key = load_mfa_encryption_key(env, storage_root=self.root, allow_auto_create=False)
         except MfaKeyError:
             return AuthOutcome(ok=False, status="blocked", reason="mfa_encryption_key_unavailable")
 
@@ -1832,7 +1902,7 @@ class AdminAuthService:
         session_rec, _ = validated
 
         try:
-            mfa_key = load_mfa_encryption_key(env)
+            mfa_key = load_mfa_encryption_key(env, storage_root=self.root, allow_auto_create=False)
         except MfaKeyError:
             return AuthOutcome(ok=False, status="blocked", reason="mfa_encryption_key_unavailable", mfa_enabled=True)
 
@@ -2062,11 +2132,6 @@ class AdminAuthService:
         env = os.environ if environ is None else environ
         if not self.db_path.exists():
             return None
-        try:
-            load_mfa_encryption_key(env)
-            key_ok = True
-        except MfaKeyError:
-            key_ok = False
         with self._open_db() as db:
             mfa = db.execute(
                 "SELECT enabled, pending_seed_envelope_json, last_accepted_step, updated_at_utc "
@@ -2075,14 +2140,23 @@ class AdminAuthService:
             if mfa is None:
                 return None
             rem = db.execute("SELECT COUNT(*) FROM recovery_codes WHERE used_at_utc IS NULL").fetchone()[0]
-            return MfaState(
-                enabled=bool(mfa[0]),
-                pending_enrollment=mfa[1] is not None,
-                last_accepted_step=mfa[2],
-                recovery_codes_remaining=rem,
-                encryption_key_configured=key_ok,
-                updated_at_utc=mfa[3],
+        try:
+            load_mfa_encryption_key(
+                env,
+                storage_root=self.root,
+                allow_auto_create=not bool(mfa[0]),
             )
+            key_ok = True
+        except MfaKeyError:
+            key_ok = False
+        return MfaState(
+            enabled=bool(mfa[0]),
+            pending_enrollment=mfa[1] is not None,
+            last_accepted_step=mfa[2],
+            recovery_codes_remaining=rem,
+            encryption_key_configured=key_ok,
+            updated_at_utc=mfa[3],
+        )
 
     def audit_events(self) -> list[Dict[str, Any]]:
         with self._open_db() as db:
