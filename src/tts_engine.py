@@ -354,8 +354,22 @@ async def _run_audio_cleanup(operation, deadline: float) -> bool:
     return cancelled
 
 
-async def _concat_mp3(segment_paths: list[str], output_path: str, deadline: float) -> None:
-    """Concatenate generated local basenames via FFmpeg; never copy raw streams."""
+async def _concat_mp3(
+    segment_paths: list[str],
+    output_path: str,
+    deadline: float,
+    *,
+    trailing_silence_seconds: float = 0.0,
+) -> None:
+    """Concatenate and cleanly re-encode local MP3 basenames via FFmpeg (never raw stream copy)."""
+    if (
+        isinstance(trailing_silence_seconds, bool)
+        or not isinstance(trailing_silence_seconds, (int, float))
+        or not math.isfinite(trailing_silence_seconds)
+        or not (0.0 <= float(trailing_silence_seconds) <= 5.0)
+    ):
+        raise ValueError('trailing_silence_seconds must be a finite number in [0.0, 5.0]')
+    pad_dur = round(float(trailing_silence_seconds), 3)
     output = Path(output_path).absolute()
     staging = output.parent
     safe_name = re.compile(r'[A-Za-z0-9_-]+\.(?:mp3|txt)')
@@ -373,9 +387,17 @@ async def _concat_mp3(segment_paths: list[str], output_path: str, deadline: floa
         work_deadline = deadline - AUDIO_CLEANUP_RESERVE_SECONDS
         if asyncio.get_running_loop().time() >= work_deadline:
             raise TimeoutError('Audio deadline exhausted')
-        spawn = asyncio.create_task(asyncio.create_subprocess_exec(
+        ffmpeg_cmd = [
             'ffmpeg', '-y', '-f', 'concat', '-safe', '1', '-i', Path(list_path).name,
-            '-c', 'copy', output.name, cwd=str(staging),
+        ]
+        if pad_dur > 0.0:
+            ffmpeg_cmd.extend(['-af', f'apad=pad_dur={pad_dur:.2f}'])
+        ffmpeg_cmd.extend([
+            '-vn', '-codec:a', 'libmp3lame', '-b:a', '128k', '-ar', '24000', '-ac', '1',
+            '-f', 'mp3', output.name,
+        ])
+        spawn = asyncio.create_task(asyncio.create_subprocess_exec(
+            *ffmpeg_cmd, cwd=str(staging),
             stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.DEVNULL,
             pass_fds=_run_lock_pass_fds()))
         process = await _await_audio_task(spawn, work_deadline)
