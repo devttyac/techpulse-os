@@ -1254,7 +1254,7 @@ class HomelabAuthProvidersAndWorkbenchBackendTests(unittest.TestCase):
         def _ok_handler(_req: httpx.Request) -> httpx.Response:
             return httpx.Response(
                 200,
-                json={"candidates": [{"content": {"parts": [{"text": "SPIFFE uses short-lived SVIDs."}]}}]},
+                json={"candidates": [{"content": {"parts": [{"text": "SPIFFE uses short-lived SVIDs [1]."}]}}]},
             )
 
         with patch(
