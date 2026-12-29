@@ -879,6 +879,222 @@ class DialogueAndTTSSynthesisTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(seen_user_contents[0].count("</untrusted_article_evidence>"), 1)
         self.assertIn("Previous Chapter Topic:", seen_user_contents[0])
 
+    async def test_concat_mp3_libmp3lame_reencode_and_chapter_breath_pause(self):
+        import asyncio
+        from types import SimpleNamespace
+
+        from src.generation.studio_voiceover import CHAPTER_TRAILING_SILENCE_SECONDS
+        from src.tts_engine import _concat_mp3, get_audio_duration_seconds
+
+        self.assertEqual(CHAPTER_TRAILING_SILENCE_SECONDS, 0.85)
+
+        async def _done():
+            return b"", b""
+
+        # 1. _concat_mp3 re-encodes via libmp3lame (never '-c copy') and supports trailing_silence_seconds.
+        seen_concat_cmds: list[tuple[str, ...]] = []
+        with tempfile.TemporaryDirectory(prefix="tp-concat-lame-") as tmp:
+            root = Path(tmp)
+            s0 = root / "seg-0.mp3"
+            s1 = root / "seg-1.mp3"
+            s0.write_bytes(b"ID3" + b"\x00" * 64)
+            s1.write_bytes(b"ID3" + b"\x00" * 64)
+
+            async def _fake_spawn(*cmd, cwd=None, **_kw):
+                seen_concat_cmds.append(tuple(cmd))
+                Path(cwd, cmd[-1]).write_bytes(b"ID3" + b"\x00" * 128)
+                return SimpleNamespace(returncode=0, communicate=_done, wait=_done, kill=lambda: None)
+
+            with patch("src.tts_engine.asyncio.create_subprocess_exec", side_effect=_fake_spawn):
+                deadline = asyncio.get_running_loop().time() + 30.0
+                await _concat_mp3([str(s0), str(s1)], str(root / "out0.mp3"), deadline)
+                await _concat_mp3(
+                    [str(s0), str(s1)],
+                    str(root / "out1.mp3"),
+                    deadline,
+                    trailing_silence_seconds=CHAPTER_TRAILING_SILENCE_SECONDS,
+                )
+
+            for bad_pad in (-0.1, 5.1, True, float("nan")):
+                with self.assertRaises(ValueError):
+                    await _concat_mp3(
+                        [str(s0), str(s1)],
+                        str(root / "bad.mp3"),
+                        asyncio.get_running_loop().time() + 30.0,
+                        trailing_silence_seconds=bad_pad,
+                    )
+
+        self.assertEqual(len(seen_concat_cmds), 2)
+        for cmd in seen_concat_cmds:
+            self.assertNotIn("copy", cmd)
+            self.assertNotIn("-c", cmd)
+            self.assertIn("-codec:a", cmd)
+            self.assertEqual(cmd[cmd.index("-codec:a") + 1], "libmp3lame")
+            self.assertIn("-ar", cmd)
+            self.assertEqual(cmd[cmd.index("-ar") + 1], "24000")
+            self.assertIn("-ac", cmd)
+            self.assertEqual(cmd[cmd.index("-ac") + 1], "1")
+        self.assertNotIn("-af", seen_concat_cmds[0])
+        self.assertIn("-af", seen_concat_cmds[1])
+        self.assertEqual(seen_concat_cmds[1][seen_concat_cmds[1].index("-af") + 1], "apad=pad_dur=0.85")
+
+        # 2. transcode_wav_to_mp3 passes apad=pad_dur=0.85 by default, and edge-tts default _concat_mp3 receives 0.85s.
+        wav = _make_valid_wav(4800, sample_rate=24000)  # 0.20s PCM
+        seen_transcode_cmds: list[tuple[str, ...]] = []
+        with tempfile.TemporaryDirectory(prefix="tp-trans-pad-") as tmp:
+            root = Path(tmp)
+
+            async def _fake_transcode_spawn(*cmd, cwd=None, **_kw):
+                seen_transcode_cmds.append(tuple(cmd))
+                out_rel = cmd[-1].lstrip("./")
+                Path(cwd, out_rel).write_bytes(b"ID3" + b"\x00" * 128)
+                return SimpleNamespace(returncode=0, communicate=_done, wait=_done, kill=lambda: None)
+
+            with patch("src.generation.studio_voiceover.asyncio.create_subprocess_exec", side_effect=_fake_transcode_spawn):
+                await transcode_wav_to_mp3(wav, str(root / "padded.mp3"))
+                await transcode_wav_to_mp3(wav, str(root / "unpadded.mp3"), trailing_silence_seconds=0.0)
+
+            self.assertEqual(len(seen_transcode_cmds), 2)
+            self.assertIn("-af", seen_transcode_cmds[0])
+            self.assertEqual(seen_transcode_cmds[0][seen_transcode_cmds[0].index("-af") + 1], "apad=pad_dur=0.85")
+            self.assertNotIn("-af", seen_transcode_cmds[1])
+
+            seen_default_edge_pads: list[float] = []
+
+            async def _spy_default_concat(paths, out_p, _dl, *, trailing_silence_seconds=0.0):
+                seen_default_edge_pads.append(trailing_silence_seconds)
+                Path(out_p).write_bytes(b"".join(Path(p).read_bytes() for p in paths))
+
+            async def _fake_edge_turn(_txt, _voice, dst):
+                Path(dst).write_bytes(b"ID3" + b"\x00" * 64)
+
+            with patch("src.generation.studio_voiceover._concat_mp3", side_effect=_spy_default_concat):
+                await synthesize_edge_tts_two_host_mp3(
+                    [
+                        {"speaker": "Marcus", "text": "First host line."},
+                        {"speaker": "Elena", "text": "Second host line."},
+                    ],
+                    str(root / "edge_chap.mp3"),
+                    edge_renderer=_fake_edge_turn,
+                )
+            self.assertEqual(seen_default_edge_pads, [0.85])
+
+            # 3. Real ffmpeg integration check (when ffmpeg is installed): verify +0.85s breath pause and clean stitching.
+            if shutil.which("ffmpeg"):
+                real_no_pad = root / "real_nopad.mp3"
+                real_pad_a = root / "real_pad_a.mp3"
+                real_pad_b = root / "real_pad_b.mp3"
+                stitched = root / "stitched.mp3"
+                await transcode_wav_to_mp3(wav, str(real_no_pad), trailing_silence_seconds=0.0)
+                await transcode_wav_to_mp3(wav, str(real_pad_a))
+                await transcode_wav_to_mp3(wav, str(real_pad_b))
+                dur_nopad = get_audio_duration_seconds(str(real_no_pad))
+                dur_pad = get_audio_duration_seconds(str(real_pad_a))
+                self.assertGreater(dur_pad - dur_nopad, 0.65)
+                await _concat_mp3(
+                    [str(real_pad_a), str(real_pad_b)],
+                    str(stitched),
+                    asyncio.get_running_loop().time() + 30.0,
+                )
+                self.assertTrue(stitched.is_file())
+                dur_stitched = get_audio_duration_seconds(str(stitched))
+                self.assertAlmostEqual(dur_stitched, dur_pad * 2, delta=0.25)
+
+    async def test_dialogue_reliability_4096_tokens_www_publisher_and_style_coercion(self):
+        base_plan = _make_story_plan_with_text(
+            "Critical Supply-Chain Advisory on Ephemeral Signing Keys",
+            "Hardware-backed attestation tokens prevent build runners from reusing compromised OIDC credentials.",
+        )
+        src = base_plan.source_inputs[0]
+        www_pub = dc_replace(src.unit.publication, publisher="www.bleepingcomputer.com")
+        www_unit = dc_replace(src.unit, publication=www_pub)
+        www_plan = dc_replace(
+            base_plan,
+            source_inputs=(dc_replace(src, unit=www_unit),),
+        )
+
+        # Deterministic fallback preserves normalized publisher (never blanked into 'the source').
+        speakers = build_default_speakers({})
+        _, fb_turns = build_deterministic_two_host_dialogue(www_plan, speakers)
+        self.assertIn("bleepingcomputer.com", fb_turns[0]["text"])
+        self.assertNotIn("www.bleepingcomputer.com", fb_turns[0]["text"])
+        self.assertNotIn("the source", fb_turns[0]["text"])
+
+        # Gemini LLM path: maxOutputTokens=4096, Publisher: bleepingcomputer.com preserved,
+        # and unknown non-empty style 'enthusiastic' coerced to 'conversational'.
+        captured_req: dict = {}
+
+        def _gemini_handler(req: httpx.Request) -> httpx.Response:
+            captured_req.update(json.loads(req.content.decode("utf-8")))
+            return httpx.Response(
+                200,
+                json={
+                    "candidates": [
+                        {
+                            "finishReason": "STOP",
+                            "content": {
+                                "parts": [
+                                    {"thought": True, "text": "Thinking about dialogue structure..."},
+                                    {
+                                        "text": json.dumps(
+                                            {
+                                                "turns": [
+                                                    {"speaker": "Marcus", "style": "enthusiastic", "text": "Welcome to TechPulse. Hardware-backed tokens stop build runner credential replay."},
+                                                    {"speaker": "Elena", "style": "calm and clear", "text": "That closes a nasty supply-chain gap without slowing down CI jobs."},
+                                                    {"speaker": "Marcus", "style": "analytical", "text": "Every runner proves identity dynamically before signing artifacts."},
+                                                    {"speaker": "Elena", "style": "summarizing clearly", "text": "Short-lived hardware attestation wins again."},
+                                                ]
+                                            }
+                                        )
+                                    },
+                                ]
+                            },
+                        }
+                    ]
+                },
+            )
+
+        _, turns, mode = await generate_chapter_dialogue(
+            www_plan,
+            environ={"GEMINI_API_KEY": "AIzaReliabilityTestKey12345"},
+            llm_transport=httpx.MockTransport(_gemini_handler),
+        )
+        self.assertEqual(mode, "llm_conversational")
+        self.assertEqual(captured_req["generationConfig"]["maxOutputTokens"], 4096)
+        user_ev = captured_req["contents"][0]["parts"][0]["text"]
+        self.assertIn("Publisher: bleepingcomputer.com", user_ev)
+        self.assertNotIn("www.bleepingcomputer.com", user_ev)
+        self.assertEqual(turns[0]["style"], "conversational")
+        self.assertEqual(turns[1]["style"], "calm and clear")
+        self.assertEqual(turns[2]["style"], "conversational")
+
+        # Diagnostic fallback log reports sanitized reason + finish_reason without leaking raw output or secrets.
+        def _truncated_handler(_req: httpx.Request) -> httpx.Response:
+            return httpx.Response(
+                200,
+                json={
+                    "candidates": [
+                        {
+                            "finishReason": "MAX_TOKENS",
+                            "content": {"parts": [{"text": '{"turns":[{"speaker":"Marcus","text":"UNFINISHED_SECRET_FRAGMENT'}]},
+                        }
+                    ]
+                },
+            )
+
+        with self.assertLogs("techpulse.studio_voiceover", level="WARNING") as cm:
+            _, _, fb_mode = await generate_chapter_dialogue(
+                www_plan,
+                environ={"GEMINI_API_KEY": "AIzaReliabilityTestKey12345"},
+                llm_transport=httpx.MockTransport(_truncated_handler),
+            )
+        self.assertEqual(fb_mode, "deterministic_fallback")
+        joined_logs = "\n".join(cm.output)
+        self.assertIn("reason=json_decode_error", joined_logs)
+        self.assertIn("finish_reason=MAX_TOKENS", joined_logs)
+        self.assertNotIn("UNFINISHED_SECRET_FRAGMENT", joined_logs)
+        self.assertNotIn("AIzaReliabilityTestKey12345", joined_logs)
+
 
 if __name__ == "__main__":
     unittest.main()
