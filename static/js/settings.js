@@ -175,15 +175,58 @@
     return false;
   }
 
+  function cronToTimeValue(cronText) {
+    if (typeof cronText !== 'string') return '';
+    const m = /^\s*(\d{1,2})\s+(\d{1,2})\s+\*\s+\*\s+\*\s*$/.exec(cronText);
+    if (!m) return '';
+    const mins = Number(m[1]);
+    const hrs = Number(m[2]);
+    if (!Number.isInteger(mins) || !Number.isInteger(hrs) || mins < 0 || mins > 59 || hrs < 0 || hrs > 23) {
+      return '';
+    }
+    return String(hrs).padStart(2, '0') + ':' + String(mins).padStart(2, '0');
+  }
+
+  function timeValueToCron(timeText) {
+    if (typeof timeText !== 'string') return '';
+    const m = /^\s*(\d{1,2}):(\d{2})(?::\d{2})?\s*$/.exec(timeText);
+    if (!m) return '';
+    const hrs = Number(m[1]);
+    const mins = Number(m[2]);
+    if (!Number.isInteger(mins) || !Number.isInteger(hrs) || mins < 0 || mins > 59 || hrs < 0 || hrs > 23) {
+      return '';
+    }
+    return String(mins) + ' ' + String(hrs) + ' * * *';
+  }
+
+  function formatFriendlyModelLabel(provider, modelId) {
+    const raw = String(modelId || '').trim();
+    const provLabel = provider === 'openrouter' ? 'OpenRouter' : 'Gemini';
+    const known = {
+      'gemini-3.6-flash': 'Gemini 3.6 Flash',
+      'gemini-2.5-flash': 'Gemini 2.5 Flash',
+      'gemini-2.5-pro': 'Gemini 2.5 Pro',
+      'anthropic/claude-sonnet-4': 'Claude Sonnet 4',
+      'openai/gpt-4.1-mini': 'GPT-4.1 Mini',
+    };
+    if (Object.prototype.hasOwnProperty.call(known, raw)) {
+      return { title: known[raw], providerLabel: provLabel, recommended: raw === 'gemini-3.6-flash' };
+    }
+    const cleaned = raw.includes('/') ? raw.split('/').pop() : raw;
+    return { title: cleaned || 'Studio Model', providerLabel: provLabel, recommended: raw === 'gemini-3.6-flash' };
+  }
+
   function renderStorage(data) {
     const badgeEl = el('storage-stats-badge');
     const detailEl = el('storage-stats-detail');
     const classesEl = el('storage-bytes-by-class');
+    const barFillEl = el('storage-usage-bar-fill');
 
     if (data && data.storage_status === 'unavailable') {
       if (badgeEl) badgeEl.textContent = 'Unavailable';
       if (detailEl) detailEl.textContent = 'Storage statistics are currently unavailable.';
       if (classesEl) classesEl.textContent = '';
+      if (barFillEl && barFillEl.style) barFillEl.style.transform = 'scaleX(0.05)';
       return;
     }
 
@@ -192,6 +235,7 @@
       if (badgeEl) badgeEl.textContent = 'Unavailable';
       if (detailEl) detailEl.textContent = 'No storage usage metrics recorded.';
       if (classesEl) classesEl.textContent = '';
+      if (barFillEl && barFillEl.style) barFillEl.style.transform = 'scaleX(0.05)';
       return;
     }
 
@@ -203,8 +247,14 @@
       ? storage.max_episodes_retained
       : (currentConfig && currentConfig.max_episodes_retained);
     if (detailEl) {
-      detailEl.textContent = epCount + ' episodes · ' + audioCount + ' audio files' +
+      detailEl.textContent = mb + ' MB used · ' + epCount + ' episodes · ' + audioCount + ' audio files' +
         (limit != null ? ' · Retention limit: ' + limit : '');
+    }
+    if (barFillEl && barFillEl.style) {
+      const ratio = (typeof limit === 'number' && limit > 0)
+        ? Math.max(0.06, Math.min(1, Number(epCount || 0) / limit))
+        : Math.max(0.06, Math.min(1, mb / 250));
+      barFillEl.style.transform = 'scaleX(' + ratio.toFixed(3) + ')';
     }
 
     if (classesEl) {
@@ -220,6 +270,53 @@
     }
   }
 
+  function renderSelectableModelCards(optionsList, selectedValue, interactive) {
+    const cardsRoot = el('setting-model-cards');
+    const doc = global.document;
+    if (!cardsRoot || !doc || typeof doc.createElement !== 'function' || typeof cardsRoot.replaceChildren !== 'function') {
+      return;
+    }
+    const nodes = optionsList.map((item) => {
+      const btn = doc.createElement('button');
+      btn.type = 'button';
+      btn.className = 'tp-model-card';
+      btn.disabled = !interactive;
+      const isSelected = item.value === selectedValue;
+      btn.setAttribute('role', 'radio');
+      btn.setAttribute('aria-checked', isSelected ? 'true' : 'false');
+      btn.setAttribute('data-model-option', item.value);
+
+      const left = doc.createElement('div');
+      left.className = 'min-w-0';
+      const title = doc.createElement('div');
+      title.className = 'font-bold text-sm text-[var(--fg-primary)] truncate';
+      title.textContent = item.title;
+      const sub = doc.createElement('div');
+      sub.className = 'text-xs text-[var(--fg-muted)] font-mono truncate';
+      sub.textContent = item.subtitle;
+      left.appendChild(title);
+      left.appendChild(sub);
+
+      const badge = doc.createElement('span');
+      badge.className = 'bc-status-pill';
+      if (isSelected) badge.setAttribute('data-state', 'ready');
+      badge.textContent = isSelected ? 'Selected' : (item.badge || 'Available');
+
+      btn.appendChild(left);
+      btn.appendChild(badge);
+
+      if (interactive && typeof btn.addEventListener === 'function') {
+        btn.addEventListener('click', () => {
+          const selectEl = el('setting-model');
+          if (selectEl) selectEl.value = item.value;
+          renderSelectableModelCards(optionsList, item.value, true);
+        });
+      }
+      return btn;
+    });
+    cardsRoot.replaceChildren(...nodes);
+  }
+
   function renderModelRegistry(data) {
     const selectEl = el('setting-model');
     const regEl = el('settings-model-registry');
@@ -233,21 +330,36 @@
       statusLabelEl.textContent = homelabEnabled
         ? 'Active (homelab opt-in)'
         : 'Provider calls disabled pending approval';
+      if (typeof statusLabelEl.setAttribute === 'function') {
+        statusLabelEl.setAttribute('data-state', homelabEnabled ? 'ready' : 'checking');
+      }
     }
+
+    const cardOptions = [];
+    let activeCardVal = '';
 
     if (selectEl) {
       if (homelabEnabled && data.homelab_chat_models && typeof data.homelab_chat_models === 'object') {
         const curProvider = (currentConfig && currentConfig.chat_provider) || 'gemini';
         const curModel = (currentConfig && currentConfig.chat_model) || 'gemini-3.6-flash';
         const desiredVal = curProvider + '::' + curModel;
+        activeCardVal = desiredVal;
         selectEl.disabled = false;
         if (typeof selectEl.replaceChildren === 'function') selectEl.replaceChildren();
         Object.keys(data.homelab_chat_models).forEach((prov) => {
           const models = Array.isArray(data.homelab_chat_models[prov]) ? data.homelab_chat_models[prov] : [];
           models.forEach((m) => {
+            const val = prov + '::' + m;
+            const meta = formatFriendlyModelLabel(prov, m);
+            cardOptions.push({
+              value: val,
+              title: meta.title + (meta.recommended ? ' (Recommended)' : ''),
+              subtitle: meta.providerLabel + ' · ' + m,
+              badge: meta.recommended ? 'Recommended' : meta.providerLabel,
+            });
             if (!global.document || typeof global.document.createElement !== 'function') return;
             const opt = global.document.createElement('option');
-            opt.value = prov + '::' + m;
+            opt.value = val;
             opt.textContent = prov + ' / ' + m;
             if (opt.value === desiredVal) opt.selected = true;
             selectEl.appendChild(opt);
@@ -256,7 +368,16 @@
         selectEl.value = desiredVal;
       } else {
         const primary = registry[0];
+        const prov = (primary && primary.provider) || (currentConfig && currentConfig.chat_provider) || 'gemini';
         const modelName = (primary && primary.model) || (currentConfig && currentConfig.chat_model) || 'gemini-3.6-flash';
+        const meta = formatFriendlyModelLabel(prov, modelName);
+        activeCardVal = modelName;
+        cardOptions.push({
+          value: modelName,
+          title: meta.title + (meta.recommended ? ' (Recommended)' : ''),
+          subtitle: meta.providerLabel + ' · ' + modelName + ' (' + selectedStatus + ')',
+          badge: selectedStatus,
+        });
         selectEl.disabled = true;
         if (selectEl.options && selectEl.options[0]) {
           selectEl.options[0].value = modelName;
@@ -266,6 +387,8 @@
         }
       }
     }
+
+    renderSelectableModelCards(cardOptions, activeCardVal, homelabEnabled && cardOptions.length > 0);
 
     if (!regEl) return;
     if (!registry.length) {
@@ -355,6 +478,8 @@
       if (retEl) retEl.value = currentConfig.max_episodes_retained != null ? String(currentConfig.max_episodes_retained) : '';
       const cronEl = el('setting-cron');
       if (cronEl) cronEl.value = currentConfig.cron_schedule || '';
+      const timeEl = el('setting-schedule-time');
+      if (timeEl) timeEl.value = cronToTimeValue(currentConfig.cron_schedule || '');
       const tzEl = el('setting-timezone');
       if (tzEl) tzEl.value = currentConfig.timezone_id || '';
     }
@@ -398,6 +523,8 @@
         if (initSelect) initSelect.value = '';
         const cronEl = el('setting-cron');
         if (cronEl) cronEl.value = '';
+        const timeEl = el('setting-schedule-time');
+        if (timeEl) timeEl.value = '';
         const retEl = el('setting-retention');
         const tzEl = el('setting-timezone');
 
@@ -801,6 +928,10 @@
 
   function openSettingsModal(opts = {}) {
     const tp = global.TechPulse || {};
+    if (tp.workbench && typeof tp.workbench.closeMobileDrawers === 'function') {
+      tp.workbench.closeMobileDrawers();
+    }
+    show('tp-studio-shell', false);
     const modal = el('settings-modal');
     if (modal && tp.dialog && typeof tp.dialog.openModal === 'function') {
       tp.dialog.openModal(modal, {
@@ -822,6 +953,11 @@
     } else {
       show('settings-modal', false);
     }
+    const authModal = el('auth-modal');
+    const authOpen = Boolean(authModal && authModal.classList && !authModal.classList.contains('hidden'));
+    if (!authOpen) {
+      show('tp-studio-shell', true);
+    }
     PROVIDERS.forEach((provider) => {
       const input = el('provider-' + provider + '-key-input');
       if (input) input.value = '';
@@ -831,6 +967,26 @@
   function bindHandlers() {
     if (handlersBound || !global.document) return;
     handlersBound = true;
+
+    const timeInput = el('setting-schedule-time');
+    const cronInput = el('setting-cron');
+    if (timeInput && typeof timeInput.addEventListener === 'function') {
+      const syncTimeToCron = () => {
+        const mapped = timeValueToCron(timeInput.value || '');
+        if (mapped && cronInput) cronInput.value = mapped;
+      };
+      timeInput.addEventListener('input', syncTimeToCron);
+      timeInput.addEventListener('change', syncTimeToCron);
+    }
+    if (cronInput && typeof cronInput.addEventListener === 'function') {
+      const syncCronToTime = () => {
+        if (!timeInput) return;
+        const mapped = cronToTimeValue(cronInput.value || '');
+        if (mapped) timeInput.value = mapped;
+      };
+      cronInput.addEventListener('input', syncCronToTime);
+      cronInput.addEventListener('change', syncCronToTime);
+    }
 
     PROVIDERS.forEach((provider) => {
       const saveBtn = el('provider-' + provider + '-save-btn');
@@ -882,6 +1038,8 @@
   const TechPulse = global.TechPulse || {};
   TechPulse.settings = {
     DEFAULT_STUDIO_VOICES,
+    cronToTimeValue,
+    timeValueToCron,
     initSettings,
     openSettingsModal,
     closeSettingsModal,

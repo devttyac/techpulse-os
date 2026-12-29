@@ -19,14 +19,14 @@
   };
 
   const API_KEY_STORAGE = 'techpulse_api_key';
-  const STUDIO_THEMES = ['cyberpunk', 'graphite', 'tokyo-night', 'warm-stone', 'nordic'];
+  const STUDIO_THEMES = ['cinematic', 'cyberpunk', 'graphite', 'tokyo-night', 'warm-stone', 'nordic'];
   const LEGACY_THEME_ALIASES = {
     oled: 'graphite',
     midnight: 'graphite',
     cobalt: 'graphite',
     amber: 'warm-stone',
   };
-  const THEMES = ['cyberpunk', 'graphite', 'tokyo-night', 'warm-stone', 'nordic', 'oled', 'midnight', 'cobalt', 'amber'];
+  const THEMES = ['cinematic', 'cyberpunk', 'graphite', 'tokyo-night', 'warm-stone', 'nordic', 'oled', 'midnight', 'cobalt', 'amber'];
   const DAYLIGHT_THEMES = new Set(['warm-stone', 'amber', 'nordic']);
   const MUTATING_METHODS = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
 
@@ -215,6 +215,7 @@
   }
 
   const THEME_LABELS = {
+    cinematic: 'Cinematic Dark',
     cyberpunk: 'Cyberpunk Studio',
     graphite: 'Console Graphite',
     'tokyo-night': 'Tokyo Night',
@@ -226,8 +227,8 @@
     amber: 'Warm Stone Paper',
   };
 
-  function setTheme(themeName) {
-    const chosen = THEMES.includes(themeName) ? themeName : 'cyberpunk';
+  function setTheme(themeName, opts = {}) {
+    const chosen = THEMES.includes(themeName) ? themeName : 'cinematic';
     const canonical = LEGACY_THEME_ALIASES[chosen] || chosen;
     const doc = global.document;
     if (doc && doc.documentElement) {
@@ -237,9 +238,11 @@
         else doc.documentElement.classList.add('dark');
       }
     }
-    try {
-      if (global.localStorage) global.localStorage.setItem('techpulse-theme', chosen);
-    } catch (e) { /* storage unavailable */ }
+    if (!opts || opts.persist !== false) {
+      try {
+        if (global.localStorage) global.localStorage.setItem('techpulse-theme', chosen);
+      } catch (e) { /* storage unavailable */ }
+    }
     if (!doc) return;
     const labelEl = doc.getElementById('theme-dropdown-label');
     if (labelEl) labelEl.textContent = THEME_LABELS[chosen] || chosen;
@@ -251,21 +254,18 @@
       const btn = doc.getElementById('btn-theme-' + t);
       if (!btn) return;
       const active = t === canonical;
-      btn.className = 'theme-pill inline-flex items-center gap-2 px-2.5 py-1.5 rounded-md text-xs whitespace-nowrap' + (active ? ' font-semibold' : '');
+      btn.className = 'theme-pill inline-flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-xs whitespace-nowrap' + (active ? ' font-semibold' : '');
       btn.setAttribute('aria-pressed', active ? 'true' : 'false');
     });
   }
 
   function initTheme() {
-    let savedTheme = 'cyberpunk';
+    let rawSaved = null;
     try {
-      if (global.localStorage) savedTheme = global.localStorage.getItem('techpulse-theme') || 'cyberpunk';
+      if (global.localStorage) rawSaved = global.localStorage.getItem('techpulse-theme');
     } catch (e) { /* ignore */ }
-    setTheme(savedTheme);
-  }
-
-  function isMobileViewport() {
-    return Boolean(global.window && typeof global.window.innerWidth === 'number' && global.window.innerWidth < 1024);
+    const savedTheme = rawSaved || 'cinematic';
+    setTheme(savedTheme, { persist: Boolean(rawSaved) });
   }
 
   function syncMobileScrim() {
@@ -273,13 +273,27 @@
     if (!doc) return;
     const leftDrawer = doc.getElementById('left-archive-drawer');
     const rightDrawer = doc.getElementById('right-producer-drawer');
+    const provDrawer = doc.getElementById('system-provenance-drawer');
     const scrim = doc.getElementById('workbench-drawer-scrim');
-    if (!scrim) return;
+    if (!scrim || typeof scrim.setAttribute !== 'function') return;
     const anyOpen = Boolean(
-      (leftDrawer && leftDrawer.getAttribute('data-mobile-open') === 'true') ||
-      (rightDrawer && rightDrawer.getAttribute('data-mobile-open') === 'true')
+      (leftDrawer && typeof leftDrawer.getAttribute === 'function' && leftDrawer.getAttribute('data-mobile-open') === 'true') ||
+      (rightDrawer && typeof rightDrawer.getAttribute === 'function' && rightDrawer.getAttribute('data-mobile-open') === 'true') ||
+      (provDrawer && provDrawer.classList && !provDrawer.classList.contains('hidden'))
     );
     scrim.setAttribute('data-open', anyOpen ? 'true' : 'false');
+  }
+
+  function isDrawerCurrentlyOpen(wb, drawer, attrOpen, attrCollapsed) {
+    if (drawer && drawer.classList && drawer.classList.contains('hidden')) return false;
+    if (drawer && typeof drawer.getAttribute === 'function' && drawer.getAttribute('data-mobile-open') === 'true') return true;
+    if (wb && typeof wb.getAttribute === 'function') {
+      const rawOpen = wb.getAttribute(attrOpen);
+      if (rawOpen !== null && rawOpen !== undefined) {
+        return rawOpen === 'true' && wb.getAttribute(attrCollapsed) !== 'true';
+      }
+    }
+    return false;
   }
 
   function toggleLeftDrawer() {
@@ -288,13 +302,20 @@
     const wb = doc.getElementById('tp-workbench');
     const drawer = doc.getElementById('left-archive-drawer');
     const btn = doc.getElementById('toggle-left-drawer-btn');
-    if (!wb) return;
-    const currentlyOpen = wb.getAttribute('data-left-open') !== 'false' && wb.getAttribute('data-left-collapsed') !== 'true';
+    const currentlyOpen = isDrawerCurrentlyOpen(wb, drawer, 'data-left-open', 'data-left-collapsed');
     const next = !currentlyOpen;
-    wb.setAttribute('data-left-open', next ? 'true' : 'false');
-    wb.setAttribute('data-left-collapsed', next ? 'false' : 'true');
-    if (drawer) drawer.setAttribute('data-mobile-open', next ? 'true' : 'false');
-    if (btn) btn.setAttribute('aria-expanded', next ? 'true' : 'false');
+    if (wb && typeof wb.setAttribute === 'function') {
+      wb.setAttribute('data-left-open', next ? 'true' : 'false');
+      wb.setAttribute('data-left-collapsed', next ? 'false' : 'true');
+    }
+    if (drawer) {
+      if (typeof drawer.setAttribute === 'function') drawer.setAttribute('data-mobile-open', next ? 'true' : 'false');
+      if (drawer.classList) {
+        if (next) drawer.classList.remove('hidden');
+        else drawer.classList.add('hidden');
+      }
+    }
+    if (btn && typeof btn.setAttribute === 'function') btn.setAttribute('aria-expanded', next ? 'true' : 'false');
     syncMobileScrim();
   }
 
@@ -304,13 +325,20 @@
     const wb = doc.getElementById('tp-workbench');
     const drawer = doc.getElementById('right-producer-drawer');
     const btn = doc.getElementById('toggle-right-drawer-btn');
-    if (!wb) return;
-    const currentlyOpen = wb.getAttribute('data-right-open') !== 'false' && wb.getAttribute('data-right-collapsed') !== 'true';
+    const currentlyOpen = isDrawerCurrentlyOpen(wb, drawer, 'data-right-open', 'data-right-collapsed');
     const next = !currentlyOpen;
-    wb.setAttribute('data-right-open', next ? 'true' : 'false');
-    wb.setAttribute('data-right-collapsed', next ? 'false' : 'true');
-    if (drawer) drawer.setAttribute('data-mobile-open', next ? 'true' : 'false');
-    if (btn) btn.setAttribute('aria-expanded', next ? 'true' : 'false');
+    if (wb && typeof wb.setAttribute === 'function') {
+      wb.setAttribute('data-right-open', next ? 'true' : 'false');
+      wb.setAttribute('data-right-collapsed', next ? 'false' : 'true');
+    }
+    if (drawer) {
+      if (typeof drawer.setAttribute === 'function') drawer.setAttribute('data-mobile-open', next ? 'true' : 'false');
+      if (drawer.classList) {
+        if (next) drawer.classList.remove('hidden');
+        else drawer.classList.add('hidden');
+      }
+    }
+    if (btn && typeof btn.setAttribute === 'function') btn.setAttribute('aria-expanded', next ? 'true' : 'false');
     syncMobileScrim();
   }
 
@@ -322,16 +350,27 @@
     const rightDrawer = doc.getElementById('right-producer-drawer');
     const leftBtn = doc.getElementById('toggle-left-drawer-btn');
     const rightBtn = doc.getElementById('toggle-right-drawer-btn');
-    if (wb) {
+    if (wb && typeof wb.setAttribute === 'function') {
       wb.setAttribute('data-left-open', 'false');
       wb.setAttribute('data-left-collapsed', 'true');
       wb.setAttribute('data-right-open', 'false');
       wb.setAttribute('data-right-collapsed', 'true');
     }
-    if (leftDrawer) leftDrawer.setAttribute('data-mobile-open', 'false');
-    if (rightDrawer) rightDrawer.setAttribute('data-mobile-open', 'false');
-    if (leftBtn) leftBtn.setAttribute('aria-expanded', 'false');
-    if (rightBtn) rightBtn.setAttribute('aria-expanded', 'false');
+    if (leftDrawer) {
+      if (typeof leftDrawer.setAttribute === 'function') leftDrawer.setAttribute('data-mobile-open', 'false');
+      if (leftDrawer.classList) leftDrawer.classList.add('hidden');
+    }
+    if (rightDrawer) {
+      if (typeof rightDrawer.setAttribute === 'function') rightDrawer.setAttribute('data-mobile-open', 'false');
+      if (rightDrawer.classList) rightDrawer.classList.add('hidden');
+    }
+    if (leftBtn && typeof leftBtn.setAttribute === 'function') leftBtn.setAttribute('aria-expanded', 'false');
+    if (rightBtn && typeof rightBtn.setAttribute === 'function') rightBtn.setAttribute('aria-expanded', 'false');
+    const provDrawer = doc.getElementById('system-provenance-drawer');
+    if (provDrawer && provDrawer.classList && !provDrawer.classList.contains('hidden')) {
+      closeProvenanceDrawer();
+      return;
+    }
     syncMobileScrim();
   }
 
@@ -344,6 +383,7 @@
     const btn = doc.getElementById('toggle-provenance-drawer-btn');
     if (drawer && drawer.classList) drawer.classList.add('hidden');
     if (btn) btn.setAttribute('aria-expanded', 'false');
+    syncMobileScrim();
     if (provenanceTriggerEl && typeof provenanceTriggerEl.focus === 'function') {
       provenanceTriggerEl.focus();
       provenanceTriggerEl = null;
@@ -361,6 +401,7 @@
       provenanceTriggerEl = btn || doc.activeElement || null;
       drawer.classList.remove('hidden');
       if (btn) btn.setAttribute('aria-expanded', 'true');
+      syncMobileScrim();
       const closeBtn = doc.getElementById('close-provenance-drawer-btn');
       if (closeBtn && typeof closeBtn.focus === 'function') closeBtn.focus();
     } else {

@@ -1,4 +1,4 @@
-/* TechPulse OS — Self-Hosted OFL Fonts & Semantic OKLCH Critical Tokens */
+/* TechPulse OS Studio v2 — Self-Hosted OFL Fonts & Direction C Semantic OKLCH Tokens */
 @font-face {
   font-family: 'Newsreader';
   font-style: normal;
@@ -31,19 +31,22 @@
   src: url('/static/fonts/google-sans-code-400.woff2') format('woff2');
 }
 
-/* 5. Nordic Daylight (daylight) */
+/* 6. Nordic Daylight (daylight) */
 :root[data-theme="nordic"] {
   color-scheme: light;
   --bg-base: oklch(0.972 0.007 165);
+  --bg-player: oklch(0.952 0.010 165);
   --bg-panel: oklch(0.952 0.010 165);
   --bg-card: oklch(0.994 0.003 165);
   --bg-card-hover: oklch(0.938 0.012 162);
+  --bg-card-active: oklch(0.928 0.024 160);
   --bg-scrim: oklch(0.180 0.020 175 / 0.60);
   --fg-primary: oklch(0.195 0.026 175);
   --fg-secondary: oklch(0.300 0.024 175);
   --fg-muted: oklch(0.405 0.022 172);
   --fg-dim: oklch(0.460 0.020 170);
   --accent-1: oklch(0.420 0.095 160);
+  --accent-2: oklch(0.420 0.095 160);
   --accent-soft: oklch(0.928 0.024 160);
   --accent-border: oklch(0.750 0.050 160);
   --accent-ink: oklch(0.994 0.003 165);
@@ -52,6 +55,16 @@
   --border-control: oklch(0.560 0.018 168);
   --focus-ring: oklch(0.420 0.095 160);
   --shadow-color: oklch(0.195 0.026 175 / 0.12);
+  --hero-grad-start: oklch(0.928 0.024 160);
+  --hero-grad-mid: oklch(0.972 0.007 165);
+  --hero-grad-end: oklch(0.952 0.010 165);
+  --hero-border: oklch(0.750 0.050 160);
+  --cover-grad-1: oklch(0.465 0.100 160);
+  --cover-grad-2: oklch(0.385 0.088 162);
+  --cover-grad-3: oklch(0.265 0.060 168);
+  --cover-fg: oklch(0.994 0.003 165);
+  --cover-sub: oklch(0.972 0.007 165);
+  --login-glow: oklch(0.928 0.024 160);
   --status-ok: oklch(0.320 0.105 152);
   --status-ok-bg: oklch(0.935 0.028 152);
   --status-ok-border: oklch(0.730 0.065 152);
@@ -96,20 +109,23 @@
   --dom-gov-border: oklch(0.735 0.060 318);
 }
 
-/* 4. Warm Stone Paper (daylight, plus legacy alias amber) */
+/* 5. Warm Stone Paper (daylight, plus legacy alias amber) */
 :root[data-theme="warm-stone"],
 :root[data-theme="amber"] {
   color-scheme: light;
   --bg-base: oklch(0.958 0.014 82);
+  --bg-player: oklch(0.940 0.016 80);
   --bg-panel: oklch(0.940 0.016 80);
   --bg-card: oklch(0.986 0.008 84);
   --bg-card-hover: oklch(0.928 0.018 80);
+  --bg-card-active: oklch(0.922 0.028 55);
   --bg-scrim: oklch(0.180 0.018 55 / 0.62);
   --fg-primary: oklch(0.195 0.022 52);
   --fg-secondary: oklch(0.300 0.022 55);
   --fg-muted: oklch(0.400 0.020 58);
   --fg-dim: oklch(0.455 0.018 60);
   --accent-1: oklch(0.440 0.135 38);
+  --accent-2: oklch(0.440 0.135 38);
   --accent-soft: oklch(0.922 0.028 55);
   --accent-border: oklch(0.740 0.065 45);
   --accent-ink: oklch(0.988 0.006 84);
@@ -118,6 +134,16 @@
   --border-control: oklch(0.555 0.020 65);
   --focus-ring: oklch(0.440 0.135 38);
   --shadow-color: oklch(0.195 0.022 52 / 0.14);
+  --hero-grad-start: oklch(0.922 0.028 55);
+  --hero-grad-mid: oklch(0.958 0.014 82);
+  --hero-grad-end: oklch(0.940 0.016 80);
+  --hero-border: oklch(0.740 0.065 45);
+  --cover-grad-1: oklch(0.480 0.135 38);
+  --cover-grad-2: oklch(0.395 0.115 38);
+  --cover-grad-3: oklch(0.275 0.075 40);
+  --cover-fg: oklch(0.988 0.006 84);
+  --cover-sub: oklch(0.958 0.014 82);
+  --login-glow: oklch(0.922 0.028 55);
   --status-ok: oklch(0.320 0.105 152);
   --status-ok-bg: oklch(0.935 0.028 152);
   --status-ok-border: oklch(0.730 0.065 152);
@@ -162,19 +188,22 @@
   --dom-gov-border: oklch(0.735 0.060 318);
 }
 
-/* 3. Tokyo Night (dark) */
+/* 4. Tokyo Night (dark) */
 :root[data-theme="tokyo-night"] {
   color-scheme: dark;
   --bg-base: oklch(0.165 0.024 268);
+  --bg-player: oklch(0.178 0.025 268);
   --bg-panel: oklch(0.195 0.026 268);
   --bg-card: oklch(0.228 0.028 268);
   --bg-card-hover: oklch(0.260 0.030 268);
+  --bg-card-active: oklch(0.242 0.038 262);
   --bg-scrim: oklch(0.100 0.020 268 / 0.76);
   --fg-primary: oklch(0.940 0.016 268);
   --fg-secondary: oklch(0.845 0.022 268);
   --fg-muted: oklch(0.760 0.026 268);
   --fg-dim: oklch(0.695 0.026 268);
   --accent-1: oklch(0.770 0.115 255);
+  --accent-2: oklch(0.765 0.135 232);
   --accent-soft: oklch(0.250 0.042 262);
   --accent-border: oklch(0.465 0.080 258);
   --accent-ink: oklch(0.150 0.026 268);
@@ -183,7 +212,17 @@
   --border-control: oklch(0.575 0.028 268);
   --focus-ring: oklch(0.770 0.115 255);
   --shadow-color: oklch(0.075 0.020 268 / 0.55);
-  --status-ok: oklch(0.855 0.105 152);
+  --hero-grad-start: oklch(0.265 0.068 265);
+  --hero-grad-mid: oklch(0.195 0.026 268);
+  --hero-grad-end: oklch(0.235 0.048 240);
+  --hero-border: oklch(0.365 0.058 264);
+  --cover-grad-1: oklch(0.515 0.135 258);
+  --cover-grad-2: oklch(0.415 0.115 260);
+  --cover-grad-3: oklch(0.240 0.070 268);
+  --cover-fg: oklch(0.985 0.010 268);
+  --cover-sub: oklch(0.940 0.016 268);
+  --login-glow: oklch(0.305 0.085 265);
+  --status-ok: oklch(0.840 0.130 160);
   --status-ok-bg: oklch(0.215 0.036 152);
   --status-ok-border: oklch(0.440 0.080 152);
   --status-warn: oklch(0.855 0.105 75);
@@ -192,7 +231,7 @@
   --status-err: oklch(0.855 0.105 22);
   --status-err-bg: oklch(0.215 0.036 22);
   --status-err-border: oklch(0.440 0.080 22);
-  --sage: oklch(0.855 0.105 152);
+  --sage: oklch(0.840 0.130 160);
   --sage-soft: oklch(0.215 0.036 152);
   --sage-border: oklch(0.440 0.080 152);
   --dom-ai-fg: oklch(0.855 0.095 28);
@@ -227,22 +266,25 @@
   --dom-gov-border: oklch(0.435 0.075 318);
 }
 
-/* 2. Console Graphite (dark, plus legacy aliases oled, midnight, cobalt) */
+/* 3. Console Graphite (dark, plus legacy aliases oled, midnight, cobalt) */
 :root[data-theme="graphite"],
 :root[data-theme="oled"],
 :root[data-theme="midnight"],
 :root[data-theme="cobalt"] {
   color-scheme: dark;
   --bg-base: oklch(0.150 0.006 250);
+  --bg-player: oklch(0.165 0.007 250);
   --bg-panel: oklch(0.180 0.008 250);
   --bg-card: oklch(0.212 0.010 250);
   --bg-card-hover: oklch(0.245 0.012 250);
+  --bg-card-active: oklch(0.225 0.026 245);
   --bg-scrim: oklch(0.080 0.006 250 / 0.76);
   --fg-primary: oklch(0.950 0.006 250);
   --fg-secondary: oklch(0.845 0.010 250);
   --fg-muted: oklch(0.755 0.014 250);
   --fg-dim: oklch(0.685 0.014 250);
   --accent-1: oklch(0.750 0.125 245);
+  --accent-2: oklch(0.765 0.135 232);
   --accent-soft: oklch(0.235 0.035 245);
   --accent-border: oklch(0.450 0.080 245);
   --accent-ink: oklch(0.140 0.015 250);
@@ -251,7 +293,17 @@
   --border-control: oklch(0.560 0.014 250);
   --focus-ring: oklch(0.750 0.125 245);
   --shadow-color: oklch(0.060 0.006 250 / 0.55);
-  --status-ok: oklch(0.855 0.105 152);
+  --hero-grad-start: oklch(0.245 0.052 245);
+  --hero-grad-mid: oklch(0.180 0.008 250);
+  --hero-grad-end: oklch(0.215 0.030 230);
+  --hero-border: oklch(0.340 0.050 245);
+  --cover-grad-1: oklch(0.505 0.130 245);
+  --cover-grad-2: oklch(0.405 0.110 245);
+  --cover-grad-3: oklch(0.225 0.055 248);
+  --cover-fg: oklch(0.985 0.006 250);
+  --cover-sub: oklch(0.945 0.014 250);
+  --login-glow: oklch(0.285 0.070 245);
+  --status-ok: oklch(0.840 0.130 160);
   --status-ok-bg: oklch(0.215 0.036 152);
   --status-ok-border: oklch(0.440 0.080 152);
   --status-warn: oklch(0.855 0.105 75);
@@ -260,7 +312,7 @@
   --status-err: oklch(0.855 0.105 22);
   --status-err-bg: oklch(0.215 0.036 22);
   --status-err-border: oklch(0.440 0.080 22);
-  --sage: oklch(0.855 0.105 152);
+  --sage: oklch(0.840 0.130 160);
   --sage-soft: oklch(0.215 0.036 152);
   --sage-border: oklch(0.440 0.080 152);
   --dom-ai-fg: oklch(0.855 0.095 28);
@@ -295,20 +347,22 @@
   --dom-gov-border: oklch(0.435 0.075 318);
 }
 
-/* 1. Cyberpunk Studio (default dark) */
-:root,
+/* 2. Cyberpunk Studio (dark) */
 :root[data-theme="cyberpunk"] {
   color-scheme: dark;
   --bg-base: oklch(0.145 0.008 260);
+  --bg-player: oklch(0.160 0.009 260);
   --bg-panel: oklch(0.175 0.010 260);
   --bg-card: oklch(0.205 0.012 260);
   --bg-card-hover: oklch(0.240 0.014 260);
+  --bg-card-active: oklch(0.225 0.028 30);
   --bg-scrim: oklch(0.080 0.008 260 / 0.76);
   --fg-primary: oklch(0.945 0.010 85);
   --fg-secondary: oklch(0.845 0.012 85);
   --fg-muted: oklch(0.755 0.014 255);
   --fg-dim: oklch(0.685 0.014 255);
   --accent-1: oklch(0.720 0.165 30);
+  --accent-2: oklch(0.765 0.135 232);
   --accent-soft: oklch(0.235 0.038 30);
   --accent-border: oklch(0.450 0.095 30);
   --accent-ink: oklch(0.140 0.012 30);
@@ -317,12 +371,17 @@
   --border-control: oklch(0.555 0.016 260);
   --focus-ring: oklch(0.720 0.165 30);
   --shadow-color: oklch(0.060 0.008 260 / 0.55);
-  --swatch-cyberpunk: oklch(0.720 0.165 30);
-  --swatch-graphite: oklch(0.750 0.125 245);
-  --swatch-tokyo-night: oklch(0.770 0.115 255);
-  --swatch-warm-stone: oklch(0.620 0.140 42);
-  --swatch-nordic: oklch(0.560 0.105 160);
-  --status-ok: oklch(0.855 0.105 152);
+  --hero-grad-start: oklch(0.255 0.065 30);
+  --hero-grad-mid: oklch(0.175 0.010 260);
+  --hero-grad-end: oklch(0.215 0.032 250);
+  --hero-border: oklch(0.350 0.065 30);
+  --cover-grad-1: oklch(0.520 0.155 30);
+  --cover-grad-2: oklch(0.410 0.130 30);
+  --cover-grad-3: oklch(0.220 0.060 28);
+  --cover-fg: oklch(0.985 0.008 85);
+  --cover-sub: oklch(0.945 0.018 85);
+  --login-glow: oklch(0.295 0.085 30);
+  --status-ok: oklch(0.840 0.130 160);
   --status-ok-bg: oklch(0.215 0.036 152);
   --status-ok-border: oklch(0.440 0.080 152);
   --status-warn: oklch(0.855 0.105 75);
@@ -331,7 +390,92 @@
   --status-err: oklch(0.855 0.105 22);
   --status-err-bg: oklch(0.215 0.036 22);
   --status-err-border: oklch(0.440 0.080 22);
-  --sage: oklch(0.855 0.105 152);
+  --sage: oklch(0.840 0.130 160);
+  --sage-soft: oklch(0.215 0.036 152);
+  --sage-border: oklch(0.440 0.080 152);
+  --dom-ai-fg: oklch(0.855 0.095 28);
+  --dom-ai-bg: oklch(0.220 0.032 28);
+  --dom-ai-border: oklch(0.435 0.075 28);
+  --dom-cloud-fg: oklch(0.855 0.095 240);
+  --dom-cloud-bg: oklch(0.220 0.032 240);
+  --dom-cloud-border: oklch(0.435 0.075 240);
+  --dom-data-fg: oklch(0.855 0.095 192);
+  --dom-data-bg: oklch(0.220 0.032 192);
+  --dom-data-border: oklch(0.435 0.075 192);
+  --dom-sec-fg: oklch(0.855 0.095 14);
+  --dom-sec-bg: oklch(0.220 0.032 14);
+  --dom-sec-border: oklch(0.435 0.075 14);
+  --dom-devops-fg: oklch(0.855 0.095 75);
+  --dom-devops-bg: oklch(0.220 0.032 75);
+  --dom-devops-border: oklch(0.435 0.075 75);
+  --dom-sre-fg: oklch(0.855 0.095 75);
+  --dom-sre-bg: oklch(0.220 0.032 75);
+  --dom-sre-border: oklch(0.435 0.075 75);
+  --dom-arch-fg: oklch(0.855 0.095 272);
+  --dom-arch-bg: oklch(0.220 0.032 272);
+  --dom-arch-border: oklch(0.435 0.075 272);
+  --dom-dist-fg: oklch(0.855 0.095 272);
+  --dom-dist-bg: oklch(0.220 0.032 272);
+  --dom-dist-border: oklch(0.435 0.075 272);
+  --dom-finops-fg: oklch(0.855 0.095 152);
+  --dom-finops-bg: oklch(0.220 0.032 152);
+  --dom-finops-border: oklch(0.435 0.075 152);
+  --dom-gov-fg: oklch(0.855 0.095 318);
+  --dom-gov-bg: oklch(0.220 0.032 318);
+  --dom-gov-border: oklch(0.435 0.075 318);
+}
+
+/* 1. Direction C — Cinematic Dark Audio Studio (default dark) */
+:root,
+:root[data-theme="cinematic"] {
+  color-scheme: dark;
+  --bg-base: oklch(0.148 0.014 282);
+  --bg-player: oklch(0.168 0.016 282);
+  --bg-panel: oklch(0.192 0.020 282);
+  --bg-card: oklch(0.230 0.024 282);
+  --bg-card-hover: oklch(0.265 0.028 282);
+  --bg-card-active: oklch(0.222 0.036 288);
+  --bg-scrim: oklch(0.080 0.012 282 / 0.78);
+  --fg-primary: oklch(0.968 0.008 282);
+  --fg-secondary: oklch(0.865 0.022 282);
+  --fg-muted: oklch(0.755 0.026 282);
+  --fg-dim: oklch(0.700 0.024 282);
+  --accent-1: oklch(0.745 0.145 292);
+  --accent-2: oklch(0.765 0.135 232);
+  --accent-soft: oklch(0.245 0.048 292);
+  --accent-border: oklch(0.470 0.095 292);
+  --accent-ink: oklch(0.148 0.014 282);
+  --accent-text: oklch(0.745 0.145 292);
+  --border-subtle: oklch(0.295 0.030 282);
+  --border-control: oklch(0.560 0.032 282);
+  --focus-ring: oklch(0.745 0.145 292);
+  --shadow-color: oklch(0.060 0.012 282 / 0.60);
+  --hero-grad-start: oklch(0.265 0.085 290);
+  --hero-grad-mid: oklch(0.192 0.020 282);
+  --hero-grad-end: oklch(0.245 0.048 238);
+  --hero-border: oklch(0.325 0.065 288);
+  --cover-grad-1: oklch(0.525 0.195 292);
+  --cover-grad-2: oklch(0.420 0.185 288);
+  --cover-grad-3: oklch(0.245 0.095 282);
+  --cover-fg: oklch(0.985 0.008 292);
+  --cover-sub: oklch(0.955 0.020 292);
+  --login-glow: oklch(0.325 0.115 290);
+  --swatch-cinematic: oklch(0.745 0.145 292);
+  --swatch-cyberpunk: oklch(0.720 0.165 30);
+  --swatch-graphite: oklch(0.750 0.125 245);
+  --swatch-tokyo-night: oklch(0.770 0.115 255);
+  --swatch-warm-stone: oklch(0.620 0.140 42);
+  --swatch-nordic: oklch(0.560 0.105 160);
+  --status-ok: oklch(0.840 0.130 160);
+  --status-ok-bg: oklch(0.215 0.036 152);
+  --status-ok-border: oklch(0.440 0.080 152);
+  --status-warn: oklch(0.855 0.105 75);
+  --status-warn-bg: oklch(0.215 0.036 75);
+  --status-warn-border: oklch(0.440 0.080 75);
+  --status-err: oklch(0.855 0.105 22);
+  --status-err-bg: oklch(0.215 0.036 22);
+  --status-err-border: oklch(0.440 0.080 22);
+  --sage: oklch(0.840 0.130 160);
   --sage-soft: oklch(0.215 0.036 152);
   --sage-border: oklch(0.440 0.080 152);
   --dom-ai-fg: oklch(0.855 0.095 28);
@@ -393,7 +537,9 @@ a {
 }
 
 details.theme-dropdown:not([open]) > .theme-dropdown-menu,
-details.theme-dropdown:not([open]) .theme-dropdown-menu * {
+details.theme-dropdown:not([open]) .theme-dropdown-menu *,
+details.tp-account-dropdown:not([open]) > .tp-account-menu,
+details.tp-account-dropdown:not([open]) .tp-account-menu * {
   display: none !important;
 }
 
