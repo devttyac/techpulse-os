@@ -41,6 +41,7 @@ function createChatRuntime(fetchHandler) {
   const elements = new Map();
   const docListeners = new Map();
   const innerHtmlViolations = [];
+  const scrollIntoViewCalls = [];
 
   function makeNode(tag = 'div', id = '', forbidInnerHtml = false) {
     const classes = new Set();
@@ -135,6 +136,9 @@ function createChatRuntime(fetchHandler) {
       },
       querySelectorAll() { return []; },
       querySelector() { return null; },
+      scrollIntoView(opts) {
+        scrollIntoViewCalls.push({ node: this, opts });
+      },
       pause() {},
       load() {},
       focus() {},
@@ -223,7 +227,7 @@ function createChatRuntime(fetchHandler) {
     vm.runInContext(mod.code, context, { filename: `static/js/${mod.name}` });
   }
 
-  return { elements, context, innerHtmlViolations };
+  return { elements, context, innerHtmlViolations, scrollIntoViewCalls };
 }
 
 function jsonReply(status, body) {
@@ -703,4 +707,262 @@ test('CR-003: clicking starter or follow-up chip while a request is in flight ne
   resolveInFlight();
   await new Promise((resolve) => setImmediate(resolve));
   assert.equal(chatInput.value, 'Unsent user draft typed while waiting');
+});
+
+test('PR #74: live-sending UX clears #chat-input immediately, disables #chat-send-btn, renders live user bubble + .tp-chat-thinking instead of empty prompt, and restores question on 401', async () => {
+  const stylesCss = fs.readFileSync(path.join(REPO_ROOT, 'static', 'styles.css'), 'utf8');
+  assert.match(stylesCss, /\.tp-chat-thinking\{/);
+  assert.match(stylesCss, /\.tp-thinking-dots\{/);
+  assert.match(stylesCss, /#chat-send-btn:disabled\{/);
+
+  const ep = buildMultiSourceEpisode();
+  let resolveChatPost = null;
+  let return401 = false;
+
+  const r = createChatRuntime(async (url, options = {}) => {
+    if (url === '/api/episodes') return jsonReply(200, { episodes: [ep] });
+    if (url === '/api/episodes/ep-410/chat') {
+      return jsonReply(200, {
+        episode_id: 'ep-410',
+        history_complete: true,
+        completed_turns: [],
+        open_attempts: [],
+        attempts: [],
+        events_by_attempt: {},
+      });
+    }
+    if (url === '/api/chat' && options.method === 'POST') {
+      return new Promise((resolve) => {
+        resolveChatPost = () => {
+          if (return401) {
+            resolve(jsonReply(401, { detail: 'Session expired' }));
+            return;
+          }
+          resolve(jsonReply(200, {
+            status: 'validated',
+            turn_id: 'turn-live-1',
+            answer: 'Grounded answer after live search [1].',
+            citations: [
+              {
+                article_id: 'art-cf-edge',
+                version_id: 'a'.repeat(64),
+                passage_id: `${'a'.repeat(64)}:b1:0:64`,
+                title: 'Zero-RTT Edge Routing Architecture',
+                publisher: 'Cloudflare Blog',
+                source_url: 'https://blog.cloudflare.com/zero-rtt-edge-routing',
+              },
+            ],
+          }));
+        };
+      });
+    }
+    return jsonReply(404, {});
+  });
+
+  r.context.TechPulse.chat.initChat();
+  await r.context.loadEpisodesFromBackend();
+  await new Promise((resolve) => setImmediate(resolve));
+
+  const chatInput = r.elements.get('chat-input');
+  const sendBtn = r.elements.get('chat-send-btn');
+  const stopBtn = r.elements.get('chat-stop-btn');
+  const chatMessages = r.elements.get('chat-messages');
+
+  // Before send: empty-state prompt visible, send enabled
+  assert.match(collectText(chatMessages), /Ask a grounded question about ep-410 saved articles\./);
+  assert.equal(sendBtn.disabled, false);
+
+  // Click a starter chip -> immediately clears #chat-input, disables #chat-send-btn, hides empty prompt, shows user bubble + thinking bubble
+  const starterBtns = findNodes(
+    r.elements.get('chat-starter-chips'),
+    (n) => n.tagName === 'BUTTON' && String(n.className || '').includes('tp-starter-chip')
+  );
+  const chipQuestion = starterBtns[0].textContent;
+  starterBtns[0].click();
+
+  assert.equal(chatInput.value, '', '#chat-input must clear immediately on send');
+  assert.equal(sendBtn.disabled, true, '#chat-send-btn must be disabled while request is in flight');
+  assert.equal(sendBtn.getAttribute('aria-busy'), 'true');
+  assert.equal(stopBtn.classList.contains('hidden'), false, '#chat-stop-btn must be visible while in flight');
+  assert.equal(r.elements.get('chat-status-banner').classList.contains('hidden'), true, 'Redundant info sending banner stays hidden');
+
+  const inFlightText = collectText(chatMessages);
+  assert.doesNotMatch(inFlightText, /Ask a grounded question about ep-410 saved articles\./);
+  assert.ok(inFlightText.includes(chipQuestion), 'Live user question bubble must appear immediately');
+  assert.match(inFlightText, /Searching saved sources\.\.\./);
+
+  const thinkingNodes = findNodes(chatMessages, (n) => String(n.className || '').includes('tp-chat-thinking'));
+  assert.equal(thinkingNodes.length, 1);
+  assert.equal(thinkingNodes[0].getAttribute('role'), 'status');
+  const dotNodes = findNodes(
+    thinkingNodes[0],
+    (n) => String(n.className || '').split(/\s+/).includes('tp-thinking-dot')
+  );
+  assert.equal(dotNodes.length, 3);
+
+  // Resolve in-flight request -> thinking bubble replaced by grounded turn, send re-enabled
+  resolveChatPost();
+  await new Promise((resolve) => setImmediate(resolve));
+
+  assert.equal(sendBtn.disabled, false);
+  assert.equal(sendBtn.getAttribute('aria-busy'), 'false');
+  assert.equal(stopBtn.classList.contains('hidden'), true);
+  assert.equal(findNodes(chatMessages, (n) => String(n.className || '').includes('tp-chat-thinking')).length, 0);
+  assert.match(collectText(chatMessages), /Grounded answer after live search/);
+  assert.deepEqual(r.innerHtmlViolations, []);
+
+  // Verify 401 session expiry restores cleared question back into #chat-input (TP40 contract)
+  return401 = true;
+  chatInput.value = 'Preserve me across 401';
+  r.context.handleChatSubmit();
+  assert.equal(chatInput.value, '', 'Cleared immediately while in flight');
+  resolveChatPost();
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(chatInput.value, 'Preserve me across 401', 'Restored into #chat-input on 401');
+});
+
+test('PR #74 polish: Markdown headings (#..####), quoted italic *"..."*, chip disabled + data-sending, Send<->Stop swap & stopChatRequest reset, and scrollIntoView({ block: "start" })', async () => {
+  const html = fs.readFileSync(path.join(REPO_ROOT, 'static', 'index.html'), 'utf8');
+  const stylesCss = fs.readFileSync(path.join(REPO_ROOT, 'static', 'styles.css'), 'utf8');
+
+  // Verify #chat-stop-btn sits inside <form id="chat-form"> next to #chat-send-btn, and single crisp focus-within ring
+  assert.match(html, /<form id="chat-form"[\s\S]*?id="chat-send-btn"[\s\S]*?id="chat-stop-btn"[\s\S]*?<\/form>/);
+  assert.match(stylesCss, /\.tp-md-h\{/);
+  assert.match(stylesCss, /#chat-messages \.me-2\.tp-chat-thinking/);
+  assert.match(stylesCss, /\.bc-p-inp:focus-within\{[^}]*outline:none/);
+
+  const ep = buildMultiSourceEpisode();
+  let resolvePost = null;
+
+  const r = createChatRuntime(async (url, options = {}) => {
+    if (url === '/api/episodes') return jsonReply(200, { episodes: [ep] });
+    if (url === '/api/episodes/ep-410/chat') {
+      return jsonReply(200, {
+        episode_id: 'ep-410',
+        history_complete: true,
+        completed_turns: [
+          {
+            turn_id: 'turn-seed',
+            attempt_id: 'att-seed',
+            episode_id: 'ep-410',
+            question: 'Initial overview?',
+            answer: 'Overview complete.',
+            citations: [],
+            follow_up_questions: ['How does coalescing affect p99?'],
+          },
+        ],
+        open_attempts: [],
+        attempts: [{ attempt_id: 'att-seed', episode_id: 'ep-410', question: 'Initial overview?', state: 'complete' }],
+        events_by_attempt: {},
+      });
+    }
+    if (url === '/api/chat' && options.method === 'POST') {
+      return new Promise((resolve) => {
+        resolvePost = () => resolve(jsonReply(200, {
+          status: 'validated',
+          turn_id: 'turn-polished-2',
+          attempt_id: 'turn-polished-2',
+          answer: [
+            'Intro paragraph before heading.',
+            '### 1. Strategic Architecture [1]',
+            'The paper frames this as *"An agent-run software company"* operating at edge scale.',
+          ].join('\n'),
+          citations: [
+            {
+              article_id: 'art-cf-edge',
+              version_id: 'a'.repeat(64),
+              passage_id: `${'a'.repeat(64)}:b1:0:64`,
+              title: 'Zero-RTT Edge Routing Architecture',
+              publisher: 'Cloudflare Blog',
+              source_url: 'https://blog.cloudflare.com/zero-rtt-edge-routing',
+            },
+          ],
+          follow_up_questions: ['What happens on fallback?'],
+        }));
+      });
+    }
+    return jsonReply(404, {});
+  });
+
+  r.context.TechPulse.chat.initChat();
+  await r.context.loadEpisodesFromBackend();
+  await new Promise((resolve) => setImmediate(resolve));
+
+  const sendBtn = r.elements.get('chat-send-btn');
+  const stopBtn = r.elements.get('chat-stop-btn');
+  const chatMessages = r.elements.get('chat-messages');
+  chatMessages.scrollHeight = 640;
+
+  const starterBtns = findNodes(
+    r.elements.get('chat-starter-chips'),
+    (n) => n.tagName === 'BUTTON' && String(n.className || '').includes('tp-starter-chip')
+  );
+  const initialFollowUps = findNodes(
+    chatMessages,
+    (n) => n.tagName === 'BUTTON' && String(n.className || '').includes('tp-followup-chip')
+  );
+  assert.equal(starterBtns[0].disabled, false);
+  assert.equal(initialFollowUps[0].disabled, false);
+
+  // 1. Click starterBtns[0] -> Send hides in-place, Stop appears, chips disable + active chip marked data-sending="true"
+  starterBtns[0].click();
+
+  assert.equal(sendBtn.classList.contains('hidden'), true, '#chat-send-btn hides in-place while in flight');
+  assert.equal(sendBtn.disabled, true);
+  assert.equal(stopBtn.classList.contains('hidden'), false, '#chat-stop-btn swaps in while in flight');
+  assert.equal(chatMessages.scrollTop, 640, 'In-flight render scrolls #chat-messages to bottom');
+
+  assert.equal(starterBtns[0].disabled, true);
+  assert.equal(starterBtns[0].getAttribute('aria-disabled'), 'true');
+  assert.equal(starterBtns[0].getAttribute('data-sending'), 'true');
+  assert.equal(starterBtns[1].disabled, true);
+  assert.equal(starterBtns[1].getAttribute('data-sending'), null);
+
+  const inFlightFollowUps = findNodes(
+    chatMessages,
+    (n) => n.tagName === 'BUTTON' && String(n.className || '').includes('tp-followup-chip')
+  );
+  assert.equal(inFlightFollowUps[0].disabled, true);
+  assert.equal(inFlightFollowUps[0].getAttribute('aria-disabled'), 'true');
+
+  // 2. Test stopChatRequest() -> clears .tp-chat-thinking, restores Send, hides Stop, and re-enables chips
+  r.context.TechPulse.chat.stopChatRequest();
+  assert.equal(findNodes(chatMessages, (n) => String(n.className || '').includes('tp-chat-thinking')).length, 0);
+  assert.equal(sendBtn.classList.contains('hidden'), false);
+  assert.equal(sendBtn.disabled, false);
+  assert.equal(stopBtn.classList.contains('hidden'), true);
+  assert.equal(starterBtns[0].disabled, false);
+  assert.equal(starterBtns[0].getAttribute('aria-disabled'), 'false');
+  assert.equal(starterBtns[0].getAttribute('data-sending'), null);
+
+  // 3. Start a second request and let it complete -> verifies headings, *"..."* italics, and scrollIntoView({ block: 'start' })
+  r.scrollIntoViewCalls.length = 0;
+  starterBtns[1].click();
+  assert.equal(starterBtns[1].getAttribute('data-sending'), 'true');
+  resolvePost();
+  await new Promise((resolve) => setImmediate(resolve));
+
+  // Smart scroll scrolled the start of the newly completed turn into view
+  assert.equal(r.scrollIntoViewCalls.length, 1);
+  assert.equal(r.scrollIntoViewCalls[0].opts.block, 'start');
+  assert.equal(r.scrollIntoViewCalls[0].opts.behavior, 'smooth');
+  assert.equal(r.scrollIntoViewCalls[0].node.getAttribute('data-attempt-id'), 'turn-polished-2');
+
+  // Heading ### 1. Strategic Architecture [1] rendered as <h4> separate from paragraphs, with inline [1] badge inside!
+  const headings = findNodes(chatMessages, (n) => n.tagName === 'H4' && String(n.className || '').includes('tp-md-h'));
+  assert.equal(headings.length, 1);
+  assert.match(collectText(headings[0]), /1\. Strategic Architecture/);
+  const headingBadges = findNodes(headings[0], (n) => n.tagName === 'BUTTON' && String(n.className || '').includes('tp-inline-citation'));
+  assert.equal(headingBadges.length, 1);
+
+  // Paragraphs stayed separate from heading (no glued "### 1. Strategic Architecture" inside <p>)
+  const paragraphs = findNodes(chatMessages, (n) => n.tagName === 'P' && String(n.className || '').includes('tp-md-p'));
+  assert.ok(paragraphs.every((p) => !collectText(p).includes('###')));
+
+  // Quoted italic *"An agent-run software company"* rendered as <em> with zero raw '*' characters
+  const emNodes = findNodes(chatMessages, (n) => n.tagName === 'EM');
+  assert.equal(emNodes.length, 1);
+  assert.equal(emNodes[0].textContent, '"An agent-run software company"');
+  assert.doesNotMatch(collectText(r.scrollIntoViewCalls[0].node), /\*/);
+  assert.deepEqual(r.innerHtmlViolations, []);
 });

@@ -93,6 +93,7 @@
         historyLoaded: false,
         historyLoading: false,
         inFlight: null,
+        pendingScrollTurnId: '',
         lastRetryable: null,
         statusBanner: null,
         draftInput: '',
@@ -356,6 +357,40 @@
       }
       chipsEl.appendChild(btn);
     });
+
+    const epId = currentEpisodeId();
+    const state = epId ? conversationsByEpisode.get(epId) : null;
+    const hasInFlight = Boolean(state && state.inFlight && !state.inFlight.terminal);
+    syncChipInFlightStates(hasInFlight, hasInFlight && state.inFlight ? state.inFlight.question : '');
+  }
+
+  function syncChipInFlightStates(hasInFlight, activeQuestion) {
+    const normActive = hasInFlight && typeof activeQuestion === 'string' ? activeQuestion.trim() : '';
+    const visit = (root) => {
+      if (!root) return;
+      if (root.tagName === 'BUTTON') {
+        const cls = String(root.className || '');
+        if (cls.includes('tp-starter-chip') || cls.includes('tp-followup-chip')) {
+          root.disabled = Boolean(hasInFlight);
+          if (typeof root.setAttribute === 'function') {
+            root.setAttribute('aria-disabled', hasInFlight ? 'true' : 'false');
+            const isSendingThis = Boolean(normActive && String(root.textContent || '').trim() === normActive);
+            if (isSendingThis) {
+              root.setAttribute('data-sending', 'true');
+            } else if (typeof root.removeAttribute === 'function') {
+              root.removeAttribute('data-sending');
+            } else {
+              root.setAttribute('data-sending', 'false');
+            }
+          }
+        }
+      }
+      if (root.children && typeof root.children.length === 'number') {
+        Array.from(root.children).forEach(visit);
+      }
+    };
+    visit(el('chat-starter-chips'));
+    visit(el('chat-messages'));
   }
 
   function createInlineCitationBadge(doc, cit, index1Based, ep) {
@@ -384,7 +419,7 @@
   }
 
   // Strict DOM-Only Inline Markdown & [N] Citation Tokenizer (`code`, **bold**, *italic*, [1])
-  const INLINE_MD_RE = /(`[^`\n]+`|\*\*[^*\n]+\*\*|(?<=^|[\s(])\*[^*\n]+\*(?=$|[\s).,!?:;])|\[\d{1,4}\])/g;
+  const INLINE_MD_RE = /(`[^`\n]+`|\*\*[^*\n]+\*\*|(?<=^|[\s(["'\u2018\u201c\u2013\u2014:-])\*\S(?:[^*\n]*\S)?\*(?=$|[\s).,!?:;"'\u2019\u201d\]\u2013\u2014-])|\[\d{1,4}\])/g;
 
   function appendInlineMarkdown(doc, targetEl, text, citations, ep) {
     const str = String(text == null ? '' : text);
@@ -479,6 +514,17 @@
         continue;
       }
 
+      // Markdown heading (# .. ####)
+      const headingMatch = trimmed.match(/^#{1,4}\s+(.+)$/);
+      if (headingMatch) {
+        const hEl = doc.createElement('h4');
+        hEl.className = 'tp-md-h tp-wrap';
+        appendInlineMarkdown(doc, hEl, headingMatch[1].trim(), validCits, ep);
+        body.appendChild(hEl);
+        i += 1;
+        continue;
+      }
+
       // Unordered list (- / * / •)
       if (/^\s*(?:[-*•])\s+\S/.test(line)) {
         const ul = doc.createElement('ul');
@@ -516,6 +562,7 @@
         i < lines.length &&
         lines[i].trim() &&
         !lines[i].trim().startsWith('```') &&
+        !/^#{1,4}\s+/.test(lines[i].trim()) &&
         !/^\s*(?:[-*•]|\d+\.)\s+\S/.test(lines[i])
       ) {
         paraLines.push(lines[i].trim());
@@ -748,15 +795,60 @@
     return card;
   }
 
+  function renderPendingTurnNode(doc, attemptMeta) {
+    const wrapper = doc.createElement('div');
+    wrapper.className = 'space-y-2';
+    wrapper.setAttribute('data-attempt-id', (attemptMeta && attemptMeta.attemptId) || '');
+    wrapper.setAttribute('data-episode-id', (attemptMeta && attemptMeta.episodeId) || '');
+    wrapper.setAttribute('data-pending-turn', 'true');
+
+    const userBox = doc.createElement('div');
+    userBox.className = 'ms-6 text-xs tp-wrap';
+    userBox.textContent = (attemptMeta && attemptMeta.question) || '';
+    wrapper.appendChild(userBox);
+
+    const botBox = doc.createElement('div');
+    botBox.className = 'me-2 text-xs tp-chat-thinking';
+    botBox.setAttribute('role', 'status');
+    botBox.setAttribute('aria-live', 'polite');
+
+    const dots = doc.createElement('span');
+    dots.className = 'tp-thinking-dots';
+    dots.setAttribute('aria-hidden', 'true');
+    for (let d = 0; d < 3; d += 1) {
+      const dot = doc.createElement('span');
+      dot.className = 'tp-thinking-dot';
+      dots.appendChild(dot);
+    }
+    botBox.appendChild(dots);
+
+    const label = doc.createElement('span');
+    label.className = 'tp-thinking-label';
+    label.textContent = 'Searching saved sources...';
+    botBox.appendChild(label);
+
+    wrapper.appendChild(botBox);
+    return wrapper;
+  }
+
   function renderConversation(epId) {
     const threadEl = el('chat-messages');
+    const sendBtn = el('chat-send-btn');
     const stopBtn = el('chat-stop-btn');
     const retryBtn = el('chat-retry-btn');
+    const retryRow = el('chat-retry-row');
 
     if (!epId) {
       setStatusBanner('', 'info');
+      if (sendBtn) {
+        sendBtn.disabled = false;
+        if (sendBtn.classList) sendBtn.classList.remove('hidden');
+        if (typeof sendBtn.setAttribute === 'function') sendBtn.setAttribute('aria-busy', 'false');
+      }
       if (stopBtn && stopBtn.classList) stopBtn.classList.add('hidden');
       if (retryBtn && retryBtn.classList) retryBtn.classList.add('hidden');
+      if (retryRow && retryRow.classList) retryRow.classList.add('hidden');
+      syncChipInFlightStates(false, '');
       renderActivityPanel(null);
       if (threadEl) {
         clearChildren(threadEl);
@@ -767,30 +859,49 @@
 
     const state = ensureConversation(epId);
     const ep = state.episode || currentEpisode(epId);
-
-    setStatusBanner(state.statusBanner ? state.statusBanner.text : '', state.statusBanner ? state.statusBanner.tone : 'warn');
-
     const hasInFlight = Boolean(state.inFlight && !state.inFlight.terminal);
+    const activeQuestion = hasInFlight && state.inFlight ? state.inFlight.question : '';
+
+    if (sendBtn) {
+      sendBtn.disabled = hasInFlight;
+      if (sendBtn.classList) {
+        if (hasInFlight) sendBtn.classList.add('hidden');
+        else sendBtn.classList.remove('hidden');
+      }
+      if (typeof sendBtn.setAttribute === 'function') {
+        sendBtn.setAttribute('aria-busy', hasInFlight ? 'true' : 'false');
+      }
+    }
+
+    const bannerObj = state.statusBanner;
+    const showBanner = Boolean(bannerObj && bannerObj.text && !(hasInFlight && bannerObj.tone === 'info'));
+    setStatusBanner(showBanner ? bannerObj.text : '', bannerObj ? bannerObj.tone : 'warn');
+
     if (stopBtn && stopBtn.classList) {
       if (hasInFlight) stopBtn.classList.remove('hidden');
       else stopBtn.classList.add('hidden');
     }
+    const showRetry = Boolean(!hasInFlight && state.lastRetryable && state.lastRetryable.episodeId === epId);
     if (retryBtn && retryBtn.classList) {
-      if (!hasInFlight && state.lastRetryable && state.lastRetryable.episodeId === epId) {
-        retryBtn.classList.remove('hidden');
-      } else {
-        retryBtn.classList.add('hidden');
-      }
+      if (showRetry) retryBtn.classList.remove('hidden');
+      else retryBtn.classList.add('hidden');
+    }
+    if (retryRow && retryRow.classList) {
+      if (showRetry) retryRow.classList.remove('hidden');
+      else retryRow.classList.add('hidden');
     }
 
     renderActivityPanel(state);
 
-    if (!threadEl) return;
+    if (!threadEl) {
+      syncChipInFlightStates(hasInFlight, activeQuestion);
+      return;
+    }
     clearChildren(threadEl);
     const doc = global.document;
 
     const nonCompleteAttempts = state.attempts.filter((a) => a && a.state && a.state !== 'complete');
-    if (!state.turns.length && !nonCompleteAttempts.length) {
+    if (!state.turns.length && !nonCompleteAttempts.length && !hasInFlight) {
       const promptText = 'Ask a grounded question about ' + epId + ' saved articles.';
       if (doc && typeof doc.createElement === 'function') {
         const emptyP = doc.createElement('p');
@@ -800,16 +911,45 @@
       } else {
         threadEl.textContent = promptText;
       }
+      syncChipInFlightStates(false, '');
       return;
     }
 
     if (doc && typeof doc.createElement === 'function') {
+      let newlyCompletedTurnEl = null;
       state.turns.forEach((turn) => {
-        threadEl.appendChild(renderTurnNode(doc, turn, ep));
+        const turnEl = renderTurnNode(doc, turn, ep);
+        threadEl.appendChild(turnEl);
+        const tid = String((turn && (turn.turn_id || turn.attempt_id)) || '');
+        if (state.pendingScrollTurnId && tid && tid === state.pendingScrollTurnId) {
+          newlyCompletedTurnEl = turnEl;
+        }
       });
       nonCompleteAttempts.forEach((att) => {
         threadEl.appendChild(renderAttemptNode(doc, att));
       });
+      if (hasInFlight) {
+        threadEl.appendChild(renderPendingTurnNode(doc, state.inFlight));
+      }
+
+      syncChipInFlightStates(hasInFlight, activeQuestion);
+
+      if (hasInFlight) {
+        if (typeof threadEl.scrollHeight === 'number') {
+          threadEl.scrollTop = threadEl.scrollHeight;
+        }
+      } else if (newlyCompletedTurnEl) {
+        state.pendingScrollTurnId = '';
+        if (typeof newlyCompletedTurnEl.scrollIntoView === 'function') {
+          newlyCompletedTurnEl.scrollIntoView({ block: 'start', behavior: 'smooth' });
+        } else if (typeof newlyCompletedTurnEl.offsetTop === 'number') {
+          threadEl.scrollTop = newlyCompletedTurnEl.offsetTop;
+        } else if (typeof threadEl.scrollHeight === 'number') {
+          threadEl.scrollTop = threadEl.scrollHeight;
+        }
+      }
+    } else {
+      syncChipInFlightStates(hasInFlight, activeQuestion);
     }
   }
 
@@ -1037,7 +1177,16 @@
 
     state.inFlight = attemptMeta;
     state.activeAttemptId = attemptId;
-    state.statusBanner = { text: 'Sending grounded chat request for ' + requestEpisodeId + '...', tone: 'info' };
+    state.statusBanner = null;
+    state.draftInput = '';
+    const liveInput = el('chat-input');
+    if (
+      liveInput &&
+      currentEpisodeId() === requestEpisodeId &&
+      String(liveInput.value || '').trim() === String(question || '').trim()
+    ) {
+      liveInput.value = '';
+    }
     recordLocalEvent(state, attemptId, 'request_saved', 'ok', 'client_submitted');
     if (currentEpisodeId() === requestEpisodeId) renderConversation(requestEpisodeId);
 
@@ -1080,6 +1229,11 @@
       state.inFlight = null;
 
       if (res.status === 401) {
+        state.draftInput = question;
+        const inputAfter401 = el('chat-input');
+        if (inputAfter401 && currentEpisodeId() === requestEpisodeId && !String(inputAfter401.value || '').trim()) {
+          inputAfter401.value = question;
+        }
         recordLocalEvent(state, attemptId, 'terminal', 'failed', 'unauthorized_401');
         recordFailedAttempt(
           state,
@@ -1207,6 +1361,7 @@
           disclosure: typeof body.disclosure === 'string' ? body.disclosure : '',
         };
         state.turns.push(turnObj);
+        state.pendingScrollTurnId = String(turnObj.turn_id || turnObj.attempt_id || '');
         state.attempts.push({
           attempt_id: turnObj.attempt_id,
           request_id: turnObj.request_id,
