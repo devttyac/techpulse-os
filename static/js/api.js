@@ -273,13 +273,11 @@
     if (!doc) return;
     const leftDrawer = doc.getElementById('left-archive-drawer');
     const rightDrawer = doc.getElementById('right-producer-drawer');
-    const provDrawer = doc.getElementById('system-provenance-drawer');
     const scrim = doc.getElementById('workbench-drawer-scrim');
     if (!scrim || typeof scrim.setAttribute !== 'function') return;
     const anyOpen = Boolean(
       (leftDrawer && typeof leftDrawer.getAttribute === 'function' && leftDrawer.getAttribute('data-mobile-open') === 'true') ||
-      (rightDrawer && typeof rightDrawer.getAttribute === 'function' && rightDrawer.getAttribute('data-mobile-open') === 'true') ||
-      (provDrawer && provDrawer.classList && !provDrawer.classList.contains('hidden'))
+      (rightDrawer && typeof rightDrawer.getAttribute === 'function' && rightDrawer.getAttribute('data-mobile-open') === 'true')
     );
     scrim.setAttribute('data-open', anyOpen ? 'true' : 'false');
   }
@@ -381,8 +379,18 @@
     if (!doc) return;
     const drawer = doc.getElementById('system-provenance-drawer');
     const btn = doc.getElementById('toggle-provenance-drawer-btn');
-    if (drawer && drawer.classList) drawer.classList.add('hidden');
-    if (btn) btn.setAttribute('aria-expanded', 'false');
+    if (drawer) {
+      closeModal(drawer);
+    }
+    if (btn && typeof btn.setAttribute === 'function') btn.setAttribute('aria-expanded', 'false');
+    const shell = doc.getElementById('tp-studio-shell');
+    const authModal = doc.getElementById('auth-modal');
+    const settingsModal = doc.getElementById('settings-modal');
+    const authOpen = Boolean(authModal && authModal.classList && !authModal.classList.contains('hidden'));
+    const settingsOpen = Boolean(settingsModal && settingsModal.classList && !settingsModal.classList.contains('hidden'));
+    if (shell && shell.classList && !authOpen && !settingsOpen) {
+      shell.classList.remove('hidden');
+    }
     syncMobileScrim();
     if (provenanceTriggerEl && typeof provenanceTriggerEl.focus === 'function') {
       provenanceTriggerEl.focus();
@@ -398,12 +406,42 @@
     if (!drawer || !drawer.classList) return;
     const isHidden = drawer.classList.contains('hidden');
     if (isHidden) {
-      provenanceTriggerEl = btn || doc.activeElement || null;
-      drawer.classList.remove('hidden');
-      if (btn) btn.setAttribute('aria-expanded', 'true');
+      const trigger = (doc.activeElement && doc.activeElement !== doc.body) ? doc.activeElement : (btn || null);
+      provenanceTriggerEl = trigger;
+      const wb = doc.getElementById('tp-workbench');
+      const leftDrawer = doc.getElementById('left-archive-drawer');
+      const rightDrawer = doc.getElementById('right-producer-drawer');
+      const leftBtn = doc.getElementById('toggle-left-drawer-btn');
+      const rightBtn = doc.getElementById('toggle-right-drawer-btn');
+      if (wb && typeof wb.setAttribute === 'function') {
+        wb.setAttribute('data-left-open', 'false');
+        wb.setAttribute('data-left-collapsed', 'true');
+        wb.setAttribute('data-right-open', 'false');
+        wb.setAttribute('data-right-collapsed', 'true');
+      }
+      if (leftDrawer) {
+        if (typeof leftDrawer.setAttribute === 'function') leftDrawer.setAttribute('data-mobile-open', 'false');
+        if (leftDrawer.classList) leftDrawer.classList.add('hidden');
+      }
+      if (rightDrawer) {
+        if (typeof rightDrawer.setAttribute === 'function') rightDrawer.setAttribute('data-mobile-open', 'false');
+        if (rightDrawer.classList) rightDrawer.classList.add('hidden');
+      }
+      if (leftBtn && typeof leftBtn.setAttribute === 'function') leftBtn.setAttribute('aria-expanded', 'false');
+      if (rightBtn && typeof rightBtn.setAttribute === 'function') rightBtn.setAttribute('aria-expanded', 'false');
       syncMobileScrim();
+
+      const shell = doc.getElementById('tp-studio-shell');
+      const settingsModal = doc.getElementById('settings-modal');
+      if (settingsModal && settingsModal.classList) settingsModal.classList.add('hidden');
+      if (shell && shell.classList) shell.classList.add('hidden');
+      if (btn && typeof btn.setAttribute === 'function') btn.setAttribute('aria-expanded', 'true');
       const closeBtn = doc.getElementById('close-provenance-drawer-btn');
-      if (closeBtn && typeof closeBtn.focus === 'function') closeBtn.focus();
+      openModal(drawer, {
+        triggerEl: trigger,
+        initialFocusEl: closeBtn,
+        onClose: closeProvenanceDrawer,
+      });
     } else {
       closeProvenanceDrawer();
     }
@@ -482,6 +520,7 @@
     const keydownHandler = (event) => {
       if (!modalEl.classList || modalEl.classList.contains('hidden')) return;
       if (event.key === 'Escape') {
+        if (event.defaultPrevented) return;
         if (typeof event.preventDefault === 'function') event.preventDefault();
         onClose();
         return;

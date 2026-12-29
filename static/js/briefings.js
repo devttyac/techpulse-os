@@ -428,6 +428,38 @@
     }
   }
 
+  function extractCleanPublisherLabel(rawPub, rawUrl) {
+    const candidate = typeof rawPub === 'string' ? rawPub.trim() : '';
+    if (candidate && candidate !== 'publisher_article' && candidate !== 'single_html_article' && candidate !== 'source') {
+      return candidate;
+    }
+    if (typeof rawUrl === 'string' && rawUrl.trim()) {
+      try {
+        const parsed = new URL(rawUrl.trim());
+        if (parsed.hostname) return parsed.hostname.replace(/^www\./i, '');
+      } catch (e) { /* fall through */ }
+    }
+    return 'Source';
+  }
+
+  function extractNonDuplicateSourceSnippet(unit, titleText) {
+    const passages = unit && Array.isArray(unit.passages) ? unit.passages : [];
+    for (const p of passages) {
+      if (!p || typeof p.text !== 'string' || !p.text.trim()) continue;
+      let text = p.text.trim();
+      if (isDuplicateOfHeadline(text, titleText)) continue;
+      const stem = normalizeHeadlineStem(titleText);
+      const normP = normalizeTextKey(text);
+      if (stem && stem.length >= 12 && normP.startsWith(stem)) {
+        text = text.slice(titleText.trim().length).replace(/^[\s:|\-–—·.]+/, '').trim();
+      }
+      if (text && !isDuplicateOfHeadline(text, titleText)) {
+        return text.slice(0, 220);
+      }
+    }
+    return '';
+  }
+
   function renderSavedPassages(ep) {
     const doc = global.document;
     if (!doc) return;
@@ -435,26 +467,34 @@
     const countEl = doc.getElementById('saved-passages-count');
     if (!listEl) return;
     const units = collectSourceUnits(ep);
-    if (countEl) countEl.textContent = units.length + (units.length === 1 ? ' unit' : ' units');
+    if (countEl) countEl.textContent = units.length + (units.length === 1 ? ' source' : ' sources');
     if (!units.length) {
-      listEl.textContent = 'No saved supporting passages available for this episode.';
+      listEl.textContent = 'No saved sources available for this episode.';
       return;
     }
+    const tp = global.TechPulse || {};
+    const safe = tp.api && typeof tp.api.safeUrl === 'function' ? tp.api.safeUrl : () => '#';
     const esc = safeEscapeHtml;
     listEl.innerHTML = units.map((u) => {
-      const pub = (u.publication && u.publication.publisher) || 'Publisher';
       const pubUrl = (u.publication && u.publication.source_url) || '';
-      const title = u.title || u.article_title || 'Saved Source Unit';
+      const pub = extractCleanPublisherLabel(u.publication && u.publication.publisher, pubUrl);
+      const title = u.title || u.article_title || 'Saved Source';
       const firstPassage = Array.isArray(u.passages) && u.passages[0] ? u.passages[0] : null;
-      const preview = firstPassage && firstPassage.text ? firstPassage.text.slice(0, 180) : 'No extracted passage preview.';
-      const btn = firstPassage && firstPassage.passage_id
-        ? '<button type="button" data-passage-article="' + esc(u.article_id || '') + '" data-passage-version="' + esc(u.version_id || '') + '" data-passage-id="' + esc(firstPassage.passage_id) + '" data-passage-title="' + esc(title) + '" data-passage-pub="' + esc(pub) + '" data-passage-url="' + esc(pubUrl) + '" class="tp-inspect-passage bc-tbtn bc-tbtn-accent flex-shrink-0">Inspect</button>'
+      const preview = extractNonDuplicateSourceSnippet(u, title);
+      const safeHref = safe(pubUrl);
+      const inspectBtn = firstPassage && firstPassage.passage_id
+        ? '<button type="button" data-passage-article="' + esc(u.article_id || '') + '" data-passage-version="' + esc(u.version_id || '') + '" data-passage-id="' + esc(firstPassage.passage_id) + '" data-passage-title="' + esc(title) + '" data-passage-pub="' + esc(pub) + '" data-passage-url="' + esc(pubUrl) + '" class="tp-inspect-passage tp-pill-btn bc-tbtn-accent text-xs py-1.5 px-3">Inspect Passage</button>'
         : '';
-      return '<article class="bc-pt flex items-start justify-between gap-3">' +
-        '<div class="min-w-0 tp-measure-65"><strong>' + esc(title) + '</strong>' +
-        '<p class="text-[11px] font-mono theme-accent-text mb-1">' + esc(pub) + ' &middot; ' + esc(u.source_kind || 'source') + '</p>' +
-        '<p class="text-[12px] text-[var(--fg-secondary)] tp-wrap">' + esc(preview) + '</p></div>' +
-        btn + '</article>';
+      const sourceLink = safeHref !== '#'
+        ? '<a href="' + esc(safeHref) + '" target="_blank" rel="noopener noreferrer" class="tp-pill-btn text-xs py-1.5 px-3">Source &#8599;</a>'
+        : '';
+      return '<article class="bc-pt flex flex-wrap sm:flex-nowrap items-start justify-between gap-4">' +
+        '<div class="min-w-0 tp-measure-78">' +
+        '<p class="text-[11px] font-mono theme-accent-text mb-1">' + esc(pub) + '</p>' +
+        '<strong>' + esc(title) + '</strong>' +
+        (preview ? '<p class="text-[13px] text-[var(--fg-secondary)] tp-wrap mt-1">' + esc(preview) + '</p>' : '') +
+        '</div>' +
+        '<div class="flex items-center gap-2 flex-shrink-0">' + inspectBtn + sourceLink + '</div></article>';
     }).join('');
   }
 
@@ -479,7 +519,7 @@
     if (!doc) return;
     selectedDomainTab = tabId;
     const allBtn = doc.getElementById('tab-btn-all');
-    const tabCls = 'tab-btn px-2.5 sm:px-3 py-2 rounded-md text-[11px] font-semibold text-center truncate';
+    const tabCls = 'tab-btn px-3.5 py-1.5 text-xs font-semibold';
     if (tabId === 'all') {
       const ep = getCurrentEpisodeRecord();
       const populated = allTabs.filter((t) => _isDomainPopulated(ep, t));
@@ -535,6 +575,7 @@
     if (!event || !['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return;
     const target = event.target;
     if (!target || typeof target.getAttribute !== 'function') return;
+    if (target.getAttribute('role') !== 'tab') return;
 
     const consoleView = target.getAttribute('data-console-view');
     if (consoleView) {
@@ -943,6 +984,30 @@
     return String(val == null ? '' : val).trim().replace(/\s+/g, ' ').toLowerCase();
   }
 
+  function normalizeHeadlineStem(val) {
+    return normalizeTextKey(val)
+      .replace(/(?:\s+(?:\||-|–|—|·)\s+[^|\-–—·]{1,48})+$/g, '')
+      .replace(/[.!?…]+$/g, '')
+      .trim();
+  }
+
+  function isDuplicateOfHeadline(candidateText, headlineText) {
+    const normCand = normalizeTextKey(candidateText);
+    const normHead = normalizeTextKey(headlineText);
+    if (!normCand || !normHead) return false;
+    if (normCand === normHead) return true;
+    const stemCand = normalizeHeadlineStem(candidateText);
+    const stemHead = normalizeHeadlineStem(headlineText);
+    if (stemCand && stemHead && stemCand === stemHead) return true;
+    if (normCand.length >= 16 && normHead.startsWith(normCand)) return true;
+    if (stemCand.length >= 16 && stemHead.startsWith(stemCand)) return true;
+    return false;
+  }
+
+  function stripLeadingBulletMarker(val) {
+    return String(val == null ? '' : val).replace(/^\s*[-•*‣▪◦]\s+/, '').trim();
+  }
+
   function collectUniqueArticleCitations(briefing) {
     const out = [];
     const seen = new Set();
@@ -1052,17 +1117,25 @@
       }
 
       const normTitle = normalizeTextKey(articleTitle);
-      const seenTakeawayKeys = new Set([normTitle]);
+      const stemTitle = normalizeHeadlineStem(articleTitle);
+      const seenTakeawayKeys = new Set([normTitle, stemTitle].filter(Boolean));
       const rawSummary = typeof b.summary === 'string' ? b.summary.trim() : '';
       const normSummary = normalizeTextKey(rawSummary);
-      const showSummary = Boolean(rawSummary && normSummary !== normTitle);
-      if (showSummary) seenTakeawayKeys.add(normSummary);
+      const showSummary = Boolean(rawSummary && !isDuplicateOfHeadline(rawSummary, articleTitle));
+      if (showSummary) {
+        seenTakeawayKeys.add(normSummary);
+        const stemSummary = normalizeHeadlineStem(rawSummary);
+        if (stemSummary) seenTakeawayKeys.add(stemSummary);
+      }
 
       const dedupedTakeaways = (Array.isArray(b.takeaways) ? b.takeaways : []).filter((tk) => {
         if (!tk || typeof tk.text !== 'string' || !tk.text.trim()) return false;
+        if (isDuplicateOfHeadline(tk.text, articleTitle)) return false;
         const key = normalizeTextKey(tk.text);
-        if (!key || seenTakeawayKeys.has(key)) return false;
+        const stemKey = normalizeHeadlineStem(tk.text);
+        if (!key || seenTakeawayKeys.has(key) || (stemKey && seenTakeawayKeys.has(stemKey))) return false;
         seenTakeawayKeys.add(key);
+        if (stemKey) seenTakeawayKeys.add(stemKey);
         return true;
       });
 
@@ -1072,7 +1145,7 @@
           : '';
         return '<li class="p-3.5 rounded-xl bg-[var(--bg-card)] border border-[var(--border-subtle)] space-y-1.5">' +
           '<div class="flex flex-wrap items-center gap-2">' + renderAttributionBadge(tk.attribution_label) + '</div>' +
-          '<p class="text-[13.5px] leading-relaxed text-[var(--fg-primary)] tp-measure-65 tp-wrap">' + esc(tk.text) + '</p>' +
+          '<p class="text-[13.5px] leading-relaxed text-[var(--fg-primary)] tp-measure-78 tp-wrap">' + esc(tk.text) + '</p>' +
           caveats +
           '</li>';
       }).join('');
@@ -1082,26 +1155,31 @@
         imp &&
         typeof imp.text === 'string' &&
         imp.text.trim() &&
-        !seenTakeawayKeys.has(normalizeTextKey(imp.text))
+        !isDuplicateOfHeadline(imp.text, articleTitle) &&
+        !seenTakeawayKeys.has(normalizeTextKey(imp.text)) &&
+        !seenTakeawayKeys.has(normalizeHeadlineStem(imp.text))
       );
       const impHtml = showImp ? '<div class="p-3.5 rounded-xl bg-[var(--bg-card)] border border-[var(--border-subtle)] space-y-1.5">' +
         '<div class="flex flex-wrap items-center justify-between gap-2">' +
         '<span class="text-xs font-bold theme-accent-text">Practical Implication</span>' +
         renderAttributionBadge(imp.attribution_label) +
         '</div>' +
-        '<p class="text-[13px] leading-relaxed text-[var(--fg-primary)] tp-measure-65 tp-wrap">' + esc(imp.text) + '</p>' +
+        '<p class="text-[13px] leading-relaxed text-[var(--fg-primary)] tp-measure-78 tp-wrap">' + esc(imp.text) + '</p>' +
         (Array.isArray(imp.caveats) && imp.caveats.length ? '<p class="text-[11.5px] text-[var(--status-warn)] tp-wrap">Qualification: ' + esc(imp.caveats.join('; ')) + '</p>' : '') +
         '</div>' : '';
 
       const angle = b.interview_angle;
+      const cleanAnglePoints = (angle && Array.isArray(angle.talking_points))
+        ? angle.talking_points.map(stripLeadingBulletMarker).filter(Boolean)
+        : [];
       const angleHtml = angle ? '<div class="p-3.5 rounded-xl bg-[var(--bg-card)] border border-[var(--border-subtle)] space-y-1.5">' +
         '<div class="flex flex-wrap items-center justify-between gap-2">' +
         '<h5 class="text-xs font-bold text-[var(--status-warn)]">Interview Angle</h5>' +
         (angle.is_hypothetical ? '<span class="tp-dom-badge" data-domain="arch">' + esc(angle.hypothetical_label || 'Hypothetical scenario') + '</span>' : '') +
         '</div>' +
-        '<p class="text-[13px] font-semibold text-[var(--fg-primary)] tp-measure-65 tp-wrap">' + esc(angle.question) + '</p>' +
-        (Array.isArray(angle.talking_points) && angle.talking_points.length
-          ? '<ul class="list-disc ml-4 text-xs text-[var(--fg-secondary)] space-y-1 tp-measure-65">' + angle.talking_points.map((pt) => '<li class="tp-wrap">' + esc(pt) + '</li>').join('') + '</ul>'
+        '<p class="text-[13px] font-semibold text-[var(--fg-primary)] tp-measure-78 tp-wrap">' + esc(angle.question) + '</p>' +
+        (cleanAnglePoints.length
+          ? '<ul class="list-disc ml-4 text-xs text-[var(--fg-secondary)] space-y-1 tp-measure-78">' + cleanAnglePoints.map((pt) => '<li class="tp-wrap">' + esc(pt) + '</li>').join('') + '</ul>'
           : '') +
         '</div>' : '';
 
@@ -1115,7 +1193,7 @@
         '</div>' +
         '<div class="space-y-2">' +
         '<h4 class="font-serif text-lg sm:text-xl font-semibold text-[var(--fg-primary)] tp-wrap"><button type="button" class="tp-open-article text-left hover:underline theme-accent-text cursor-pointer" data-reader-episode="' + esc(ep.id || '') + '" data-reader-article="' + esc(job.article_id || '') + '" data-reader-title="' + esc(articleTitle) + '" data-reader-pub="' + esc(publisherName) + '" data-reader-url="' + esc(publisherUrl) + '" data-reader-domain="' + esc(dom) + '">' + esc(articleTitle) + '</button></h4>' +
-        (showSummary ? '<p class="text-sm text-[var(--fg-secondary)] leading-relaxed tp-measure-65 tp-wrap">' + esc(rawSummary) + '</p>' : '') +
+        (showSummary ? '<p class="text-sm text-[var(--fg-secondary)] leading-relaxed tp-measure-78 tp-wrap">' + esc(rawSummary) + '</p>' : '') +
         '</div>' +
         (takeawaysHtml ? '<div class="space-y-2"><h5 class="text-[11px] font-bold text-[var(--fg-muted)] uppercase font-mono">Key Takeaways</h5><ul class="space-y-2.5">' + takeawaysHtml + '</ul></div>' : '') +
         impHtml +
@@ -1149,7 +1227,7 @@
         const sourceEl = href !== '#'
           ? '<a href="' + esc(href) + '" target="_blank" rel="noopener noreferrer" class="text-xs theme-accent-text hover:underline">' + esc(story.source_name) + ' \u00b7 Read source</a>'
           : '<span class="text-xs text-[var(--fg-muted)]">' + esc(story.source_name) + '</span>';
-        return '<article data-story-id="' + esc(story.story_id) + '" class="space-y-2 tp-measure-65">' +
+        return '<article data-story-id="' + esc(story.story_id) + '" class="space-y-2 tp-measure-78">' +
           '<h4 class="font-serif text-base font-semibold text-[var(--fg-primary)] tp-wrap"><button type="button" class="tp-open-article text-left hover:underline theme-accent-text cursor-pointer" data-reader-episode="' + esc(ep.id || '') + '" data-reader-title="' + esc(story.source_title) + '" data-reader-pub="' + esc(story.source_name || '') + '" data-reader-url="' + esc(story.source_url || '') + '" data-reader-domain="' + esc(dom) + '">' + esc(story.source_title) + '</button></h4>' +
           (story.summary.length
             ? '<ul class="text-xs text-[var(--fg-secondary)] space-y-2">' + story.summary.map((text) => '<li class="tp-wrap">' + esc(text) + '</li>').join('') + '</ul><p class="text-[10px] text-[var(--fg-dim)]">Received RSS excerpts; article bodies were not acquired.</p>'
@@ -1157,6 +1235,61 @@
           sourceEl +
           '</article>';
       }).join('') + '</div>';
+  }
+
+  function countDomainStories(ep, dom, hasManagedBriefings, display) {
+    const tp = global.TechPulse || {};
+    if (!ep || !dom) return 0;
+    if (hasManagedBriefings) {
+      return getManagedJobsForDomain(ep, dom).length;
+    }
+    if (display && display.state !== 'absent' && Array.isArray(display.stories)) {
+      return display.stories.filter((story) => story && story.domain === dom).length;
+    }
+    const data = ep.takeaways && ep.takeaways[dom];
+    const hasContent = tp.episodes && typeof tp.episodes.hasDomainContent === 'function'
+      ? tp.episodes.hasDomainContent(ep, dom)
+      : Boolean(data && (data.title || (Array.isArray(data.bullets) && data.bullets.length)));
+    if (!hasContent || !data) return 0;
+    if (Array.isArray(data.sources) && data.sources.length > 0) return data.sources.length;
+    return 1;
+  }
+
+  function updateDomainTabCounts(ep, hasManagedBriefings, display) {
+    const tp = global.TechPulse || {};
+    const doc = global.document;
+    if (!doc || !ep) return;
+    const allDomains = tp.DOMAIN_IDS || ['ai', 'cloud', 'data', 'sec', 'devops', 'arch', 'finops', 'gov'];
+    const styles = tp.DOMAIN_STYLES || {};
+    let totalCount = 0;
+
+    allDomains.forEach((dom) => {
+      const count = countDomainStories(ep, dom, hasManagedBriefings, display);
+      totalCount += count;
+      const btn = doc.getElementById('tab-btn-' + dom);
+      if (!btn) return;
+      const storedBase = typeof btn.getAttribute === 'function' ? btn.getAttribute('data-base-label') : '';
+      const rawText = String(btn.textContent || '').replace(/\s*\(\d+\)\s*$/, '').trim();
+      const baseLabel = storedBase || rawText || (styles[dom] && styles[dom].label) || dom.toUpperCase();
+      if (typeof btn.setAttribute === 'function') {
+        btn.setAttribute('data-base-label', baseLabel);
+        btn.setAttribute('data-story-count', String(count));
+        btn.setAttribute('data-empty', count === 0 ? 'true' : 'false');
+      }
+      btn.textContent = baseLabel + ' (' + count + ')';
+    });
+
+    const allBtn = doc.getElementById('tab-btn-all');
+    if (allBtn) {
+      const storedAllBase = typeof allBtn.getAttribute === 'function' ? allBtn.getAttribute('data-base-label') : '';
+      const rawAllText = String(allBtn.textContent || '').replace(/\s*\(\d+\)\s*$/, '').trim();
+      const allBase = storedAllBase || rawAllText || 'All Domains';
+      if (typeof allBtn.setAttribute === 'function') {
+        allBtn.setAttribute('data-base-label', allBase);
+        allBtn.setAttribute('data-story-count', String(totalCount));
+      }
+      allBtn.textContent = allBase + ' (' + totalCount + ')';
+    }
   }
 
   function updateAllDomainContent(ep) {
@@ -1228,12 +1361,12 @@
           '<span class="text-[11px] text-[var(--fg-muted)] font-mono">Released: ' + esc(data.release_date || ep.date || 'Date unavailable') + '</span>' +
           '</div>' +
           legacyNotice +
-          '<div class="tp-measure-65">' +
+          '<div class="tp-measure-78">' +
           '<h4 class="font-serif text-base sm:text-lg font-semibold text-[var(--fg-primary)] tp-wrap"><button type="button" class="tp-open-article text-left hover:underline theme-accent-text cursor-pointer" data-reader-episode="' + esc(ep.id || '') + '" data-reader-title="' + esc(data.title || '') + '" data-reader-pub="' + esc((data.sources && data.sources[0] && data.sources[0].title) || '') + '" data-reader-date="' + esc(data.release_date || ep.date || '') + '" data-reader-url="' + esc((data.sources && data.sources[0] && data.sources[0].url) || '') + '" data-reader-domain="' + esc(dom) + '">' + esc(data.title) + '</button></h4>' +
           '<ul class="text-xs sm:text-[13.5px] text-[var(--fg-secondary)] space-y-2 mt-2.5">' + bulletsHtml + '</ul>' +
           (hasPassages ? '' : '<p class="text-xs text-[var(--fg-muted)] mt-2.5">No takeaway summary passages recorded for this available domain.</p>') +
           '</div>' +
-          (data.interview_framing ? '<div class="p-3.5 rounded-lg bg-[var(--bg-panel)] border border-[var(--border-subtle)] space-y-1 tp-measure-65">' +
+          (data.interview_framing ? '<div class="p-3.5 rounded-lg bg-[var(--bg-panel)] border border-[var(--border-subtle)] space-y-1 tp-measure-78">' +
             '<h5 class="text-xs font-bold text-[var(--status-warn)]">How to Frame in an Interview</h5>' +
             '<p class="text-xs text-[var(--fg-secondary)] tp-wrap">' + esc(data.interview_framing) + '</p></div>' : '') +
           (sourcesHtml ? '<div class="pt-3 border-t border-[var(--border-subtle)] flex flex-wrap items-center gap-2 text-xs"><span class="text-[var(--fg-muted)] font-medium text-[11px]">Primary Sources:</span>' + sourcesHtml + '</div>' : '') +
@@ -1248,6 +1381,7 @@
         container.innerHTML = '<div class="p-5 rounded-xl theme-card-bg border space-y-2"><h4 class="text-sm font-semibold text-[var(--fg-primary)]">' + esc(dom.toUpperCase()) + ' coverage</h4><p class="text-xs text-[var(--fg-muted)] tp-wrap">' + esc(explanation) + '</p></div>';
       }
     });
+    updateDomainTabCounts(ep, hasManagedBriefings, display);
     renderSavedPassages(ep);
   }
 
