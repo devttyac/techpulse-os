@@ -223,32 +223,126 @@
     }
   }
 
+  function resolveCitationMeta(cit, ep) {
+    if (!cit || typeof cit !== 'object') {
+      return { title: '', publisher: '', sourceUrl: '', quotedSpan: '' };
+    }
+    const units = ep && Array.isArray(ep.source_units) ? ep.source_units : [];
+    const unit = cit.article_id
+      ? units.find((u) => u && u.article_id === cit.article_id && (!cit.version_id || !u.version_id || u.version_id === cit.version_id)) || null
+      : null;
+    const title = String(
+      cit.title ||
+      cit.article_title ||
+      (unit && (unit.title || unit.article_title)) ||
+      ''
+    );
+    const publisher = String(
+      cit.publisher ||
+      cit.publisher_name ||
+      (unit && unit.publication && unit.publication.publisher) ||
+      ''
+    );
+    const rawUrl = String(
+      cit.source_url ||
+      cit.publisher_link ||
+      (unit && unit.publication && unit.publication.source_url) ||
+      ''
+    ).trim();
+    const safe = safeUrlFn();
+    const checkedUrl = rawUrl ? safe(rawUrl) : '#';
+    const sourceUrl = checkedUrl !== '#' ? checkedUrl : '';
+    const quotedSpan = String(cit.quoted_span || '');
+    return { title, publisher, sourceUrl, quotedSpan };
+  }
+
+  function cleanStarterTopicTitle(raw) {
+    return String(raw || '')
+      .replace(/^\d+\.\s*/, '')
+      .replace(/^[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}\uFE0F]+\s*/u, '')
+      .replace(/\s+(?:\||-|–|—)\s+[^|\-–—]{1,40}$/, '')
+      .trim();
+  }
+
+  function extractGroundedEpisodeTopics(ep) {
+    if (!ep || typeof ep !== 'object') return [];
+    const seen = new Set();
+    const topics = [];
+    const addTopic = (raw) => {
+      const cleaned = cleanStarterTopicTitle(raw);
+      if (!cleaned) return;
+      const key = cleaned.toLowerCase();
+      if (seen.has(key)) return;
+      seen.add(key);
+      topics.push(cleaned);
+    };
+
+    if (Array.isArray(ep.source_units)) {
+      ep.source_units.forEach((u) => {
+        if (u && typeof u === 'object') addTopic(u.title || u.article_title);
+      });
+    }
+
+    const tp = global.TechPulse || {};
+    const domainIds = tp.DOMAIN_IDS || ['ai', 'cloud', 'data', 'sec', 'devops', 'arch', 'finops', 'gov'];
+    if (ep.briefings_by_domain && typeof ep.briefings_by_domain === 'object') {
+      for (const dom of domainIds) {
+        const jobs = ep.briefings_by_domain[dom];
+        if (Array.isArray(jobs)) {
+          jobs.forEach((j) => {
+            if (j && typeof j === 'object') {
+              addTopic((j.briefing && j.briefing.article_title) || j.article_title);
+            }
+          });
+        }
+      }
+    }
+
+    if (Array.isArray(ep.chapters)) {
+      ep.chapters.forEach((ch) => {
+        if (ch && typeof ch === 'object') addTopic(ch._title || ch.chapter_title || ch.title);
+      });
+    }
+
+    if (ep.takeaways && typeof ep.takeaways === 'object') {
+      for (const dom of domainIds) {
+        const item = ep.takeaways[dom];
+        if (item && typeof item.title === 'string') addTopic(item.title);
+      }
+    }
+
+    return topics.slice(0, 3);
+  }
+
+  function submitChipQuestion(questionText) {
+    const cleanQ = typeof questionText === 'string' ? questionText.trim() : '';
+    if (!cleanQ) return false;
+    const epId = currentEpisodeId();
+    if (!epId || epId.toLowerCase() === 'unknown') return false;
+    const state = ensureConversation(epId);
+    if (state.inFlight && !state.inFlight.terminal) {
+      setStatusBanner('Wait for the current response to finish before sending another question.', 'warn');
+      return false;
+    }
+    const input = el('chat-input');
+    if (input) input.value = cleanQ;
+    dispatchChatRequest(epId, cleanQ, null);
+    return true;
+  }
+
   function renderStarterChips(ep) {
     const chipsEl = el('chat-starter-chips');
     if (!chipsEl) return;
     clearChildren(chipsEl);
     if (!ep || typeof ep !== 'object' || !global.document) return;
 
-    const prompts = [];
-    const tp = global.TechPulse || {};
-    const domainIds = tp.DOMAIN_IDS || ['ai', 'cloud', 'data', 'sec', 'devops', 'arch', 'finops', 'gov'];
-    if (ep.briefings_by_domain && typeof ep.briefings_by_domain === 'object') {
-      for (const dom of domainIds) {
-        const jobs = ep.briefings_by_domain[dom];
-        if (Array.isArray(jobs) && jobs.length && jobs[0] && jobs[0].article_title) {
-          prompts.push('What evidence supports ' + jobs[0].article_title + '?');
-        }
-        if (prompts.length >= 3) break;
-      }
-    } else if (ep.takeaways && typeof ep.takeaways === 'object') {
-      for (const dom of domainIds) {
-        const item = ep.takeaways[dom];
-        if (item && typeof item.title === 'string' && item.title.trim()) {
-          prompts.push('Summarize saved evidence for ' + item.title.trim());
-        }
-        if (prompts.length >= 3) break;
-      }
-    }
+    const topics = extractGroundedEpisodeTopics(ep);
+    const templates = [
+      (t) => 'What saved evidence supports ' + t + '?',
+      (t) => 'What are the key technical tradeoffs in ' + t + '?',
+      (t) => 'Summarize the saved source findings on ' + t + '.',
+    ];
+    const prompts = topics.map((topic, idx) => templates[idx % templates.length](topic));
 
     prompts.forEach((promptText) => {
       const btn = global.document.createElement('button');
@@ -257,28 +351,53 @@
       btn.textContent = promptText;
       if (typeof btn.addEventListener === 'function') {
         btn.addEventListener('click', () => {
-          const input = el('chat-input');
-          if (input) input.value = promptText;
+          submitChipQuestion(promptText);
         });
       }
       chipsEl.appendChild(btn);
     });
   }
 
-  // Strict DOM-Only Inline Markdown Tokenizer (`code`, **bold**, *italic*)
-  const INLINE_MD_RE = /(`[^`\n]+`|\*\*[^*\n]+\*\*|(?<=^|[\s(])\*[^*\n]+\*(?=$|[\s).,!?:;]))/g;
+  function createInlineCitationBadge(doc, cit, index1Based, ep) {
+    const meta = resolveCitationMeta(cit, ep);
+    const btn = doc.createElement('button');
+    btn.type = 'button';
+    btn.className = 'tp-inline-citation tp-inspect-passage';
+    btn.textContent = '[' + index1Based + ']';
+    const ariaTitle = meta.title || meta.publisher || String(cit.article_id);
+    btn.setAttribute(
+      'aria-label',
+      'Inspect cited passage ' + index1Based + (ariaTitle ? ': ' + ariaTitle : '')
+    );
+    const tooltip = [meta.publisher, meta.title].filter(Boolean).join(' \u2014 ') || ('Cited passage #' + index1Based);
+    btn.title = tooltip;
+    btn.setAttribute('title', tooltip);
+    btn.setAttribute('data-citation-index', String(index1Based));
+    btn.setAttribute('data-passage-article', String(cit.article_id));
+    btn.setAttribute('data-passage-version', String(cit.version_id));
+    btn.setAttribute('data-passage-id', String(cit.passage_id));
+    btn.setAttribute('data-passage-title', meta.title);
+    btn.setAttribute('data-passage-pub', meta.publisher);
+    btn.setAttribute('data-passage-url', meta.sourceUrl);
+    btn.setAttribute('data-passage-quote', meta.quotedSpan);
+    return btn;
+  }
 
-  function appendInlineMarkdown(doc, targetEl, text) {
+  // Strict DOM-Only Inline Markdown & [N] Citation Tokenizer (`code`, **bold**, *italic*, [1])
+  const INLINE_MD_RE = /(`[^`\n]+`|\*\*[^*\n]+\*\*|(?<=^|[\s(])\*[^*\n]+\*(?=$|[\s).,!?:;])|\[\d{1,4}\])/g;
+
+  function appendInlineMarkdown(doc, targetEl, text, citations, ep) {
     const str = String(text == null ? '' : text);
-    if (!INLINE_MD_RE.test(str)) {
-      INLINE_MD_RE.lastIndex = 0;
+    const inlineRe = new RegExp(INLINE_MD_RE.source, 'g');
+    if (!inlineRe.test(str)) {
       targetEl.textContent = str;
       return;
     }
-    INLINE_MD_RE.lastIndex = 0;
+    inlineRe.lastIndex = 0;
+    const validCits = Array.isArray(citations) ? citations : [];
     let lastIndex = 0;
     let match;
-    while ((match = INLINE_MD_RE.exec(str)) !== null) {
+    while ((match = inlineRe.exec(str)) !== null) {
       if (match.index > lastIndex) {
         const plainSpan = doc.createElement('span');
         plainSpan.textContent = str.slice(lastIndex, match.index);
@@ -292,12 +411,24 @@
         targetEl.appendChild(codeEl);
       } else if (token.startsWith('**') && token.endsWith('**')) {
         const strongEl = doc.createElement('strong');
-        strongEl.textContent = token.slice(2, -2);
+        appendInlineMarkdown(doc, strongEl, token.slice(2, -2), validCits, ep);
         targetEl.appendChild(strongEl);
       } else if (token.startsWith('*') && token.endsWith('*')) {
         const emEl = doc.createElement('em');
-        emEl.textContent = token.slice(1, -1);
+        appendInlineMarkdown(doc, emEl, token.slice(1, -1), validCits, ep);
         targetEl.appendChild(emEl);
+      } else if (token.startsWith('[') && token.endsWith(']')) {
+        const num = Number(token.slice(1, -1));
+        const cit = (Number.isInteger(num) && num >= 1 && num <= validCits.length)
+          ? validCits[num - 1]
+          : null;
+        if (cit && cit.article_id && cit.version_id && cit.passage_id) {
+          targetEl.appendChild(createInlineCitationBadge(doc, cit, num, ep));
+        } else {
+          const plainBracket = doc.createElement('span');
+          plainBracket.textContent = token;
+          targetEl.appendChild(plainBracket);
+        }
       }
       lastIndex = match.index + token.length;
     }
@@ -308,8 +439,8 @@
     }
   }
 
-  // Strict DOM-Only Block Markdown Renderer (<p>, <ul>, <ol>, <li>, <pre><code>)
-  function renderMarkdownBlocks(doc, parent, rawText) {
+  // Strict DOM-Only Block Markdown Renderer (<p>, <ul>, <ol>, <li>, <pre><code>, inline [N] badges)
+  function renderMarkdownBlocks(doc, parent, rawText, citations, ep) {
     const body = doc.createElement('div');
     body.className = 'tp-md-body tp-wrap';
     const text = String(rawText == null ? '' : rawText);
@@ -317,6 +448,7 @@
       parent.appendChild(body);
       return;
     }
+    const validCits = Array.isArray(citations) ? citations : [];
 
     const lines = text.split(/\r?\n/);
     let i = 0;
@@ -354,7 +486,7 @@
         while (i < lines.length && /^\s*(?:[-*•])\s+\S/.test(lines[i])) {
           const li = doc.createElement('li');
           li.className = 'tp-wrap';
-          appendInlineMarkdown(doc, li, lines[i].replace(/^\s*(?:[-*•])\s+/, ''));
+          appendInlineMarkdown(doc, li, lines[i].replace(/^\s*(?:[-*•])\s+/, ''), validCits, ep);
           ul.appendChild(li);
           i += 1;
         }
@@ -369,7 +501,7 @@
         while (i < lines.length && /^\s*\d+\.\s+\S/.test(lines[i])) {
           const li = doc.createElement('li');
           li.className = 'tp-wrap';
-          appendInlineMarkdown(doc, li, lines[i].replace(/^\s*\d+\.\s+/, ''));
+          appendInlineMarkdown(doc, li, lines[i].replace(/^\s*\d+\.\s+/, ''), validCits, ep);
           ol.appendChild(li);
           i += 1;
         }
@@ -391,7 +523,7 @@
       }
       const p = doc.createElement('p');
       p.className = 'tp-md-p leading-relaxed tp-wrap';
-      appendInlineMarkdown(doc, p, paraLines.join(' '));
+      appendInlineMarkdown(doc, p, paraLines.join(' '), validCits, ep);
       body.appendChild(p);
     }
 
@@ -459,7 +591,8 @@
       botBox.appendChild(discP);
     }
 
-    renderMarkdownBlocks(doc, botBox, turn.answer || '');
+    const citations = Array.isArray(turn.citations) ? turn.citations : [];
+    renderMarkdownBlocks(doc, botBox, turn.answer || '', citations, ep);
 
     const exp = turn.answer_explanation || turn.explanation || {};
     const evidenceItems = Array.isArray(exp.evidence_support)
@@ -467,7 +600,6 @@
       : [];
     const hasInterpretation = !isPlaceholderText(exp.interpretation);
     const hasUncertainty = !isPlaceholderText(exp.uncertainty);
-    const citations = Array.isArray(turn.citations) ? turn.citations : [];
     const pubHref = resolvePublisherLink(turn, ep);
     const hasCitations = citations.length > 0 || pubHref !== '#';
 
@@ -485,6 +617,7 @@
         citBar.className = 'flex flex-wrap items-center gap-1.5 pt-0.5';
         citations.forEach((cit, idx) => {
           if (!cit || !cit.article_id) return;
+          const meta = resolveCitationMeta(cit, ep);
           if (cit.version_id && cit.passage_id) {
             const btn = doc.createElement('button');
             btn.type = 'button';
@@ -493,15 +626,17 @@
             btn.setAttribute('data-passage-article', String(cit.article_id));
             btn.setAttribute('data-passage-version', String(cit.version_id));
             btn.setAttribute('data-passage-id', String(cit.passage_id));
-            btn.setAttribute('data-passage-quote', String(cit.quoted_span || ''));
-            btn.setAttribute('data-passage-url', pubHref !== '#' ? pubHref : '');
+            btn.setAttribute('data-passage-quote', meta.quotedSpan);
+            btn.setAttribute('data-passage-title', meta.title);
+            btn.setAttribute('data-passage-pub', meta.publisher);
+            btn.setAttribute('data-passage-url', meta.sourceUrl);
             citBar.appendChild(btn);
             return;
           }
           const artBtn = doc.createElement('button');
           artBtn.type = 'button';
           artBtn.className = 'tp-open-cited-article bc-tbtn bc-tbtn-accent py-0.5 px-2 text-[10px] font-mono';
-          artBtn.textContent = 'Read: ' + String(cit.publisher || cit.title || 'source');
+          artBtn.textContent = 'Read: ' + String(meta.publisher || meta.title || 'source');
           artBtn.setAttribute('data-article-id', String(cit.article_id));
           if (typeof artBtn.addEventListener === 'function') {
             artBtn.addEventListener('click', () => {
@@ -510,9 +645,9 @@
                 tpNow.briefings.openArticleReader({
                   episodeId: turn.episode_id || (ep && ep.id) || '',
                   articleId: String(cit.article_id),
-                  title: String(cit.title || ''),
-                  publisher: String(cit.publisher || ''),
-                  sourceUrl: String(cit.source_url || ''),
+                  title: meta.title,
+                  publisher: meta.publisher,
+                  sourceUrl: meta.sourceUrl,
                   triggerEl: artBtn,
                 });
               }
@@ -544,6 +679,29 @@
       }
 
       botBox.appendChild(expContainer);
+    }
+
+    const followUps = Array.isArray(turn.follow_up_questions)
+      ? turn.follow_up_questions.filter((q) => typeof q === 'string' && q.trim()).map((q) => q.trim())
+      : [];
+    if (followUps.length) {
+      const followWrap = doc.createElement('div');
+      followWrap.className = 'tp-followup-chips';
+      followWrap.setAttribute('role', 'group');
+      followWrap.setAttribute('aria-label', 'Suggested follow-up questions');
+      followUps.forEach((fq) => {
+        const fBtn = doc.createElement('button');
+        fBtn.type = 'button';
+        fBtn.className = 'tp-followup-chip';
+        fBtn.textContent = fq;
+        if (typeof fBtn.addEventListener === 'function') {
+          fBtn.addEventListener('click', () => {
+            submitChipQuestion(fq);
+          });
+        }
+        followWrap.appendChild(fBtn);
+      });
+      botBox.appendChild(followWrap);
     }
 
     const metaParts = [];
@@ -1036,6 +1194,9 @@
           claims: Array.isArray(body.claims) ? body.claims : [],
           citations: Array.isArray(body.citations) ? body.citations : [],
           cited_passages: Array.isArray(body.cited_passages) ? body.cited_passages : [],
+          follow_up_questions: Array.isArray(body.follow_up_questions)
+            ? body.follow_up_questions.filter((q) => typeof q === 'string' && q.trim()).map((q) => q.trim())
+            : [],
           publisher_link: body.publisher_link || '',
           actual_provider: body.actual_provider || null,
           actual_model: body.actual_model || null,
@@ -1263,7 +1424,10 @@
     retryLastChat,
     clearChat,
     toggleActivityPanel,
+    appendInlineMarkdown,
     renderMarkdownBlocks,
+    renderStarterChips,
+    renderTurnNode,
     getEpisodeConversation: (epId) => conversationsByEpisode.get(epId) || null,
   };
   TechPulse.modules = { ...(TechPulse.modules || {}), chat: true };
