@@ -1561,3 +1561,186 @@ test('PR #70 Studio UX fixes: full-page Status & Stats, single audio progress ba
   assert.equal(arrowEvt.defaultPrevented, false);
   assert.equal(stolenFocus, false);
 });
+
+test('PR #71 Producer AI Expand/Dock centered wide modal & Chapter Card preview/footer polish', () => {
+  const html = fs.readFileSync(path.join(REPO_ROOT, 'static', 'index.html'), 'utf8');
+  const stylesCss = fs.readFileSync(path.join(REPO_ROOT, 'static', 'styles.css'), 'utf8');
+
+  assert.match(html, /id="toggle-producer-expand-btn"[^>]*data-tp-action="toggleProducerExpand"[^>]*aria-pressed="false"/);
+  assert.match(stylesCss, /#right-producer-drawer\[data-expanded="?true"?\]\{[^}]*z-index:68/);
+  assert.match(stylesCss, /\.tp-drawer-scrim\{[^}]*z-index:64/);
+
+  const { doc } = makeHarness();
+  for (const id of [
+    'tp-workbench', 'left-archive-drawer', 'right-producer-drawer', 'toggle-left-drawer-btn',
+    'toggle-right-drawer-btn', 'toggle-producer-expand-btn', 'workbench-drawer-scrim',
+    'chat-messages', 'chat-input', 'synced-story-kicker', 'synced-story-source',
+    'synced-story-title', 'synced-story-summary', 'synced-story-points', 'synced-story-actions',
+    'next-chapter-btn', 'next-chapter-btn-label', 'chapter-rundown-section',
+    'chapter-rundown-empty', 'chapter-rundown-count', 'chapter-rundown-list',
+  ]) {
+    const tag = id === 'chat-input' ? 'input' : (id.endsWith('-btn') ? 'button' : 'div');
+    const cls = ['left-archive-drawer', 'right-producer-drawer', 'chapter-rundown-empty'].includes(id) ? ['hidden'] : [];
+    doc.register(id, tag, cls);
+  }
+
+  const rightDrawer = doc.getElementById('right-producer-drawer');
+  rightDrawer.setAttribute('data-open', 'false');
+  rightDrawer.setAttribute('data-mobile-open', 'false');
+  rightDrawer.setAttribute('data-expanded', 'false');
+
+  const expandBtn = doc.getElementById('toggle-producer-expand-btn');
+  expandBtn.setAttribute('data-tp-action', 'toggleProducerExpand');
+  expandBtn.setAttribute('aria-pressed', 'false');
+  expandBtn.textContent = '\u2922 Expand';
+
+  const scrim = doc.getElementById('workbench-drawer-scrim');
+  scrim.setAttribute('data-open', 'false');
+
+  // Seed live chat thread, scroll position, and draft input before toggling expand/dock
+  const chatMessages = doc.getElementById('chat-messages');
+  const existingBubble = doc.createElement('p');
+  existingBubble.textContent = 'Live grounded Producer AI answer';
+  chatMessages.appendChild(existingBubble);
+  chatMessages.scrollTop = 184;
+  const chatInput = doc.getElementById('chat-input');
+  chatInput.value = 'What are the Cedar SMT tradeoffs?';
+
+  const ctx = vm.createContext({
+    console,
+    document: doc,
+    localStorage: { getItem: () => null, setItem: () => {} },
+    fetch: async () => ({ ok: true, status: 200, headers: new Headers(), json: async () => ({}) }),
+    Headers,
+    URL,
+    Promise,
+    setTimeout: () => 1,
+    clearTimeout: () => {},
+  });
+  ctx.window = ctx;
+  ctx.globalThis = ctx;
+  for (const mod of ['api.js', 'briefings.js', 'ui-bindings.js']) {
+    vm.runInContext(fs.readFileSync(path.join(REPO_ROOT, 'static', 'js', mod), 'utf8'), ctx);
+  }
+  ctx.TechPulse.briefings.bindPassageDelegation();
+
+  // 1. Click #toggle-producer-expand-btn -> expands centered wide modal, activates scrim, preserves chat DOM/scroll/input
+  expandBtn.click();
+  assert.equal(rightDrawer.classList.contains('hidden'), false);
+  assert.equal(rightDrawer.getAttribute('data-open'), 'true');
+  assert.equal(rightDrawer.getAttribute('data-expanded'), 'true');
+  assert.equal(expandBtn.getAttribute('aria-pressed'), 'true');
+  assert.match(expandBtn.textContent, /Dock/);
+  assert.equal(scrim.getAttribute('data-open'), 'true');
+  assert.equal(chatMessages.children.length, 1);
+  assert.equal(chatMessages.children[0].textContent, 'Live grounded Producer AI answer');
+  assert.equal(chatMessages.scrollTop, 184);
+  assert.equal(chatInput.value, 'What are the Cedar SMT tradeoffs?');
+
+  // 2. Click again -> docks back to side drawer while keeping drawer open and preserving state
+  expandBtn.click();
+  assert.equal(rightDrawer.classList.contains('hidden'), false);
+  assert.equal(rightDrawer.getAttribute('data-expanded'), 'false');
+  assert.equal(expandBtn.getAttribute('aria-pressed'), 'false');
+  assert.match(expandBtn.textContent, /Expand/);
+  assert.equal(chatMessages.scrollTop, 184);
+  assert.equal(chatInput.value, 'What are the Cedar SMT tradeoffs?');
+
+  // 3. Re-expand and close via closeMobileDrawers() (and Escape) -> resets data-expanded="false", aria-pressed="false", and scrim
+  ctx.toggleProducerExpand(true);
+  assert.equal(rightDrawer.getAttribute('data-expanded'), 'true');
+  assert.equal(scrim.getAttribute('data-open'), 'true');
+
+  ctx.closeMobileDrawers();
+  assert.equal(rightDrawer.classList.contains('hidden'), true);
+  assert.equal(rightDrawer.getAttribute('data-expanded'), 'false');
+  assert.equal(expandBtn.getAttribute('aria-pressed'), 'false');
+  assert.match(expandBtn.textContent, /Expand/);
+  assert.equal(scrim.getAttribute('data-open'), 'false');
+
+  ctx.toggleProducerExpand(true);
+  doc.dispatch('keydown', { key: 'Escape' });
+  assert.equal(rightDrawer.classList.contains('hidden'), true);
+  assert.equal(rightDrawer.getAttribute('data-expanded'), 'false');
+  assert.equal(expandBtn.getAttribute('aria-pressed'), 'false');
+
+  // 4. Chapter card preview skips <35-char breadcrumbs & headline duplicates, and footer cleans generic "Source" label
+  const pr71Ep = {
+    id: 'ep-310',
+    schema: 'techpulse-managed-episode-v1',
+    is_managed: true,
+    briefings_by_domain: {
+      sec: [{
+        job_id: 'job-aws-sec',
+        article_id: 'art-aws-sec',
+        version_id: 'ver-aws-01',
+        primary_domain: 'sec',
+        status: 'available',
+        briefing: {
+          article_title: 'Zero-Trust Cedar Policy Validation | AWS Security Blog',
+          publisher_name: 'Source',
+          publisher_url: 'https://aws.amazon.com/blogs/security/cedar-validation/',
+          summary: 'AWS Security Blog',
+          takeaways: [
+            { text: 'Zero-Trust Cedar Policy Validation - AWS Security Blog', attribution_label: 'publisher_claim', citations: [] },
+            { text: 'Automated SMT solver proofs reject over-permissive principal wildcards before production rollout.', attribution_label: 'publisher_claim', citations: [] },
+          ],
+        },
+      }],
+      cloud: [{
+        job_id: 'job-cloud-nourl',
+        article_id: 'art-cloud-01',
+        version_id: 'ver-cloud-01',
+        primary_domain: 'cloud',
+        status: 'available',
+        briefing: {
+          article_title: 'Regional Control-Plane Cell Isolation Patterns',
+          publisher_name: 'Source',
+          publisher_url: '',
+          summary: 'Short breadcrumb',
+          takeaways: [
+            { text: 'Shuffle-sharded cell boundaries contain noisy-neighbor blast radius under 2% of active tenants.', attribution_label: 'publisher_claim', citations: [] },
+          ],
+        },
+      }],
+    },
+  };
+
+  const chapters = [
+    {
+      chapter_title: '1. Zero-Trust Cedar Policy Validation',
+      primary_domain: 'sec',
+      article_id: 'art-aws-sec',
+      version_id: 'ver-aws-01',
+      source_name: 'Source',
+      source_url: 'https://aws.amazon.com/blogs/security/cedar-validation/',
+      _jumpTime: '00:00',
+      _seconds: 0,
+      _seekable: true,
+    },
+    {
+      chapter_title: '2. Regional Control-Plane Cell Isolation Patterns',
+      primary_domain: 'cloud',
+      article_id: 'art-cloud-01',
+      version_id: 'ver-cloud-01',
+      source_name: 'Source',
+      source_url: '',
+      _jumpTime: '02:15',
+      _seconds: 135,
+      _seekable: true,
+    },
+  ];
+
+  ctx.TechPulse.briefings.renderSyncedBriefing(pr71Ep, 0, chapters);
+  const cardsHtml = doc.getElementById('chapter-rundown-list').innerHTML;
+
+  // Breadcrumb "AWS Security Blog" and title duplicate skipped in favor of substantive >=35-char takeaway
+  assert.doesNotMatch(cardsHtml, /<p class="tp-ch-summary[^"]*">AWS Security Blog<\/p>/);
+  assert.doesNotMatch(cardsHtml, /<p class="tp-ch-summary[^"]*">Short breadcrumb<\/p>/);
+  assert.match(cardsHtml, /Automated SMT solver proofs reject over-permissive principal wildcards/);
+  assert.match(cardsHtml, /Shuffle-sharded cell boundaries contain noisy-neighbor blast radius/);
+
+  // Footer replaces generic "Source" with clean hostname "aws.amazon.com" on card 1, and omits .tp-ch-pub when no URL exists on card 2
+  assert.match(cardsHtml, /<span class="tp-ch-pub" title="aws\.amazon\.com">aws\.amazon\.com<\/span>/);
+  assert.doesNotMatch(cardsHtml, /<span class="tp-ch-pub"[^>]*>Source<\/span>/i);
+});
