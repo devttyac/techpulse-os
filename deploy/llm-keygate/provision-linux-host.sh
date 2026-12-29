@@ -2,7 +2,7 @@
 # Hardened Linux host provisioner for zero-secret TechPulse OS + llm-keygate.
 #
 # Creates a dedicated unprivileged `keygate` system account, installs static
-# routes into /etc/llm-keygate (0750), mints a 0640 caller token at
+# routes into /etc/llm-keygate (0750), mints a 0440 caller token at
 # /etc/llm-keygate/callers/techpulse.token shared read-only with the TechPulse
 # container GID (default 1000, matching Dockerfile USER app), prompts interactively via hidden tty read
 # (`read -r -s`) for upstream Gemini / OpenRouter keys stored as 0600
@@ -54,12 +54,12 @@ TOKEN_PATH="${KEYGATE_CALLERS_DIR}/techpulse.token"
 if [[ ! -s "${TOKEN_PATH}" ]]; then
   "${PYTHON_BIN}" -I -c 'import secrets; print(secrets.token_urlsafe(36))' > "${TOKEN_PATH}.tmp"
   chown "${KEYGATE_USER}:${TECHPULSE_CONTAINER_GID}" "${TOKEN_PATH}.tmp"
-  chmod 0640 "${TOKEN_PATH}.tmp"
+  chmod 0440 "${TOKEN_PATH}.tmp"
   mv -f "${TOKEN_PATH}.tmp" "${TOKEN_PATH}"
-  echo "Minted caller token at ${TOKEN_PATH} (0640, ${KEYGATE_USER}:${TECHPULSE_CONTAINER_GID})."
+  echo "Minted caller token at ${TOKEN_PATH} (0440, ${KEYGATE_USER}:${TECHPULSE_CONTAINER_GID})."
 else
   chown "${KEYGATE_USER}:${TECHPULSE_CONTAINER_GID}" "${TOKEN_PATH}"
-  chmod 0640 "${TOKEN_PATH}"
+  chmod 0440 "${TOKEN_PATH}"
   echo "Retained existing caller token at ${TOKEN_PATH}."
 fi
 

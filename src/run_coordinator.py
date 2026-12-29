@@ -169,12 +169,14 @@ def resolve_wall(nominal, rules):
     return WallResolution(instant, "gap")
 
 
-def frozen_window(started_utc, rules):
+def frozen_window(started_utc, rules, *, window_days: int = 7):
+    if type(window_days) is not int or not (1 <= window_days <= 30):
+        raise ValueError("window_days must be an integer between 1 and 30")
     if started_utc.tzinfo is None:
         raise ValueError("actual run start requires an offset")
     started = started_utc.astimezone(timezone.utc)
     local_date = started.astimezone(rules.zone()).date()
-    lower_date = local_date - timedelta(days=6)
+    lower_date = local_date - timedelta(days=window_days - 1)
     lower = resolve_wall(datetime.combine(lower_date, datetime.min.time()), rules).instant
     return FrozenWindow(local_date, lower_date, lower, started, rules.zone_id, rules.sha256)
 

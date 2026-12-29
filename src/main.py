@@ -2713,7 +2713,7 @@ async def _probe_keygate_provider_connection(
 
     target_url = resolve_keygate_generate_url(
         provider,
-        model="gemini-2.5-flash" if provider == "gemini" else "openai/gpt-4.1-mini",
+        model="gemini-3.6-flash" if provider == "gemini" else "openai/gpt-4.1-mini",
         endpoint_override=credential.endpoint_override,
         environ=os.environ,
     )
