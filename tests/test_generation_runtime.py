@@ -744,3 +744,156 @@ class GenerationRuntimeTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(draft.practical_implication.claim.claim_text, body_2)
         for tp in draft.interview_angle.talking_point_claims:
             self.assertNotIn(headline, tp.claim_text)
+
+    async def test_pr71_aws_security_breadcrumb_and_hudi_title_suffix_substantive_filtering(self):
+        import httpx
+
+        from src.generation.briefing_contracts import BriefingSelectionInput
+        from src.generation.narration_contracts import NarrationSourceInput, NarrationStoryPlan
+        from src.generation.studio_voiceover import (
+            _extract_story_evidence_parts,
+            _is_substantive_fact,
+            build_default_speakers,
+            build_deterministic_two_host_dialogue,
+            generate_chapter_dialogue,
+        )
+
+        # 1. AWS Security Blog fixture: short breadcrumb/byline blocks followed by 3 substantive facts.
+        aws_title = "Automating Least-Privilege IAM Policies Across Multi-Account Organizations | AWS Security Blog"
+        aws_f1 = "Automated IAM Access Analyzer findings identify unused cross-account permissions within ninety-day activity windows."
+        aws_f2 = "Service control policies enforce organization-wide guardrails before workload deployment pipelines assume execution roles."
+        aws_f3 = "Step Functions remediation workflows stage scoped policy diffs for security engineer approval prior to cutover."
+        self.assertFalse(_is_substantive_fact("AWS Security Blog", aws_title, "aws.amazon.com"))
+        self.assertFalse(_is_substantive_fact("By Jane Doe", aws_title, "aws.amazon.com"))
+        self.assertFalse(_is_substantive_fact("Dec 22, 2026", aws_title, "aws.amazon.com"))
+        self.assertTrue(_is_substantive_fact(aws_f1, aws_title, "aws.amazon.com"))
+
+        u_aws, _ = _make_unit(
+            "art-aws-sec",
+            "aws.amazon.com",
+            "https://aws.amazon.com/blogs/security/least-privilege",
+            [
+                ("b0", "paragraph", "AWS Security Blog", None),
+                ("b1", "paragraph", "By Jane Doe", None),
+                ("b2", "paragraph", "Dec 22, 2026", None),
+                ("b3", "paragraph", aws_f1, None),
+                ("b4", "paragraph", aws_f2, None),
+                ("b5", "paragraph", aws_f3, None),
+            ],
+        )
+        aws_draft = gen_runtime._build_deterministic_briefing_draft(
+            BriefingSelectionInput(unit=u_aws, primary_domain="sec", article_title=aws_title)
+        )
+        self.assertEqual(aws_draft.summary_claim.claim_text, aws_f1)
+        self.assertEqual(
+            [t.claim.claim_text for t in aws_draft.takeaways],
+            [aws_f1, aws_f2, aws_f3][: len(aws_draft.takeaways)],
+        )
+        for boilerplate in ("AWS Security Blog", "By Jane Doe", "Dec 22, 2026"):
+            self.assertNotEqual(aws_draft.summary_claim.claim_text, boilerplate)
+            self.assertNotEqual(aws_draft.practical_implication.claim.claim_text, boilerplate)
+            for tk in aws_draft.takeaways:
+                self.assertNotEqual(tk.claim.claim_text, boilerplate)
+
+        aws_plan = NarrationStoryPlan(
+            story_id="story-aws",
+            primary_domain="sec",
+            chapter_title=aws_title,
+            source_inputs=(NarrationSourceInput(unit=u_aws, primary_domain="sec", article_title=aws_title),),
+        )
+        _, _, extracted_aws_facts, _ = _extract_story_evidence_parts(aws_plan)
+        self.assertEqual(extracted_aws_facts, [aws_f1, aws_f2, aws_f3])
+
+        speakers = build_default_speakers({})
+        _, aws_turns = build_deterministic_two_host_dialogue(aws_plan, speakers)
+        # 1 intro turn + 3 substantive fact turns = 4 turns!
+        self.assertEqual(len(aws_turns), 4)
+        self.assertIn("Automated IAM Access Analyzer", aws_turns[1]["text"])
+        self.assertIn("Service control policies", aws_turns[2]["text"])
+        self.assertIn("Step Functions remediation", aws_turns[3]["text"])
+
+        # 2. Apache Hudi fixture: title has trailing ' | Apache Hudi', first block repeats core headline (>=45 chars, >=6 words).
+        hudi_title = "Variant in hudi-rs: Semi-Structured Data Without a JVM | Apache Hudi"
+        hudi_dup_block = "Variant in hudi-rs: Semi-Structured Data Without a JVM"
+        hudi_f1 = "Native Rust Variant shredding stores hot JSON paths in typed Parquet columns while preserving lossless schema evolution."
+        hudi_f2 = "Eliminating the JVM runtime bridge cuts cold-start overhead for serverless lakehouse compaction and edge ingestion workers."
+        hudi_f3 = "DataFusion predicate pushdown evaluates shredded Variant subfields directly on Arrow record batches without full deserialization."
+        self.assertFalse(_is_substantive_fact(hudi_dup_block, hudi_title, "hudi.apache.org"))
+        self.assertTrue(_is_substantive_fact(hudi_f1, hudi_title, "hudi.apache.org"))
+
+        extra_facts = [
+            f"Additional benchmark detail number {idx} demonstrates predictable memory bounds across partitioned Parquet lakehouse tables."
+            for idx in range(4, 10)
+        ]
+        u_hudi, _ = _make_unit(
+            "art-hudi-rs",
+            "hudi.apache.org",
+            "https://hudi.apache.org/blog/variant-in-hudi-rs",
+            [
+                ("b0", "paragraph", hudi_dup_block, None),
+                ("b1", "paragraph", hudi_f1, None),
+                ("b2", "paragraph", hudi_f2, None),
+                ("b3", "paragraph", hudi_f3, None),
+                *((f"bx{i}", "paragraph", txt, None) for i, txt in enumerate(extra_facts)),
+            ],
+        )
+        hudi_draft = gen_runtime._build_deterministic_briefing_draft(
+            BriefingSelectionInput(unit=u_hudi, primary_domain="data", article_title=hudi_title)
+        )
+        self.assertEqual(hudi_draft.summary_claim.claim_text, hudi_f1)
+        self.assertNotEqual(hudi_draft.summary_claim.claim_text, hudi_dup_block)
+        for tk in hudi_draft.takeaways:
+            self.assertNotEqual(tk.claim.claim_text, hudi_dup_block)
+        self.assertNotEqual(hudi_draft.practical_implication.claim.claim_text, hudi_dup_block)
+
+        hudi_plan = NarrationStoryPlan(
+            story_id="story-hudi",
+            primary_domain="data",
+            chapter_title=hudi_title,
+            source_inputs=(NarrationSourceInput(unit=u_hudi, primary_domain="data", article_title=hudi_title),),
+        )
+        _, _, extracted_hudi_facts, _ = _extract_story_evidence_parts(hudi_plan)
+        self.assertNotIn(hudi_dup_block, extracted_hudi_facts)
+        self.assertEqual(extracted_hudi_facts[:3], [hudi_f1, hudi_f2, hudi_f3])
+
+        captured_llm_payload: dict = {}
+
+        def _llm_capture(req: httpx.Request) -> httpx.Response:
+            captured_llm_payload.update(json.loads(req.content.decode("utf-8")))
+            return httpx.Response(
+                200,
+                json={
+                    "candidates": [
+                        {
+                            "content": {
+                                "parts": [
+                                    {
+                                        "text": json.dumps(
+                                            {
+                                                "turns": [
+                                                    {"speaker": "Marcus", "style": "warm and welcoming", "text": "Apache Hudi brings Variant encoding directly to Rust."},
+                                                    {"speaker": "Elena", "style": "calm and clear", "text": "That removes the JVM bridge for semi-structured lakehouse queries."},
+                                                    {"speaker": "Marcus", "style": "analytical and measured", "text": "DataFusion pushes predicates straight into shredded Parquet subfields."},
+                                                    {"speaker": "Elena", "style": "summarizing clearly", "text": "Cold-start latency drops sharply on serverless workers."},
+                                                ]
+                                            }
+                                        )
+                                    }
+                                ]
+                            }
+                        }
+                    ]
+                },
+            )
+
+        _, _, mode = await generate_chapter_dialogue(
+            hudi_plan,
+            environ={"GEMINI_API_KEY": "AIzaTestSubstantiveDepthKey1234"},
+            llm_transport=httpx.MockTransport(_llm_capture),
+        )
+        self.assertEqual(mode, "llm_conversational")
+        user_ev = captured_llm_payload["contents"][0]["parts"][0]["text"]
+        sys_inst = captured_llm_payload["systemInstruction"]["parts"][0]["text"]
+        self.assertIn("breadcrumbs", sys_inst)
+        # Verify 8th substantive fact (extra_facts[4], index 7 overall) is included in prompt evidence!
+        self.assertIn("Additional benchmark detail number 8", user_ev)
