@@ -888,15 +888,28 @@ class HomelabAuthProvidersAndWorkbenchBackendTests(unittest.TestCase):
         async def _fake_revoice_seg(_text: str, _voice: str, output_path: str) -> None:
             Path(output_path).write_bytes(mp3_v2)
 
+        async def _fake_revoice_concat(segment_paths: list[str], output_path: str, _deadline: float) -> None:
+            Path(output_path).write_bytes(b"".join(Path(p).read_bytes() for p in segment_paths))
+
+        def _fake_revoice_decoder(raw_bytes: bytes) -> float:
+            seg_count = max(1, round(len(raw_bytes) / max(1, len(mp3_v2))))
+            return 42.0 * seg_count
+
+        async def _forbid_ffmpeg_spawn(program, *args, **kwargs):
+            raise FileNotFoundError(f"unexpected subprocess spawn in unit test: {program}")
+
         async def _scenario():
             index_disk_before = (REPO_ROOT / "static" / "index.html").read_bytes()
             with (
-                patch.dict(os.environ, env, clear=False),
+                patch.dict(os.environ, {**env, "PATH": ""}, clear=False),
+                patch("shutil.which", return_value=None),
+                patch("src.tts_engine.asyncio.create_subprocess_exec", side_effect=_forbid_ffmpeg_spawn),
                 patch.object(app_main, "STORAGE_DIR", str(self.root)),
                 patch.object(app_main, "EPISODES_DIR", str(self.root / "episodes")),
                 patch.object(app_main, "AUDIO_DIR", str(self.root / "audio")),
                 patch.object(app_main, "_REVOICE_RENDERER_OVERRIDE", _fake_revoice_seg),
-                patch.object(app_main, "_REVOICE_DECODER_OVERRIDE", lambda _b: 42.0),
+                patch.object(app_main, "_REVOICE_CONCATENATOR_OVERRIDE", _fake_revoice_concat),
+                patch.object(app_main, "_REVOICE_DECODER_OVERRIDE", _fake_revoice_decoder),
             ):
                 transport = httpx.ASGITransport(app=app_main.app)
                 headers = {"X-API-Key": "test-workbench-api-key-123"}
