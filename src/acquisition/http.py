@@ -177,7 +177,10 @@ async def _request(url, parsed, host, port, resolver, connector, max_bytes):
         return status, headers, body, address
     finally:
         writer.close()
-        await writer.wait_closed()
+        try:
+            await writer.wait_closed()
+        except (OSError, ssl.SSLError):
+            pass
 
 
 async def fetch_publisher(url, profile_id, *, resolver=None, connector=None,
