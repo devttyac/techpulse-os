@@ -733,41 +733,36 @@ Wave 2 introduces `TECHPULSE_DEPLOYMENT_PROFILE` to separate private homelab dep
 - **`TECHPULSE_DEPLOYMENT_PROFILE=homelab` (default):** Allows direct `GEMINI_API_KEY` (and `API_SECRET_KEY`) in `.env` without running `llm-keygate`. Suitable only for single-owner private homelab deployments.
 - **`TECHPULSE_DEPLOYMENT_PROFILE=public`:** Requires `TECHPULSE_LLM_KEYGATE_ENABLED=1`, a validated loopback keygate URL, a `0600` (or `0440`/`0400`, never group-writable/world-accessible) caller token file, blank raw `GEMINI_API_KEY`/`OPENROUTER_API_KEY` env vars, and a non-empty `API_SECRET_KEY`. Invalid profile values fail closed.
 
-TechPulse OS can route its modern `httpx` chat provider adapters (`src/chat/providers.py`) through a host-local [`devttyac/llm-keygate`](https://github.com/devttyac/llm-keygate) proxy so raw Gemini and OpenRouter API keys never enter the container environment or application process.
+TechPulse OS routes **100% of LLM, Chat, Studio Voiceover script writing, Gemini 3.8 Flash TTS, and Settings `Test Connection` probes** through a host-local [`devttyac/llm-keygate`](https://github.com/devttyac/llm-keygate) loopback daemon (`127.0.0.1:4195`) when configured, so raw Gemini and OpenRouter API keys never enter `.env`, the container environment, or SQLite.
 
-### Scope & Precedence
-- **Applies to:** `httpx` chat provider adapters (`src/provider_keys.py`, `src/chat/providers.py`) and Settings credential status (`src/settings.py`).
-- **Unchanged (important caveat):** Managed AES-256-GCM Settings keys (`source="managed"`) and durable `disabled` tombstones (`source="disabled"`) always take precedence and are never overridden by keygate mode. The legacy `google-genai` synthesis path (`src/synthesizer.py`) is unchanged and reads `GEMINI_API_KEY` directly — when `GEMINI_API_KEY` is left blank for keygate isolation, legacy synthesis has no Gemini credential.
-- **Switching back from `managed`/`disabled`:** `SettingsService.select_environment_provider_source()` permits switching back to keygate mode when `TECHPULSE_LLM_KEYGATE_ENABLED=1` and the provider URL/token validate cleanly, even when raw `GEMINI_API_KEY`/`OPENROUTER_API_KEY` are blank.
-- **SSRF & Fail-Closed Guards:** When enabled, only canonical lowercase `http://127.0.0.1:<port>/v1/...` URLs are accepted (no DNS `localhost`, ports `1024`–`65535`, no userinfo, fragment, `.`/`..` segments, or percent-encoding; Gemini **requires** exact `?alt=sse`, OpenRouter allows no query). Invalid flags, URLs, or caller-token files fail closed with `status="unreadable"`. If keygate is enabled while a provider URL is missing and its raw `*_API_KEY` env var is non-empty, resolution fails closed (`keygate_url_missing`). Preflight (`validate_deployment_config()`) also fails closed (`raw_key_forbidden_in_keygate_mode`) if `GEMINI_API_KEY` or `OPENROUTER_API_KEY` is left non-empty while its keygate URL is enabled, enforcing strict zero-raw-key container isolation.
-- **Model binding:** `deploy/llm-keygate/routes.techpulse.json` pins the Gemini route to `gemini-3.6-flash`; `_CallRunner._finalize()` enforces `_model_matches` against the reported `modelVersion` post-stream as defense in depth.
-- **Pre-enablement lock:** Enabling `llm-keygate` does **not** bypass model admission (`TP19`/`TP44`), `POST /api/chat` (`503`), or `TECHPULSE_AUTH_SECURITY_ACCEPTED`.
+### Scope, Static Routes & Provider Mutation Lock
+- **Applies to:** Grounded SSE chat (`src/chat/providers.py`), Homelab Chat (`src/chat/runtime.py`, `maxOutputTokens: 4096` with `thought` part filtering), Studio Voiceover two-host script writing and `gemini-3.8-flash-tts` Interactions TTS (`src/generation/studio_voiceover.py` with `X-Keygate-Timeout: 120`), Settings `Test Connection` (`POST` generation probe with `maxOutputTokens: 1` / `max_tokens: 1`), and `/healthz` provider readiness.
+- **7 static POST routes (`deploy/llm-keygate/routes.techpulse.json`):**
+  - `techpulse-gemini-stream` (`/v1/techpulse/gemini-stream?alt=sse` -> `gemini-3.6-flash:streamGenerateContent`)
+  - `techpulse-gemini-3-6-flash` (`/v1/techpulse/gemini-3.6-flash` -> `gemini-3.6-flash:generateContent`)
+  - `techpulse-gemini-2-5-flash` (`/v1/techpulse/gemini-2.5-flash` -> `gemini-2.5-flash:generateContent`)
+  - `techpulse-gemini-2-5-pro` (`/v1/techpulse/gemini-2.5-pro` -> `gemini-2.5-pro:generateContent`)
+  - `techpulse-gemini-interactions` (`/v1/techpulse/gemini-interactions` -> `/v1beta/interactions` for `gemini-3.8-flash-tts`)
+  - `techpulse-openrouter` (`/v1/techpulse/openrouter` -> OpenRouter SSE chat completions)
+  - `techpulse-openrouter-generate` (`/v1/techpulse/openrouter-generate` -> OpenRouter non-SSE chat completions)
+- **Provider mutation lock (`HTTP 409 keygate_managed`):** When `llm-keygate` manages provider credentials, `GET /api/providers` reports `"keygate_managed": true` and `"configured": true` without exposing caller token contents, and raw key save/delete/rotation endpoints (`POST /api/providers/{provider}`, `DELETE /api/providers/{provider}`, `POST /api/providers/rotate-encryption-key`) reject mutations with `HTTP 409` (`{"error": {"code": "keygate_managed", ...}}`).
+- **SSRF & Fail-Closed Guards:** Only canonical lowercase `http://127.0.0.1:<port>/v1/...` URLs are accepted (no DNS `localhost`, ports `1024`–`65535`, no userinfo, fragment, `.`/`..` segments, or percent-encoding; Gemini allows `?alt=sse` for streaming routes or empty query for non-SSE `generateContent` / `interactions` routes; OpenRouter allows no query). Invalid flags, URLs, or caller-token files fail closed with `status="unreadable"`. Preflight (`validate_deployment_config()`) fails closed (`raw_key_forbidden_in_keygate_mode`) if `GEMINI_API_KEY` or `OPENROUTER_API_KEY` is non-empty while its keygate URL is active.
 
-### Host Setup & Route Validation
-1. Pin an immutable `devttyac/llm-keygate` release tag or commit SHA (`v1.4.0+` for per-caller Bearer auth).
-2. Validate the bundled route preset against `llm-keygate`:
+### Zero-Secret Linux Host Provisioning & `docker-compose.keygate.yml`
+1. Clone `devttyac/llm-keygate` onto the Linux host (default `/opt/llm-keygate`) and run the bundled hardened provisioner as root:
    ```bash
-   /usr/bin/python3 -I /path/to/llm-keygate/src/config.py --validate deploy/llm-keygate/routes.techpulse.json
+   sudo git clone https://github.com/devttyac/llm-keygate.git /opt/llm-keygate
+   sudo ./deploy/llm-keygate/provision-linux-host.sh
    ```
-3. Install `llm-keygate` on the host using `deploy/llm-keygate/routes.techpulse.json` and store keys interactively (`set-key.sh gemini`, `set-key.sh openrouter`).
-4. Verify isolation with `doctor.py --all`.
-
-### Linux Docker Compose Override (`docker-compose.keygate.yml`)
-Because `llm-keygate` binds strictly to host loopback (`127.0.0.1:4195`) and pins local `Host` headers, a default Docker bridge container cannot reach it without weakening the proxy. `render_compose_model()` continues to emit the base bridge-network Compose model; the opt-in override applies host networking, resets inherited `ports` (`ports: !reset []`, Compose v2.24.4+), sets `TECHPULSE_LISTEN_HOST=127.0.0.1`, and enables per-caller Bearer auth:
-```bash
-python -m src.settings preflight
-docker compose -f docker-compose.yml -f docker-compose.keygate.yml up -d --build
-```
-- **Trade-off:** Under `network_mode: host`, Compose port mappings are replaced; keep `TECHPULSE_LISTEN_HOST=127.0.0.1` behind a host reverse proxy and firewall rules isolating both `TECHPULSE_LISTEN_PORT` and `4195`.
-- **Raw key hygiene:** Leave `GEMINI_API_KEY` and `OPENROUTER_API_KEY` blank in `.env` so raw provider keys stay exclusively inside `/etc/llm-keygate/keys/`. As defense in depth, `docker-compose.keygate.yml` also sets `GEMINI_API_KEY=` and `OPENROUTER_API_KEY=` to blank out inherited raw keys during Compose merge, and both preflight and runtime `_resolve_keygate_credential()` fail closed (`raw_key_forbidden_in_keygate_mode`) if a raw key is present.
-
-### `llm-keygate` v1.4.0 Per-Caller Bearer Auth (Default in Override)
-1. On the host, provision a dedicated caller token (`0440 _keygate:<group>` inside a traverse-only `0711` dir):
+   `provision-linux-host.sh` creates the dedicated `keygate` system user, installs `deploy/llm-keygate/routes.techpulse.json` to `/etc/llm-keygate/routes.json` (`0640`), mints `/etc/llm-keygate/callers/techpulse.token` (`0640`, readable by container GID `1000` matching `Dockerfile` `USER app`), prompts via hidden TTY input (`read -r -s`) for upstream Gemini/OpenRouter keys stored at `/etc/llm-keygate/keys/*.key` (`0600`), validates routes with `config.py --validate`, and enables `llm-keygate.service` bound strictly to `127.0.0.1:4195`.
+2. Launch TechPulse OS with the zero-secret Compose override (`network_mode: host`, `TECHPULSE_LISTEN_HOST=127.0.0.1`, `TECHPULSE_LISTEN_PORT=8088`, `TECHPULSE_GEMINI_KEYGATE_URL=http://127.0.0.1:4195/v1/techpulse/gemini-stream?alt=sse`, `TECHPULSE_OPENROUTER_KEYGATE_URL=http://127.0.0.1:4195/v1/techpulse/openrouter`, `TECHPULSE_KEYGATE_CALLER_TOKEN_FILE=/run/secrets/techpulse.token`, zero API keys in `.env`):
    ```bash
-   sudo /path/to/llm-keygate/scripts/enroll-caller.sh --caller techpulse --group <techpulse-group>
+   docker compose -f docker-compose.yml -f docker-compose.keygate.yml up -d --build
    ```
-2. `deploy/llm-keygate/routes.techpulse.json` already enables `"caller_token_file": "techpulse.token"` on both routes by default (matching `docker-compose.keygate.yml`); confirm it matches the enrolled token filename and reload `llm-keygate`.
-3. `docker-compose.keygate.yml` mounts `${TECHPULSE_LLM_KEYGATE_CALLER_TOKEN_HOST_PATH:-/etc/llm-keygate/callers/techpulse.token}` read-only to `/run/secrets/llm_keygate_caller.token`. TechPulse rejects symlinked files or ancestor dirs, group-writable or world-accessible permissions (`st_mode & 0o027 != 0`), files `> 4096` bytes, non-ASCII/control chars, or tokens `< 32` chars; strips at most one trailing LF/CRLF; sends `Authorization: Bearer <token>` only to the validated `127.0.0.1` keygate route; and redacts `caller_token` from `repr()`. A caller token file is mandatory whenever a keygate provider URL is configured (empty or missing token fails closed with `keygate_caller_token_required`).
+
+### Dockge-Style First-User Admin Claim & Auto-Generated MFA Key
+- **Homelab first-user claim:** When `TECHPULSE_DEPLOYMENT_PROFILE=homelab` and `TECHPULSE_HOMELAB_GENERAL_FETCH=1` and neither `TECHPULSE_BOOTSTRAP_TOKEN` nor `TECHPULSE_BOOTSTRAP_TOKEN_FILE` is set, startup auto-initializes the `fresh_open` marker when `auth.sqlite3` has no account yet, `GET /auth/status` reports `"bootstrap_token_required": false`, and the first visitor to submit `POST /auth/setup` claims the sole-admin account atomically (`BEGIN IMMEDIATE`, recording a 64-hex `consumed_token_sha256` digest and permanently closing further setup).
+- **Auto-generated MFA key & file-backed secrets:** When neither `TECHPULSE_MFA_ENCRYPTION_KEY` nor `TECHPULSE_MFA_ENCRYPTION_KEY_FILE` is supplied in homelab opt-in mode, TechPulse OS atomically generates and persists a 256-bit key at `<STORAGE_DIR>/state/mfa_encryption.key` (`0600` inside `0700` `state/`). Operators may also mount regular non-symlink `0600`/`0640` files via `TECHPULSE_MFA_ENCRYPTION_KEY_FILE` and `TECHPULSE_BOOTSTRAP_TOKEN_FILE`, and inspect auth bootstrap readiness with `python -m src.settings init-auth`.
 
 ---
 
@@ -787,4 +782,4 @@ Wave 2 wires live chat (`src/chat/runtime.py`), episode generation (`src/generat
 - **Verifier metadata binding:** Generation T57 receipts must include `verifier_binding_sha256` binding `verifier_id`, `verifier_sha256`, and `receipt_digest` (verified with `hmac.compare_digest`).
 - **Canonical paths on macOS:** Step-by-step directory traversal opens every ancestor with `O_DIRECTORY | O_NOFOLLOW`. On macOS hosts running outside Linux containers, use canonical resolved paths (e.g., `/private/tmp/...` or `/etc/...`) rather than symlinked prefixes (`/tmp` or `/var`).
 - **Graceful audio degradation:** When `TECHPULSE_TTS_PIN_RECEIPT_FILE` or `TECHPULSE_TTS_EXPECTED_WHEEL_SHA256` is absent or invalid, managed episodes still publish text briefings and practice cards with `audio_status: "unavailable"`.
-- **Homelab Studio Voiceover egress & scope:** When both `TECHPULSE_DEPLOYMENT_PROFILE=homelab` and `TECHPULSE_HOMELAB_GENERAL_FETCH=1` are set (and no TTS pin receipt is present), `TECHPULSE_STUDIO_VOICEOVER` defaults to ON (unrecognized values fail closed to disabled) and calls the configured Gemini/OpenRouter endpoint directly for conversational script writing plus `gemini-3.8-flash-tts` (falling back to `edge-tts`). Studio voiceover traffic does **not** route through `llm-keygate`, and LLM-rewritten dialogue is labeled `homelab_unverified_paraphrase` (Layer-2 sanitized only, not TP20 claim-verified). Set `TECHPULSE_STUDIO_VOICEOVER=0` to disable it.
+- **Homelab Studio Voiceover & Background Re-Voicing:** When `TECHPULSE_DEPLOYMENT_PROFILE=homelab` and `TECHPULSE_HOMELAB_GENERAL_FETCH=1` are set, `TECHPULSE_STUDIO_VOICEOVER` defaults to ON, supports all 30 official Gemini prebuilt voices via `studio_voice_male` / `studio_voice_female` in Settings, routes script writing and `gemini-3.8-flash-tts` synthesis through `llm-keygate` when configured (falling back to two-host `edge-tts` if TTS is unavailable), and supports non-blocking background re-voicing on managed episodes (`POST /api/episodes/{id}/revoice` -> `v1` continues streaming until `main-audio:{id}:v2` swaps atomically in SQLite). Bundled `[DEMO]` seed episodes are auto-hidden once a real managed episode exists and return `409 demo_episode` on re-voicing.

@@ -6,12 +6,19 @@ services:
     pull_policy: build
     container_name: techpulse-os
     restart: always
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: 1g
+    cpus: 2.0
     ports:
-      - "${PORT:-8000}:${TECHPULSE_LISTEN_PORT:-8000}"
+      - "${TECHPULSE_BIND_HOST:-127.0.0.1}:${PORT:-8000}:${TECHPULSE_LISTEN_PORT:-8000}"
     environment:
       - TZ=Asia/Singapore
       - HOST_URL
       - PORT
+      - TECHPULSE_LISTEN_HOST=${TECHPULSE_LISTEN_HOST:-0.0.0.0}
       - TECHPULSE_LISTEN_PORT=${TECHPULSE_LISTEN_PORT:-8000}
       # Set TRUSTED_PROXIES to reverse-proxy IP/CIDR allowlist when proxied (empty for direct access)
       - TRUSTED_PROXIES=${TRUSTED_PROXIES:-}
@@ -19,6 +26,9 @@ services:
       - TECHPULSE_DEPLOYMENT_PROFILE=${TECHPULSE_DEPLOYMENT_PROFILE:-homelab}
       - TECHPULSE_HOMELAB_GENERAL_FETCH=${TECHPULSE_HOMELAB_GENERAL_FETCH:-0}
       - TECHPULSE_TLDR_DISCOVERY=${TECHPULSE_TLDR_DISCOVERY:-pilot}
+      - TECHPULSE_STUDIO_VOICEOVER=${TECHPULSE_STUDIO_VOICEOVER:-1}
+      - TECHPULSE_STUDIO_VOICE_MALE=${TECHPULSE_STUDIO_VOICE_MALE:-Puck}
+      - TECHPULSE_STUDIO_VOICE_FEMALE=${TECHPULSE_STUDIO_VOICE_FEMALE:-Kore}
       # Set to 1 only for explicit loopback/private HTTP access (keeps Secure cookies disabled warning)
       - TECHPULSE_PRIVATE_HTTP_OPT_IN=${TECHPULSE_PRIVATE_HTTP_OPT_IN:-0}
       # Leave false until independent security acceptance is complete
@@ -30,6 +40,13 @@ services:
       - TECHPULSE_LLM_KEYGATE_GEMINI_URL
       - TECHPULSE_LLM_KEYGATE_OPENROUTER_URL
       - TECHPULSE_LLM_KEYGATE_CALLER_TOKEN_FILE
+      - TECHPULSE_KEYGATE_MANAGED
+      - TECHPULSE_GEMINI_KEYGATE_URL
+      - TECHPULSE_OPENROUTER_KEYGATE_URL
+      - TECHPULSE_KEYGATE_CALLER_TOKEN_FILE
+      # Optional file-backed secret mounts (0600/0640, non-symlink)
+      - TECHPULSE_MFA_ENCRYPTION_KEY_FILE
+      - TECHPULSE_BOOTSTRAP_TOKEN_FILE
       - API_SECRET_KEY
       - GEMINI_API_KEY
       - OPENROUTER_API_KEY

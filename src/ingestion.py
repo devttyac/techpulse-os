@@ -242,12 +242,15 @@ async def fetch_and_assess_candidate(url, profile_id, window, zone_rules,
 
 
 async def ingest_all_domains(*, diagnostics=None, discovery_client=None):
-    """Run bounded TLDR discovery; return no admitted article corpus yet."""
+    """Run bounded TLDR discovery; preserve transient candidates in memory while keeping discovery record URL-free."""
     result = await discover_live(client=discovery_client)
     if diagnostics is not None:
         diagnostics.clear()
         record = discovery_record(result)
         diagnostics["discovery"] = record
+        raw_candidates = result.get("candidates") if isinstance(result, dict) else None
+        if isinstance(raw_candidates, list):
+            diagnostics["_transient_candidates"] = list(raw_candidates)
         diagnostics["per_domain"] = {domain: 0 for domain in DOMAIN_ORDER}
         diagnostics["feeds_failed"] = 0
         diagnostics["links_rejected"] = sum(

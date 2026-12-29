@@ -932,37 +932,53 @@ async def acquire_admitted_sources(
     evidence = EvidenceStore(store)
     prioritized_vids: list[str] = []
     if homelab_enabled and isinstance(diagnostics, dict):
+        transient = diagnostics.get("_transient_candidates")
         discovery = diagnostics.get("discovery")
-        raw_candidates = discovery.get("candidates") if isinstance(discovery, dict) else None
-        if isinstance(raw_candidates, list) and raw_candidates:
-            valid_candidates = [c for c in raw_candidates if _valid_discovery_candidate(c)]
-            rejected_candidates = len(raw_candidates) - len(valid_candidates)
-            fetched_pairs, batch_summary = await fetch_and_extract_homelab_batch(
-                valid_candidates,
-                fetch_fn=homelab_fetcher,
-                environ=env,
-            )
-            saved = 0
-            duplicate = 0
-            save_failed = 0
-            for unit, raw_bytes in fetched_pairs:
-                try:
-                    vid, created = evidence.save_homelab_unit(unit, raw_bytes, environ=env)
-                except (ValueError, EvidenceUnavailable, OSError):
-                    save_failed += 1
-                    continue
-                prioritized_vids.append(vid)
-                if created:
-                    saved += 1
-                else:
-                    duplicate += 1
-            diagnostics["homelab_acquisition"] = {
-                **batch_summary,
-                "rejected_candidates": rejected_candidates,
-                "saved": saved,
-                "duplicate": duplicate,
-                "save_failed": save_failed,
-            }
+        raw_candidates = (
+            transient
+            if isinstance(transient, list)
+            else (discovery.get("candidates") if isinstance(discovery, dict) else None)
+        )
+        if isinstance(raw_candidates, list):
+            if raw_candidates:
+                valid_candidates = [c for c in raw_candidates if _valid_discovery_candidate(c)]
+                rejected_candidates = len(raw_candidates) - len(valid_candidates)
+                fetched_pairs, batch_summary = await fetch_and_extract_homelab_batch(
+                    valid_candidates,
+                    fetch_fn=homelab_fetcher,
+                    environ=env,
+                )
+                saved = 0
+                duplicate = 0
+                save_failed = 0
+                for unit, raw_bytes in fetched_pairs:
+                    try:
+                        vid, created = evidence.save_homelab_unit(unit, raw_bytes, environ=env)
+                    except (ValueError, EvidenceUnavailable, OSError):
+                        save_failed += 1
+                        continue
+                    prioritized_vids.append(vid)
+                    if created:
+                        saved += 1
+                    else:
+                        duplicate += 1
+                diagnostics["homelab_acquisition"] = {
+                    **batch_summary,
+                    "rejected_candidates": rejected_candidates,
+                    "saved": saved,
+                    "duplicate": duplicate,
+                    "save_failed": save_failed,
+                }
+            else:
+                diagnostics["homelab_acquisition"] = {
+                    "enabled": True,
+                    "attempted": 0,
+                    "admitted": 0,
+                    "rejected_candidates": 0,
+                    "saved": 0,
+                    "duplicate": 0,
+                    "save_failed": 0,
+                }
     uncovered: list[str] = []
     seen_vids: set[str] = set()
     seen_any = False
@@ -1377,6 +1393,133 @@ def _select_fact_passages(unit: SourceUnit, caveat_id_set: set[str]) -> list[Any
     return body_first if body_first else candidates
 
 
+_SENTENCE_SPLIT_RE = re.compile(r"(?<=[.!?])\s+")
+
+
+def _has_verifiable_claim_tokens(span_text: str) -> bool:
+    norm = _norm_nfkc(span_text).translate(_APOSTROPHE_TRANS).lower()
+    return any(
+        (tok.isdigit() or len(tok) >= 3 or tok == "no") and tok not in _STOP_WORDS
+        for tok in _TOKEN_RE.findall(norm)
+    )
+
+
+def _iter_anchored_sentence_spans(passage_text: str) -> list[tuple[int, int, str]]:
+    """Split a passage into verbatim-anchored sentence spans (start, end, exact_slice)."""
+    spans: list[tuple[int, int, str]] = []
+    if not isinstance(passage_text, str) or not passage_text.strip():
+        return spans
+    cursor = 0
+    for part in _SENTENCE_SPLIT_RE.split(passage_text):
+        piece = part.strip()
+        if not piece:
+            continue
+        idx = passage_text.find(piece, cursor)
+        if idx < 0:
+            continue
+        end = idx + len(piece)
+        cursor = end
+        if len(_norm_nfkc(piece)) >= MIN_SPAN_LEN and not _has_unsafe_unicode(piece) and _has_verifiable_claim_tokens(piece):
+            spans.append((idx, end, passage_text[idx:end]))
+    return spans
+
+
+def _build_practice_talking_point_claims(
+    unit: SourceUnit,
+    fact_passages: list[Any],
+    caveat_blocks: list[Any],
+    caveat_block_ids: tuple[str, ...],
+    publisher: str,
+    base_id: str,
+) -> tuple[ClaimUnit, ...]:
+    """Build 3-4 crisp, concrete bulleted talking points grounded in saved passages."""
+    selected_spans: list[tuple[Any, int, int, str]] = []
+    seen_norm: set[str] = set()
+
+    for passage in fact_passages[:4]:
+        sent_spans = _iter_anchored_sentence_spans(passage.text)
+        if sent_spans:
+            st, en, sl = sent_spans[0]
+        else:
+            st, en, sl = 0, len(passage.text), passage.text
+        key = _norm_nfkc(sl).lower()
+        if len(_norm_nfkc(sl)) < MIN_SPAN_LEN or key in seen_norm or not _has_verifiable_claim_tokens(sl):
+            continue
+        seen_norm.add(key)
+        selected_spans.append((passage, st, en, sl))
+        if len(selected_spans) >= 4:
+            break
+
+    if len(selected_spans) < 4:
+        for passage in fact_passages:
+            for st, en, sl in _iter_anchored_sentence_spans(passage.text)[1:]:
+                key = _norm_nfkc(sl).lower()
+                if key in seen_norm:
+                    continue
+                seen_norm.add(key)
+                selected_spans.append((passage, st, en, sl))
+                if len(selected_spans) >= 4:
+                    break
+            if len(selected_spans) >= 4:
+                break
+
+    claims: list[ClaimUnit] = []
+    for idx, (passage, st, en, sl) in enumerate(selected_spans[:4]):
+        cite = CitationRef(
+            article_id=unit.article_id,
+            version_id=unit.version_id,
+            passage_id=passage.passage_id,
+            start=st,
+            end=en,
+            quoted_span=sl,
+        )
+        claims.append(
+            ClaimUnit(
+                claim_id=f"{base_id}:angle-{idx + 1}",
+                claim_text=f"- {sl}",
+                claim_type="fact",
+                citations=(cite,),
+                caveat_block_ids=caveat_block_ids,
+                publisher_attribution=publisher,
+            )
+        )
+
+    if len(claims) < 4:
+        for cb in caveat_blocks:
+            cp = _passage_for_block(unit, cb.block_id)
+            if cp is None or _has_unsafe_unicode(cp.text):
+                continue
+            if _ACTIVE_VECTOR_RE.search(_norm_nfkc(cp.text)):
+                continue
+            if not _has_verifiable_claim_tokens(cp.text):
+                continue
+            claims.append(
+                ClaimUnit(
+                    claim_id=f"{base_id}:angle-{len(claims) + 1}",
+                    claim_text=f"Caveat: {cp.text}",
+                    claim_type="interpretation",
+                    citations=(_full_cite(unit, cp),),
+                    caveat_block_ids=(cb.block_id,),
+                    publisher_attribution=publisher,
+                )
+            )
+            break
+
+    if not claims:
+        primary = fact_passages[0]
+        claims.append(
+            ClaimUnit(
+                claim_id=f"{base_id}:angle-1",
+                claim_text=f"- {primary.text}",
+                claim_type="fact",
+                citations=(_full_cite(unit, primary),),
+                caveat_block_ids=caveat_block_ids,
+                publisher_attribution=publisher,
+            )
+        )
+    return tuple(claims[:4])
+
+
 def _build_deterministic_briefing_draft(request: Any) -> BriefingDraft:
     unit: SourceUnit = request.unit
     if any(b.kind == "qualification" and _has_unsafe_unicode(b.text) for b in unit.blocks):
@@ -1464,18 +1607,17 @@ def _build_deterministic_briefing_draft(request: Any) -> BriefingDraft:
         )
 
     safe_angle_title = _sanitize_plain_display_text(request.article_title) or "this article"
+    talking_point_claims = _build_practice_talking_point_claims(
+        unit,
+        fact_passages,
+        caveat_blocks,
+        caveat_block_ids,
+        publisher,
+        base_id,
+    )
     interview_angle = InterviewAngleDraft(
         question=f"How would you evaluate the tradeoffs described in {safe_angle_title}?",
-        talking_point_claims=(
-            ClaimUnit(
-                claim_id=f"{base_id}:angle-1",
-                claim_text=primary.text,
-                claim_type="fact",
-                citations=(primary_cite,),
-                caveat_block_ids=caveat_block_ids,
-                publisher_attribution=publisher,
-            ),
-        ),
+        talking_point_claims=talking_point_claims,
         is_hypothetical=False,
         hypothetical_label="",
     )

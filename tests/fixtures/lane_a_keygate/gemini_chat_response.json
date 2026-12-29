@@ -1,0 +1,26 @@
+{
+  "candidates": [
+    {
+      "content": {
+        "role": "model",
+        "parts": [
+          {
+            "thought": true,
+            "text": "INTERNAL_CHAIN_OF_THOUGHT_DO_NOT_SURFACE_TO_USER"
+          },
+          {
+            "text": "SPIFFE assigns short-lived X.509 and JWT SVIDs to workloads so services authenticate without static API keys."
+          }
+        ]
+      },
+      "finishReason": "STOP"
+    }
+  ],
+  "usageMetadata": {
+    "promptTokenCount": 412,
+    "candidatesTokenCount": 24,
+    "thoughtsTokenCount": 38,
+    "totalTokenCount": 474
+  },
+  "modelVersion": "gemini-3.6-flash"
+}

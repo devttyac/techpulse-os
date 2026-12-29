@@ -1,5 +1,6 @@
 /**
- * TechPulse OS — Versioned Settings, Model Registry, Storage & Providers (TP23, TP26, TP38, TP40)
+ * TechPulse OS — Versioned Settings, Gemini Studio Host Voices, Keygate & Providers
+ * (TP23, TP26, TP38, TP40)
  * Never stores provider secrets in browser storage or reads back plaintext keys.
  * Preserves volatile provider key inputs on error and clears them on commit.
  */
@@ -8,10 +9,19 @@
 
   const STORAGE_CLASSES = ['episodes', 'audio', 'evidence', 'staging', 'audit_control', 'other'];
   const PROVIDERS = ['gemini', 'openrouter'];
+  const DEFAULT_STUDIO_VOICES = [
+    'Puck', 'Kore', 'Charon', 'Fenrir', 'Aoede', 'Leda', 'Orus', 'Zephyr',
+    'Achernar', 'Achird', 'Algenib', 'Algieba', 'Alnilam', 'Autonoe', 'Callirrhoe',
+    'Despina', 'Enceladus', 'Erinome', 'Gacrux', 'Iapetus', 'Laomedeia',
+    'Pulcherrima', 'Rasalgethi', 'Sadachbia', 'Sadaltager', 'Schedar', 'Sulafat',
+    'Umbriel', 'Vindemiatrix', 'Zubenelgenubi'
+  ];
 
   let currentRevision = 0;
   let currentConfig = null;
   let homelabChatEnabled = false;
+  let studioVoicesSupported = false;
+  let keygateManaged = false;
   let initializationMode = null; // null | 'fresh' | 'migrate' | 'blocked'
   let providerCredentials = {};
   let handlersBound = false;
@@ -86,6 +96,85 @@
     return 0;
   }
 
+  function normalizeVoiceList(rawList) {
+    const source = Array.isArray(rawList) && rawList.length ? rawList : DEFAULT_STUDIO_VOICES;
+    return source.map((entry) => {
+      if (typeof entry === 'string' && entry.trim()) {
+        return { id: entry.trim(), label: entry.trim() };
+      }
+      if (entry && typeof entry === 'object' && typeof (entry.id || entry.voice_id || entry.name) === 'string') {
+        const id = String(entry.id || entry.voice_id || entry.name).trim();
+        const label = typeof entry.label === 'string' && entry.label.trim()
+          ? entry.label.trim()
+          : (entry.tone ? id + ' — ' + entry.tone : id);
+        return { id, label };
+      }
+      return null;
+    }).filter(Boolean);
+  }
+
+  function populateVoiceSelect(selectEl, voices, selectedVoice) {
+    if (!selectEl) return;
+    if (global.document && typeof global.document.createElement === 'function' && typeof selectEl.replaceChildren === 'function') {
+      const opts = voices.map((v) => {
+        const opt = global.document.createElement('option');
+        opt.value = v.id;
+        opt.textContent = v.label;
+        if (v.id === selectedVoice) opt.selected = true;
+        return opt;
+      });
+      selectEl.replaceChildren(...opts);
+    }
+    if (selectedVoice) {
+      selectEl.value = selectedVoice;
+    }
+  }
+
+  function renderStudioVoices(data) {
+    const cfg = (data && data.config) || {};
+    const hasBackendVoices = Boolean(
+      (data && Array.isArray(data.available_studio_voices)) ||
+      ('voice_male' in cfg) ||
+      ('voice_female' in cfg)
+    );
+    studioVoicesSupported = hasBackendVoices;
+
+    const voices = normalizeVoiceList(data && data.available_studio_voices);
+    const maleEl = el('setting-voice-male');
+    const femaleEl = el('setting-voice-female');
+
+    if (hasBackendVoices) {
+      const maleVal = (typeof cfg.voice_male === 'string' && cfg.voice_male.trim()) ? cfg.voice_male.trim() : 'Puck';
+      const femaleVal = (typeof cfg.voice_female === 'string' && cfg.voice_female.trim()) ? cfg.voice_female.trim() : 'Kore';
+      populateVoiceSelect(maleEl, voices, maleVal);
+      populateVoiceSelect(femaleEl, voices, femaleVal);
+    } else if (global.document && typeof global.document.createElement === 'function') {
+      populateVoiceSelect(maleEl, voices, (maleEl && maleEl.value) || '');
+      populateVoiceSelect(femaleEl, voices, (femaleEl && femaleEl.value) || '');
+    }
+  }
+
+  function detectKeygateMode(data) {
+    if (!data || typeof data !== 'object') return false;
+    if (data.keygate_managed === true) return true;
+    if (data.providers && typeof data.providers === 'object' && data.providers.keygate_managed === true) return true;
+    const creds = data.provider_credentials;
+    if (creds && typeof creds === 'object') {
+      if (creds.keygate_managed === true) return true;
+      for (const prov of PROVIDERS) {
+        const entry = creds[prov];
+        if (entry && typeof entry === 'object' && (
+          entry.keygate_managed === true ||
+          entry.source === 'keygate' ||
+          entry.source === 'llm-keygate'
+        )) {
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+
   function renderStorage(data) {
     const badgeEl = el('storage-stats-badge');
     const detailEl = el('storage-stats-detail');
@@ -153,7 +242,6 @@
         const desiredVal = curProvider + '::' + curModel;
         selectEl.disabled = false;
         if (typeof selectEl.replaceChildren === 'function') selectEl.replaceChildren();
-        else if (selectEl.innerHTML !== undefined) selectEl.innerHTML = '';
         Object.keys(data.homelab_chat_models).forEach((prov) => {
           const models = Array.isArray(data.homelab_chat_models[prov]) ? data.homelab_chat_models[prov] : [];
           models.forEach((m) => {
@@ -222,15 +310,24 @@
     }
   }
 
-  function renderProviderCredentials(creds) {
+  function renderProviderCredentials(creds, fullData) {
     providerCredentials = creds && typeof creds === 'object' ? { ...creds } : {};
+    keygateManaged = detectKeygateMode(fullData || { provider_credentials: providerCredentials });
+
+    show('keygate-managed-card', keygateManaged);
+    show('legacy-provider-keys-container', !keygateManaged);
+    setText(
+      'providers-mode-caption',
+      keygateManaged ? 'Zero-secret host daemon' : 'Encrypted server-side; never read back'
+    );
+
     PROVIDERS.forEach((provider) => {
       const info = providerCredentials[provider];
       const statusEl = el('provider-' + provider + '-status');
       if (!statusEl) return;
       if (!info || typeof info !== 'object') {
         statusEl.textContent = 'unconfigured (missing)';
-        statusEl.className = 'font-mono text-[10px] text-rose-300';
+        statusEl.className = 'font-mono text-[10px] text-[var(--status-err)]';
         return;
       }
       const status = info.status || 'missing';
@@ -239,8 +336,8 @@
       if (info.key_version) parts.push('key:' + info.key_version);
       if (info.reason) parts.push('(' + info.reason + ')');
       statusEl.textContent = parts.join(' · ');
-      const okStatus = status === 'present_unverified' || status === 'configured' || status === 'verified';
-      statusEl.className = 'font-mono text-[10px] ' + (okStatus ? 'text-[var(--sage)]' : 'text-rose-300');
+      const okStatus = status === 'present_unverified' || status === 'configured' || status === 'verified' || status === 'keygate_managed';
+      statusEl.className = 'font-mono text-[10px] ' + (okStatus ? 'text-[var(--status-ok)]' : 'text-[var(--status-err)]');
     });
   }
 
@@ -262,10 +359,11 @@
       if (tzEl) tzEl.value = currentConfig.timezone_id || '';
     }
 
+    renderStudioVoices(data);
     renderStorage(data);
     renderModelRegistry(data);
     renderScheduleAndTimezone(data);
-    renderProviderCredentials(data.provider_credentials);
+    renderProviderCredentials(data.provider_credentials, data);
 
     const lifecycleEl = el('settings-lifecycle-status');
     if (lifecycleEl) {
@@ -315,10 +413,11 @@
           if (tzEl) tzEl.value = '';
         }
 
+        renderStudioVoices(null);
         renderStorage(null);
         renderModelRegistry({ selected_model_status: 'disabled', model_registry: [] });
         renderScheduleAndTimezone(null);
-        renderProviderCredentials({});
+        renderProviderCredentials({}, null);
         setText('settings-status-msg', detail.message || 'Settings require explicit initialization or migration.');
         return null;
       }
@@ -338,6 +437,8 @@
     const retentionRaw = (el('setting-retention') && el('setting-retention').value || '').trim();
     const cronRaw = (el('setting-cron') && el('setting-cron').value || '').trim();
     const tzRaw = (el('setting-timezone') && el('setting-timezone').value || '').trim();
+    const maleVoiceRaw = (el('setting-voice-male') && el('setting-voice-male').value || '').trim();
+    const femaleVoiceRaw = (el('setting-voice-female') && el('setting-voice-female').value || '').trim();
     const initSelect = el('setting-initialization');
     const selectedInit = initSelect ? String(initSelect.value || '').trim() : '';
 
@@ -374,6 +475,10 @@
     baseConfig.max_episodes_retained = retentionVal;
     baseConfig.cron_schedule = cronRaw;
     baseConfig.timezone_id = tzRaw;
+    if (studioVoicesSupported || maleVoiceRaw || femaleVoiceRaw) {
+      baseConfig.voice_male = maleVoiceRaw || baseConfig.voice_male || 'Puck';
+      baseConfig.voice_female = femaleVoiceRaw || baseConfig.voice_female || 'Kore';
+    }
     if (homelabChatEnabled) {
       const modelSelect = el('setting-model');
       const rawVal = modelSelect && typeof modelSelect.value === 'string' ? modelSelect.value : '';
@@ -394,12 +499,20 @@
 
     setText('settings-status-msg', 'Saving Settings...');
     try {
-      const res = await fetchApi('/api/settings', {
-        method: 'POST',
+      let res = await fetchApi('/api/settings', {
+        method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(payload),
         suppressErrorBanner: true,
       });
+      if (res && res.status === 405) {
+        res = await fetchApi('/api/settings', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload),
+          suppressErrorBanner: true,
+        });
+      }
       const body = await readJsonSafe(res);
       if (!res.ok) {
         if (res.status === 409) {
@@ -483,15 +596,14 @@
       });
       const body = await readJsonSafe(res);
       if (!res.ok) {
-        // Preserve volatile key input on error
         setText('settings-providers-msg', formatApiError(body, res.status, 'Provider key save failed.'));
         return { ok: false, status: res.status };
       }
       if (input) input.value = '';
       if (body && body.provider_credentials) {
-        renderProviderCredentials(body.provider_credentials);
+        renderProviderCredentials(body.provider_credentials, body);
       } else if (body && body.credential) {
-        renderProviderCredentials({ ...providerCredentials, [provider]: body.credential });
+        renderProviderCredentials({ ...providerCredentials, [provider]: body.credential }, body);
       }
       surfaceProviderTransportWarning(body);
       const cred = (body && body.credential) || providerCredentials[provider] || {};
@@ -518,9 +630,9 @@
         return { ok: false, status: res.status };
       }
       if (body && body.provider_credentials) {
-        renderProviderCredentials(body.provider_credentials);
+        renderProviderCredentials(body.provider_credentials, body);
       } else if (body && body.credential) {
-        renderProviderCredentials({ ...providerCredentials, [provider]: body.credential });
+        renderProviderCredentials({ ...providerCredentials, [provider]: body.credential }, body);
       }
       surfaceProviderTransportWarning(body);
       const cred = (body && body.credential) || providerCredentials[provider] || {};
@@ -549,7 +661,7 @@
       setText('settings-providers-msg', msg);
       const statusEl = el('provider-' + provider + '-status');
       if (statusEl && ok) {
-        statusEl.className = 'font-mono text-[10px] text-[var(--sage)]';
+        statusEl.className = 'font-mono text-[10px] text-[var(--status-ok)]';
       }
       return { ok, data: body };
     } catch (e) {
@@ -572,9 +684,9 @@
       }
       if (input) input.value = '';
       if (body && body.provider_credentials) {
-        renderProviderCredentials(body.provider_credentials);
+        renderProviderCredentials(body.provider_credentials, body);
       } else if (body && body.credential) {
-        renderProviderCredentials({ ...providerCredentials, [provider]: body.credential });
+        renderProviderCredentials({ ...providerCredentials, [provider]: body.credential }, body);
       }
       surfaceProviderTransportWarning(body);
       setText('settings-providers-msg', provider + ' credential disabled (silent environment fallback blocked).');
@@ -599,7 +711,7 @@
       }
       if (versionInput) versionInput.value = '';
       if (body && body.provider_credentials) {
-        renderProviderCredentials(body.provider_credentials);
+        renderProviderCredentials(body.provider_credentials, body);
       }
       surfaceProviderTransportWarning(body);
       const count = Array.isArray(body && body.rotated_providers) ? body.rotated_providers.length : 0;
@@ -737,6 +849,10 @@
       if (disableBtn && typeof disableBtn.addEventListener === 'function') {
         disableBtn.addEventListener('click', () => disableProviderKey(provider));
       }
+      const kgTestBtn = el('keygate-' + provider + '-test-btn');
+      if (kgTestBtn && typeof kgTestBtn.addEventListener === 'function') {
+        kgTestBtn.addEventListener('click', () => testProviderConnection(provider));
+      }
     });
 
     const rotateBtn = el('provider-rotate-key-btn');
@@ -765,6 +881,7 @@
 
   const TechPulse = global.TechPulse || {};
   TechPulse.settings = {
+    DEFAULT_STUDIO_VOICES,
     initSettings,
     openSettingsModal,
     closeSettingsModal,
@@ -774,13 +891,16 @@
     resetPipelineState,
     saveProviderKey,
     useEnvironmentProviderKey,
+    testProviderConnection,
     disableProviderKey,
     rotateProviderEncryptionKey,
+    isKeygateManaged: () => keygateManaged,
     getState: () => ({
       revision: currentRevision,
       config: currentConfig,
       initializationMode,
       providerCredentials,
+      keygateManaged,
     }),
   };
   TechPulse.modules = { ...(TechPulse.modules || {}), settings: true };

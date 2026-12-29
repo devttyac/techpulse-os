@@ -10,6 +10,7 @@ import hmac
 import math
 import copy
 import sqlite3
+import threading
 import unicodedata
 import uuid
 from urllib.parse import urlparse, quote
@@ -46,6 +47,10 @@ from mutagen.mp3 import MP3
 from mutagen import MutagenError
 from src.legacy_reader import project_retained_episode
 from src.settings import (
+    DEFAULT_STUDIO_VOICE_FEMALE,
+    DEFAULT_STUDIO_VOICE_MALE,
+    STUDIO_PREBUILT_VOICES,
+    STUDIO_VOICE_IDS,
     DeploymentConfigError,
     SettingsConflict,
     SettingsIntegrityError,
@@ -55,12 +60,43 @@ from src.settings import (
     resolve_runtime_storage_dir,
     run_listener_serve,
 )
-from src.provider_keys import ProviderKeyCryptoError, ProviderKeyError
+from src.provider_keys import (
+    ProviderKeyCryptoError,
+    ProviderKeyError,
+    get_configured_keygate_url,
+    is_provider_keygate_managed,
+    resolve_effective_provider_credential,
+    resolve_keygate_generate_url,
+)
 from src.run_coordinator import RunCoordinator, execute_coordinated_run
-from src.generation.runtime import build_runtime_publication_stages
+from src.generation.runtime import (
+    DEFAULT_PRESENTER_NAME,
+    DEFAULT_VOICE_ID,
+    GENERATOR_ID,
+    VERIFIER_ID,
+    _build_deterministic_narration_draft,
+    _derive_article_title,
+    _infer_primary_domain,
+    _serialize_chapters,
+    _serialize_cue_contract,
+    build_runtime_publication_stages,
+    default_generation_claim_verifier,
+    load_generation_t57_receipt,
+)
+from src.generation.narration import generate_episode_narration
+from src.generation.narration_contracts import (
+    NarrationEpisodeRequest,
+    NarrationGenerationFailure,
+    NarrationSourceInput,
+    NarrationStoryPlan,
+)
+from src.generation.studio_voiceover import (
+    StudioVoiceoverRenderer,
+    is_studio_voiceover_enabled,
+)
 from src.article_export import ArticleExportError, prepare_episode_export
 from src.audio_contracts import validate_main_audio_store_metadata
-from src.tts_engine import verify_decoded_audio_bytes
+from src.tts_engine import render_episode_main_audio, verify_decoded_audio_bytes
 from src.state_store import StateStore, StoreIntegrityError
 from src.episode_projection import (
     EpisodeProjectionError,
@@ -190,6 +226,10 @@ async def lifespan(app: FastAPI):
         init_seed_data()
     except Exception as e:
         logger.error(f"Error in fresh-install seed initialization: {e}")
+    try:
+        AdminAuthService(STORAGE_DIR).ensure_homelab_bootstrap_ready()
+    except Exception as exc:
+        logger.warning("Homelab auth bootstrap auto-init skipped (%s)", type(exc).__name__)
     # The first scan classifies provable downtime misses. Subsequent wakeups
     # admit an on-time slot only after the bound durable ledger records it.
     initial = run_coordinator.tick(live_tick=False)
@@ -735,10 +775,11 @@ def _finish_source_run(run):
         snapshot = record_stage_outcome(snapshot, rid, at, stage, state, reason,
                                         completed=state not in ("unknown", "unfinished", "cancelled"))
     snapshot = finish_stage_attempt(snapshot, rid, at, run.data["status"])
+    ingestion_diag = run.data.get("ingestion") if isinstance(run.data.get("ingestion"), dict) else {}
     if run.data["stages"]["ingestion"]["status"] != "completed":
-        discovery = run.data["ingestion"].get("discovery")
+        discovery = ingestion_diag.get("discovery")
         if isinstance(discovery, dict) and isinstance(discovery.get("editions"), list):
-            attempt = build_source_health(run.data["ingestion"], run.data["run_id"], run.data["finished_at"])
+            attempt = build_source_health(ingestion_diag, run.data["run_id"], run.data["finished_at"])
         else:
             # Old feed diagnostics cannot be relabeled as a TLDR edition check.
             attempt = empty_source_health("unknown")
@@ -747,6 +788,23 @@ def _finish_source_run(run):
         snapshot["last_attempt_at"] = run.data["finished_at"]
         snapshot["last_attempt"] = {key: attempt[key] for key in ("run_id", "checked_at", "status", "available_sources", "sources")}
         snapshot["last_attempt"]["status"] = snapshot["status"]
+    else:
+        discovery = ingestion_diag.get("discovery")
+        if isinstance(discovery, dict) and isinstance(discovery.get("editions"), list):
+            refreshed = build_source_health(
+                ingestion_diag,
+                run.data["run_id"],
+                at or datetime.now(timezone.utc).isoformat(),
+                previous=snapshot,
+            )
+            snapshot["body_acquisition"] = refreshed.get("body_acquisition", snapshot.get("body_acquisition", "not_checked"))
+            if "funnel" in refreshed:
+                snapshot["funnel"] = refreshed["funnel"]
+    if isinstance(ingestion_diag.get("funnel"), dict):
+        snapshot["funnel"] = dict(ingestion_diag["funnel"])
+    err_cat = run.data.get("error_category") or ingestion_diag.get("error_category")
+    if err_cat is not None or "error_category" in ingestion_diag:
+        snapshot["error_category"] = err_cat
     snapshot["latest_run"] = {"status": run.data["status"], "finished_at": run.data["finished_at"],
                               "episode_id": run.data.get("episode_id")}
     _cache_source_health(snapshot)
@@ -817,6 +875,24 @@ def _retained_audio_path(episode: dict, filename: str) -> str | None:
         return None
 
 
+def _is_bundled_seed_demo_episode(saved: dict) -> bool:
+    """Identify the 4 bundled August 2026 demo seed episodes without tagging custom retained records."""
+    if not isinstance(saved, dict):
+        return False
+    if saved.get("schema") == "techpulse-managed-episode-v1" or saved.get("is_managed") is True:
+        return False
+    if saved.get("is_seed_demo") is True:
+        return True
+    episode_id = saved.get("id")
+    if not isinstance(episode_id, str) or episode_id not in SEED_EPISODES:
+        return False
+    seed_ref = SEED_EPISODES[episode_id]
+    return bool(
+        saved.get("date") == seed_ref.get("date")
+        or saved.get("title") == seed_ref.get("title")
+    )
+
+
 def _retained_episode_view(saved: dict) -> dict:
     """Use the same audio oracle for list/detail metadata and media reads."""
     episode_id = saved["id"]
@@ -826,9 +902,11 @@ def _retained_episode_view(saved: dict) -> dict:
     available_domains = frozenset(
         domain for domain in links if domain in DOMAIN_ORDER
         and _retained_audio_path(saved, f"{episode_id}-{domain}.mp3") is not None)
-    return project_retained_episode(
+    projected = project_retained_episode(
         saved, audio_available=_retained_audio_path(saved, f"{episode_id}.mp3") is not None,
         available_domains=available_domains)
+    projected["is_seed_demo"] = _is_bundled_seed_demo_episode(saved)
+    return projected
 
 
 def _audit_action(action, outcome, *, run_id=None, changed_fields=()):
@@ -855,11 +933,76 @@ def _audit_handler_failures(action):
     return decorate
 
 
+def _strip_transient_ingestion_fields(ingestion_diag: Any) -> None:
+    """Ensure transient in-memory discovery candidates never enter runs.jsonl."""
+    if not isinstance(ingestion_diag, dict):
+        return
+    for key in [k for k in list(ingestion_diag.keys()) if str(k).startswith("_")]:
+        ingestion_diag.pop(key, None)
+    disc = ingestion_diag.get("discovery")
+    if isinstance(disc, dict) and "candidates" in disc:
+        disc.pop("candidates", None)
+
+
+def _count_published_episode_stories(episode_id: Optional[str]) -> int:
+    if not isinstance(episode_id, str) or not episode_id:
+        return 0
+    state_root = os.path.join(STORAGE_DIR, "state")
+    if not os.path.isdir(state_root):
+        return 0
+    try:
+        with StateStore.open(state_root) as store:
+            ep = store.episode(episode_id)
+        if not isinstance(ep, dict):
+            return 0
+        meta = ep.get("metadata") if isinstance(ep.get("metadata"), dict) else {}
+        vids = meta.get("article_version_ids")
+        if isinstance(vids, list):
+            return len(vids)
+        chapters = meta.get("chapters")
+        if isinstance(chapters, list):
+            return len(chapters)
+    except Exception:
+        return 0
+    return 0
+
+
+def _record_ingestion_funnel(run, *, synthesized_stories: int = 0, err_cat: Optional[str] = None) -> None:
+    ing = run.data.get("ingestion")
+    if not isinstance(ing, dict):
+        return
+    transient = ing.get("_transient_candidates")
+    disc = ing.get("discovery") if isinstance(ing.get("discovery"), dict) else {}
+    editions = disc.get("editions") if isinstance(disc.get("editions"), list) else []
+    if isinstance(transient, list):
+        discovered_count = len(transient)
+    else:
+        discovered_count = sum(
+            int(row.get("candidates", 0))
+            for row in editions
+            if isinstance(row, dict) and type(row.get("candidates")) is int and row.get("candidates") >= 0
+        )
+    homelab_acq = ing.get("homelab_acquisition") if isinstance(ing.get("homelab_acquisition"), dict) else {}
+    admitted_count = (
+        int(homelab_acq["admitted"])
+        if type(homelab_acq.get("admitted")) is int and homelab_acq["admitted"] >= 0
+        else synthesized_stories
+    )
+    ing["synthesized_stories"] = max(0, int(synthesized_stories))
+    ing["funnel"] = {
+        "discovered_candidates": max(0, int(discovered_count)),
+        "admitted_articles": max(0, int(admitted_count)),
+        "synthesized_stories": max(0, int(synthesized_stories)),
+    }
+    ing["error_category"] = err_cat
+
+
 def _finalize_pipeline_run(run, status, category=None, episode_path=None, episode=None):
     # The coroutine and its pre-entry cancellation callback share this guard.
     if run.append_attempted:
         return
     run.finish(status, category)
+    _strip_transient_ingestion_fields(run.data.get("ingestion"))
     metadata_failed = False
     if episode_path is not None and episode is not None:
         try:
@@ -960,6 +1103,9 @@ async def run_daily_pipeline(*, run_record=None):
             run.data["episode_id"] = outcome.episode_id
             run.data["stages"]["episode_write"]["status"] = "completed"
             terminal_status = "completed"
+            synth_count = await run_in_threadpool(_count_published_episode_stories, outcome.episode_id)
+            _record_ingestion_funnel(run, synthesized_stories=synth_count, err_cat=None)
+            _publish_source_check(run)
             pipeline_state.update(stage="complete", progress=100,
                 message=f"New episode {outcome.episode_id} published.",
                 last_episode_id=outcome.episode_id,
@@ -967,12 +1113,16 @@ async def run_daily_pipeline(*, run_record=None):
             logger.info("Published managed episode %s (audio=%s)", outcome.episode_id, outcome.audio_status)
         elif outcome.status == "no_content":
             terminal_status = "no_content"
+            _record_ingestion_funnel(run, synthesized_stories=0, err_cat=None)
+            _publish_source_check(run)
             pipeline_state.update(stage="no_content", progress=100,
                 message="No qualified articles available. Previous episodes remain available in history.",
                 last_run=datetime.now(timezone.utc).isoformat())
         else:
             terminal_status = "failed"
             terminal_error = outcome.reason or "publication_failed"
+            _record_ingestion_funnel(run, synthesized_stories=0, err_cat=terminal_error)
+            _publish_source_check(run)
             pipeline_state.update(stage="error", progress=100,
                 message="Publication did not complete; nothing was published and previous episodes remain available.",
                 error=terminal_error, last_run=datetime.now(timezone.utc).isoformat())
@@ -1053,7 +1203,12 @@ class ChatRequest(BaseModel):
 async def health_check():
     raw_key = os.getenv("GEMINI_API_KEY", "")
     clean_key = raw_key.strip().strip('"').strip("'")
-    key_configured = bool(clean_key and len(clean_key) > 10 and not clean_key.startswith("${"))
+    env_key_configured = bool(clean_key and len(clean_key) > 10 and not clean_key.startswith("${"))
+    gemini_cred = resolve_effective_provider_credential(STORAGE_DIR, "gemini", environ=os.environ)
+    openrouter_cred = resolve_effective_provider_credential(STORAGE_DIR, "openrouter", environ=os.environ)
+    key_configured = bool(gemini_cred.available or env_key_configured)
+    openrouter_configured = bool(openrouter_cred.available)
+    keygate_managed = is_provider_keygate_managed(environ=os.environ)
     episode_ids: set[str] = set()
     try:
         episode_ids = {
@@ -1077,6 +1232,9 @@ async def health_check():
         "service": "techpulse-os",
         "version": APP_VERSION,
         "gemini_api_key_configured": key_configured,
+        "openrouter_configured": openrouter_configured,
+        "providers_ready": bool(key_configured or openrouter_configured),
+        "keygate_managed": keygate_managed,
         "episodes_count": ep_count,
         "scheduler_running": scheduler.running,
         "scheduler_status": dict(scheduler_status),
@@ -1085,8 +1243,10 @@ async def health_check():
     }
 
 @app.get("/api/episodes")
-async def get_episodes(auth: bool = Depends(require_auth)):
+async def get_episodes(include_demo: Optional[str] = None, auth: bool = Depends(require_auth)):
+    show_demo = str(include_demo or "").strip().lower() in ("1", "true", "yes")
     by_id: Dict[str, Dict[str, Any]] = {}
+    managed_summaries: Dict[str, Dict[str, Any]] = {}
     managed_ids: set[str] = set()
     state_root = os.path.join(STORAGE_DIR, "state")
     if os.path.isdir(state_root):
@@ -1101,6 +1261,7 @@ async def get_episodes(auth: bool = Depends(require_auth)):
                     status_code=503, detail=exc.detail, headers={"Retry-After": "5"}
                 ) from exc
             logger.warning("Managed episode listing unavailable (%s)", exc.code)
+    has_active_managed = len(managed_summaries) > 0
     for f in get_sorted_episode_files():
         episode_id = f[:-5]
         if episode_id in managed_ids:
@@ -1110,13 +1271,17 @@ async def get_episodes(auth: bool = Depends(require_auth)):
                 saved = json.load(fp)
             if not isinstance(saved, dict) or saved.get("id") != episode_id:
                 raise ValueError("retained episode identity mismatch")
-            by_id[episode_id] = _retained_episode_view(saved)
+            view = _retained_episode_view(saved)
+            if has_active_managed and view.get("is_seed_demo") is True and not show_demo:
+                continue
+            by_id[episode_id] = view
         except (OSError, ValueError, TypeError) as exc:
             # Keep the retained identifier visible without inventing metadata
             # or downgrading a malformed captured record to never-captured.
             logger.warning("Retained episode %s unavailable (%s)", episode_id, type(exc).__name__)
             by_id[episode_id] = {
                 "id": episode_id,
+                "is_seed_demo": False,
                 "audio_url": "",
                 "legacy_compatibility": {
                     "schema_version": 1,
@@ -1144,6 +1309,386 @@ async def get_episode_detail(episode_id: str, auth: bool = Depends(require_auth)
     if not isinstance(saved, dict) or saved.get("id") != episode_id:
         raise HTTPException(status_code=409, detail="Retained episode identity invalid")
     return saved
+
+
+@app.post("/api/episodes/demo-seed/purge")
+async def purge_demo_seed_episodes(auth: bool = Depends(require_auth)):
+    managed_ids: set[str] = set()
+    active_managed_count = 0
+    state_root = os.path.join(STORAGE_DIR, "state")
+    if os.path.isdir(state_root):
+        try:
+            managed_summaries, managed_ids = await run_in_threadpool(
+                list_managed_episode_summaries, state_root
+            )
+            active_managed_count = len(managed_summaries)
+        except Exception:
+            pass
+    purged_ids: list[str] = []
+    remaining_legacy = 0
+    for f in get_sorted_episode_files():
+        episode_id = f[:-5]
+        if episode_id in managed_ids:
+            continue
+        ep_path = os.path.join(EPISODES_DIR, f)
+        if os.path.islink(ep_path):
+            remaining_legacy += 1
+            continue
+        try:
+            with open(ep_path, "r") as fp:
+                saved = json.load(fp)
+        except (OSError, ValueError, TypeError):
+            remaining_legacy += 1
+            continue
+        if isinstance(saved, dict) and _is_bundled_seed_demo_episode(saved):
+            try:
+                os.unlink(ep_path)
+                purged_ids.append(episode_id)
+                seed_audio = os.path.join(AUDIO_DIR, f"{episode_id}.mp3")
+                if os.path.isfile(seed_audio) and not os.path.islink(seed_audio):
+                    os.unlink(seed_audio)
+            except OSError:
+                remaining_legacy += 1
+        else:
+            remaining_legacy += 1
+    return JSONResponse(
+        content={
+            "purged_ids": sorted(purged_ids, key=lambda eid: int(eid.split("-")[1]), reverse=True),
+            "remaining_count": active_managed_count + remaining_legacy,
+        },
+        headers=_auth_no_store_headers(),
+    )
+
+
+class RevoiceRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    male_voice: Optional[str] = None
+    female_voice: Optional[str] = None
+
+
+_REVOICE_LOCK = threading.Lock()
+_REVOICE_JOBS: Dict[str, Dict[str, Any]] = {}
+_REVOICE_RENDERER_OVERRIDE: Any = None
+_REVOICE_CONCATENATOR_OVERRIDE: Any = None
+_REVOICE_DECODER_OVERRIDE: Any = None
+_REVOICE_LLM_TRANSPORT_OVERRIDE: Any = None
+_REVOICE_TTS_TRANSPORT_OVERRIDE: Any = None
+
+
+def _demo_revoice_409_response() -> JSONResponse:
+    msg = "Demo seed episodes cannot be re-voiced. Generate a live episode first."
+    return JSONResponse(
+        status_code=409,
+        content={
+            "error": {"code": "demo_episode", "message": msg},
+            "code": "demo_episode",
+            "detail": {"code": "demo_episode", "message": msg},
+        },
+        headers=_auth_no_store_headers(),
+    )
+
+
+async def _run_managed_episode_revoice_async(
+    storage_dir: str,
+    episode_id: str,
+    target_v_num: int,
+    *,
+    male_voice: Optional[str],
+    female_voice: Optional[str],
+) -> Dict[str, Any]:
+    from pathlib import Path
+    from src.acquisition.homelab_fetch import is_homelab_general_fetch_enabled
+    from src.evidence_contracts import validate_source_unit
+    from src.evidence_store import EvidenceStore
+
+    state_root = os.path.join(storage_dir, "state")
+    env = dict(os.environ)
+    homelab_enabled = is_homelab_general_fetch_enabled(env)
+    t57_receipt = load_generation_t57_receipt(env)
+    version_tag = f"v{target_v_num}"
+
+    with StateStore.open(state_root) as store:
+        ep_record = store.episode(episode_id)
+        if ep_record is None:
+            raise RuntimeError("managed_episode_not_found")
+        meta = ep_record["metadata"]
+        presenter_name = str(meta.get("presenter") or DEFAULT_PRESENTER_NAME)
+        evidence = EvidenceStore(store)
+        vids = list(meta.get("article_version_ids") or [])
+        if not vids:
+            for aid in ep_record["artifacts"]:
+                if isinstance(aid, str) and aid.startswith("source-unit:"):
+                    vids.append(aid[len("source-unit:"):])
+        story_plans: list[NarrationStoryPlan] = []
+        for idx, vid in enumerate(vids):
+            unit = validate_source_unit(
+                evidence.read(vid, environ=env, allow_homelab=homelab_enabled or t57_receipt is None)
+            )
+            domain = _infer_primary_domain(unit)
+            title = _derive_article_title(unit)
+            story_plans.append(
+                NarrationStoryPlan(
+                    story_id=f"story-{idx + 1:02d}",
+                    primary_domain=domain,
+                    chapter_title=title,
+                    source_inputs=(
+                        NarrationSourceInput(
+                            unit=unit,
+                            primary_domain=domain,
+                            article_title=title,
+                        ),
+                    ),
+                )
+            )
+        if not story_plans:
+            raise RuntimeError("no_story_plans_for_revoice")
+
+        narration_req = NarrationEpisodeRequest(
+            episode_id=episode_id,
+            presenter_name=presenter_name,
+            voice_id=DEFAULT_VOICE_ID,
+            story_plans=tuple(story_plans),
+        )
+        script_res = generate_episode_narration(
+            narration_req,
+            _build_deterministic_narration_draft,
+            default_generation_claim_verifier,
+            generator_id=GENERATOR_ID,
+            validator_id=VERIFIER_ID,
+            t57_receipt=t57_receipt,
+            require_human_frozen_t57=True,
+            allow_homelab_unreceipted=True if t57_receipt is None else homelab_enabled,
+        )
+        if isinstance(script_res, NarrationGenerationFailure):
+            raise RuntimeError(f"narration_failed:{script_res.failure_reason}")
+
+        plan_by_story_id = {plan.story_id: plan for plan in story_plans}
+        story_by_spoken_text: dict[str, NarrationStoryPlan | None] = {}
+        for seg in script_res.segments:
+            plan = plan_by_story_id.get(seg.story_id)
+            if plan is None:
+                continue
+            if seg.spoken_text in story_by_spoken_text:
+                story_by_spoken_text[seg.spoken_text] = None
+            else:
+                story_by_spoken_text[seg.spoken_text] = plan
+
+        studio_voiceover = StudioVoiceoverRenderer(
+            story_by_spoken_text=story_by_spoken_text,
+            storage_dir=Path(storage_dir),
+            environ=env,
+            allow_env_fallback=True,
+            llm_transport=_REVOICE_LLM_TRANSPORT_OVERRIDE,
+            tts_transport=_REVOICE_TTS_TRANSPORT_OVERRIDE,
+            male_voice=male_voice,
+            female_voice=female_voice,
+        )
+        effective_renderer = (
+            _REVOICE_RENDERER_OVERRIDE
+            if _REVOICE_RENDERER_OVERRIDE is not None
+            else studio_voiceover.render_segment
+        )
+        outcome = await render_episode_main_audio(
+            script_res,
+            tts_pin_receipt=None,
+            state_store=store,
+            version_tag=version_tag,
+            segment_renderer=effective_renderer,
+            audio_concatenator=_REVOICE_CONCATENATOR_OVERRIDE,
+            audio_decoder=_REVOICE_DECODER_OVERRIDE,
+            allow_homelab_unpinned=True,
+            budget_seconds=300.0,
+        )
+        if not outcome.audio_available or outcome.artifact is None or outcome.cue_contract is None:
+            raise RuntimeError(outcome.failure_reason or "revoice_audio_render_failed")
+
+        cue_dict = _serialize_cue_contract(outcome.cue_contract)
+        chapters_list = _serialize_chapters(outcome.cue_contract)
+        new_audio_url = f"/audio/{episode_id}.mp3?v={version_tag}"
+        vo_summary = studio_voiceover.summary()
+        engines = list(vo_summary.get("engines_used") or (["studio_override"] if _REVOICE_RENDERER_OVERRIDE else []))
+        is_studio_tts = "gemini-3.8-flash-tts" in engines or _REVOICE_RENDERER_OVERRIDE is not None
+        vo_mode = "studio_two_host" if is_studio_tts else "edge_two_host"
+        m_voice, f_voice = studio_voiceover.voices
+        voiceover_meta = {
+            **vo_summary,
+            "mode": vo_mode,
+            "label": (
+                f"Studio Two-Host (Marcus/{m_voice} & Elena/{f_voice})"
+                if vo_mode == "studio_two_host"
+                else "Two-Host Edge Fallback (Marcus & Elena)"
+            ),
+            "male_host": "Marcus",
+            "female_host": "Elena",
+            "male_voice": m_voice,
+            "female_voice": f_voice,
+            "version": target_v_num,
+            "audio_version_tag": version_tag,
+            "engines_used": engines,
+        }
+        audio_meta = {
+            "status": "available",
+            "artifact_id": outcome.artifact.artifact_id,
+            "audio_url": new_audio_url,
+            "reason": None,
+        }
+        store.swap_episode_main_audio_atomic(
+            episode_id,
+            new_audio_artifact_id=outcome.artifact.artifact_id,
+            audio_meta=audio_meta,
+            cue_contract=cue_dict,
+            chapters=chapters_list,
+            voiceover=voiceover_meta,
+        )
+
+    projected = project_managed_episode(state_root, episode_id)
+    if projected is None:
+        raise RuntimeError("revoiced_projection_unavailable")
+    return {
+        "audio_url": projected["audio_url"],
+        "duration": projected["duration"],
+        "total_seconds": projected["total_seconds"],
+        "cue_alignment_status": projected["cue_alignment_status"],
+        "chapters": projected["chapters"],
+        "voiceover": projected["voiceover"],
+        "version": version_tag,
+        "target_version": version_tag,
+    }
+
+
+def _revoice_worker_thread(
+    job_id: str,
+    storage_dir: str,
+    episode_id: str,
+    target_v_num: int,
+    male_voice: Optional[str],
+    female_voice: Optional[str],
+) -> None:
+    try:
+        result = asyncio.run(
+            _run_managed_episode_revoice_async(
+                storage_dir,
+                episode_id,
+                target_v_num,
+                male_voice=male_voice,
+                female_voice=female_voice,
+            )
+        )
+        with _REVOICE_LOCK:
+            cur = _REVOICE_JOBS.get(episode_id)
+            if cur and cur.get("job_id") == job_id:
+                cur.update(
+                    status="completed",
+                    completed=True,
+                    finished_at=datetime.now(timezone.utc).isoformat(),
+                    **result,
+                )
+    except Exception as exc:
+        logger.warning("Background revoice job %s failed (%s)", job_id, type(exc).__name__)
+        with _REVOICE_LOCK:
+            cur = _REVOICE_JOBS.get(episode_id)
+            if cur and cur.get("job_id") == job_id:
+                cur.update(
+                    status="failed",
+                    completed=False,
+                    finished_at=datetime.now(timezone.utc).isoformat(),
+                    error=type(exc).__name__,
+                    message="Studio re-voicing failed; previous audio remains active.",
+                )
+
+
+@app.post("/api/episodes/{episode_id}/revoice")
+async def trigger_episode_revoice(
+    episode_id: str,
+    payload: Optional[RevoiceRequest] = None,
+    auth: bool = Depends(require_auth),
+):
+    if not re.fullmatch(r"ep-[0-9]+", episode_id):
+        raise HTTPException(status_code=404, detail="Episode not found")
+    req = payload if payload is not None else RevoiceRequest()
+    for field_name, val in (("male_voice", req.male_voice), ("female_voice", req.female_voice)):
+        if val is not None and val not in STUDIO_VOICE_IDS:
+            raise HTTPException(status_code=422, detail={"fields": {field_name: "approved_studio_voice_required"}})
+
+    state_root = os.path.join(STORAGE_DIR, "state")
+    is_active_managed = False
+    next_v = 2
+    if os.path.isdir(state_root):
+        try:
+            with StateStore.open(state_root) as store:
+                active_ids = set(store.active_episode_ids())
+                if episode_id in active_ids:
+                    is_active_managed = True
+                    next_v = max(2, store.next_main_audio_version(episode_id))
+        except StoreIntegrityError as exc:
+            raise HTTPException(status_code=503, detail="Managed episode store unavailable") from exc
+
+    if not is_active_managed:
+        legacy_file = os.path.join(EPISODES_DIR, f"{episode_id}.json")
+        if episode_id in SEED_EPISODES or os.path.isfile(legacy_file):
+            return _demo_revoice_409_response()
+        raise HTTPException(status_code=404, detail="Episode not found")
+
+    target_version = f"v{next_v}"
+    job_id = f"revoice-{episode_id}-{target_version}-{uuid.uuid4().hex[:8]}"
+    with _REVOICE_LOCK:
+        existing = _REVOICE_JOBS.get(episode_id)
+        if existing and existing.get("status") == "running":
+            return JSONResponse(
+                status_code=409,
+                content={
+                    "error": {
+                        "code": "revoice_in_progress",
+                        "message": "A studio re-voicing job is already running for this episode.",
+                    },
+                    "episode_id": episode_id,
+                    "job_id": existing.get("job_id"),
+                    "status": "running",
+                    "target_version": existing.get("target_version"),
+                },
+                headers=_auth_no_store_headers(),
+            )
+        job_state = {
+            "episode_id": episode_id,
+            "job_id": job_id,
+            "status": "running",
+            "completed": False,
+            "target_version": target_version,
+            "started_at": datetime.now(timezone.utc).isoformat(),
+        }
+        _REVOICE_JOBS[episode_id] = job_state
+
+    worker = threading.Thread(
+        target=_revoice_worker_thread,
+        args=(job_id, STORAGE_DIR, episode_id, next_v, req.male_voice, req.female_voice),
+        name=f"revoice-{episode_id}",
+        daemon=True,
+    )
+    worker.start()
+    return JSONResponse(
+        status_code=202,
+        content={
+            "episode_id": episode_id,
+            "job_id": job_id,
+            "status": "running",
+            "target_version": target_version,
+        },
+        headers=_auth_no_store_headers(),
+    )
+
+
+@app.get("/api/episodes/{episode_id}/revoice/status")
+async def get_episode_revoice_status(episode_id: str, auth: bool = Depends(require_auth)):
+    if not re.fullmatch(r"ep-[0-9]+", episode_id):
+        raise HTTPException(status_code=404, detail="Episode not found")
+    with _REVOICE_LOCK:
+        job = dict(_REVOICE_JOBS[episode_id]) if episode_id in _REVOICE_JOBS else None
+    if job is not None:
+        return JSONResponse(content=job, headers=_auth_no_store_headers())
+    return JSONResponse(
+        content={"episode_id": episode_id, "job_id": None, "status": "idle", "completed": False},
+        headers=_auth_no_store_headers(),
+    )
 
 
 @app.get("/api/episodes/{episode_id}")
@@ -1390,6 +1935,12 @@ async def get_settings(auth: bool = Depends(require_auth)):
         if kind == "fresh":
             detail["fresh_defaults"] = SettingsService.fresh_defaults()
         raise HTTPException(status_code=409, detail=detail) from exc
+    if isinstance(current.get("config"), dict):
+        current["config"] = {
+            **current["config"],
+            "voice_male": current["config"].get("studio_voice_male", DEFAULT_STUDIO_VOICE_MALE),
+            "voice_female": current["config"].get("studio_voice_female", DEFAULT_STUDIO_VOICE_FEMALE),
+        }
     try:
         current["storage"] = get_storage_stats(current["config"]["max_episodes_retained"])
         current["storage_status"] = "available"
@@ -1412,6 +1963,7 @@ class SettingsUpdate(BaseModel):
     initialization: Optional[str] = None
 
 @app.post("/api/settings")
+@app.put("/api/settings")
 async def update_settings(payload: SettingsUpdate, auth: bool = Depends(require_auth)):
     try:
         result = SettingsService(STORAGE_DIR).save(
@@ -1426,6 +1978,12 @@ async def update_settings(payload: SettingsUpdate, auth: bool = Depends(require_
     except Exception as exc:
         logger.error("Required Settings commit or audit failed: %s", type(exc).__name__)
         raise HTTPException(status_code=503, detail="Settings could not be committed and audited") from exc
+    if isinstance(result.get("config"), dict):
+        result["config"] = {
+            **result["config"],
+            "voice_male": result["config"].get("studio_voice_male", DEFAULT_STUDIO_VOICE_MALE),
+            "voice_female": result["config"].get("studio_voice_female", DEFAULT_STUDIO_VOICE_FEMALE),
+        }
     try:
         result["storage"] = get_storage_stats(result["config"]["max_episodes_retained"])
         result["storage_status"] = "available"
@@ -1517,6 +2075,99 @@ async def export_vault(req: Optional[Dict[str, Any]] = None, auth: bool = Depend
 @app.get("/api/source-health")
 async def get_source_health(auth: bool = Depends(require_auth)):
     return {"source_health": load_source_health(STORAGE_DIR)}
+
+
+def _read_latest_run_record() -> Optional[Dict[str, Any]]:
+    runs_path = os.path.join(STORAGE_DIR, "runs.jsonl")
+    if not os.path.isfile(runs_path) or os.path.islink(runs_path):
+        return None
+    try:
+        size = os.path.getsize(runs_path)
+        read_len = min(size, 65536)
+        with open(runs_path, "rb") as fp:
+            if size > read_len:
+                fp.seek(size - read_len)
+            tail = fp.read(read_len).decode("utf-8", errors="replace")
+        lines = [ln.strip() for ln in tail.splitlines() if ln.strip()]
+        for raw_line in reversed(lines):
+            try:
+                parsed = json.loads(raw_line)
+                if isinstance(parsed, dict):
+                    return parsed
+            except ValueError:
+                continue
+    except OSError:
+        return None
+    return None
+
+
+@app.get("/api/sources/status")
+async def get_sources_status(auth: bool = Depends(require_auth)):
+    health = load_source_health(STORAGE_DIR)
+    latest_rec = _read_latest_run_record()
+    err_cat = health.get("error_category")
+    if err_cat is None and isinstance(latest_rec, dict):
+        err_cat = latest_rec.get("error_category")
+    funnel = health.get("funnel")
+    if not isinstance(funnel, dict):
+        ing = latest_rec.get("ingestion") if isinstance(latest_rec, dict) else None
+        if isinstance(ing, dict) and isinstance(ing.get("funnel"), dict):
+            funnel = ing["funnel"]
+        else:
+            funnel = {
+                "discovered_candidates": sum(
+                    int(s.get("accepted", 0))
+                    for s in (health.get("sources") or [])
+                    if isinstance(s, dict) and isinstance(s.get("accepted"), int)
+                ),
+                "admitted_articles": 0,
+                "synthesized_stories": 0,
+            }
+    return JSONResponse(
+        content={
+            **health,
+            "error_category": err_cat,
+            "funnel": funnel,
+        },
+        headers=_auth_no_store_headers(),
+    )
+
+
+@app.get("/api/runs/latest")
+async def get_latest_run(auth: bool = Depends(require_auth)):
+    health = load_source_health(STORAGE_DIR)
+    latest_rec = _read_latest_run_record()
+    funnel = health.get("funnel")
+    if not isinstance(funnel, dict):
+        ing = latest_rec.get("ingestion") if isinstance(latest_rec, dict) else None
+        funnel = (
+            dict(ing["funnel"])
+            if isinstance(ing, dict) and isinstance(ing.get("funnel"), dict)
+            else {"discovered_candidates": 0, "admitted_articles": 0, "synthesized_stories": 0}
+        )
+    if latest_rec is None:
+        return JSONResponse(
+            content={
+                "run": health.get("latest_run"),
+                "body_acquisition": health.get("body_acquisition", "not_checked"),
+                "error_category": health.get("error_category"),
+                "funnel": funnel,
+                "source_health": health,
+            },
+            headers=_auth_no_store_headers(),
+        )
+    return JSONResponse(
+        content={
+            "run": latest_rec,
+            "run_id": latest_rec.get("run_id"),
+            "status": latest_rec.get("status"),
+            "episode_id": latest_rec.get("episode_id"),
+            "error_category": latest_rec.get("error_category") or health.get("error_category"),
+            "body_acquisition": health.get("body_acquisition", "not_checked"),
+            "funnel": funnel,
+        },
+        headers=_auth_no_store_headers(),
+    )
 
 
 # --- TP22: in-app audio -------------------------------------------------------
@@ -1698,7 +2349,7 @@ class AuthSetupRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
     username: str
     password: str
-    bootstrap_token: str
+    bootstrap_token: Optional[str] = ""
 
 
 class AuthLoginRequest(BaseModel):
@@ -1823,6 +2474,10 @@ def _clear_auth_cookie(response: Response, policy: TransportPolicy) -> None:
 @app.get("/auth/status")
 async def auth_status(request: Request, _preflight: tuple[TransportPolicy, str] = Depends(_dep_auth_read_preflight)):
     service = AdminAuthService(STORAGE_DIR)
+    try:
+        service.ensure_homelab_bootstrap_ready()
+    except Exception as exc:
+        logger.warning("Homelab auth bootstrap auto-init check failed (%s)", type(exc).__name__)
     snapshot, csrf_token = service.get_status(request.cookies.get(SESSION_COOKIE_NAME))
     payload = snapshot.to_public_dict()
     if csrf_token is not None:
@@ -1838,6 +2493,7 @@ async def auth_setup(
     policy, client_ip = preflight
     service = AdminAuthService(STORAGE_DIR)
     try:
+        service.ensure_homelab_bootstrap_ready()
         outcome = service.complete_bootstrap(
             payload.username, payload.password, payload.bootstrap_token, client_ip=client_ip
         )
@@ -2035,12 +2691,245 @@ async def auth_mfa_disable(
     return response
 
 
+def _keygate_managed_409_response() -> JSONResponse:
+    msg = "Provider credentials are managed externally by llm-keygate."
+    return JSONResponse(
+        status_code=409,
+        content={
+            "error": {"code": "keygate_managed", "message": msg},
+            "detail": msg,
+        },
+        headers=_auth_no_store_headers(),
+    )
+
+
+async def _probe_keygate_provider_connection(
+    provider: str,
+    credential: Any,
+    transport: Any = None,
+) -> tuple[bool, str, str, str]:
+    """Send a minimal POST generation probe (maxOutputTokens=1 / max_tokens=1) through llm-keygate."""
+    import httpx
+
+    target_url = resolve_keygate_generate_url(
+        provider,
+        model="gemini-2.5-flash" if provider == "gemini" else "openai/gpt-4.1-mini",
+        endpoint_override=credential.endpoint_override,
+        environ=os.environ,
+    )
+    req_headers = {
+        "Authorization": f"Bearer {credential.caller_token}",
+        "Content-Type": "application/json",
+    }
+    if provider == "gemini":
+        body: Dict[str, Any] = {
+            "contents": [{"role": "user", "parts": [{"text": "ping"}]}],
+            "generationConfig": {"maxOutputTokens": 1, "temperature": 0.0},
+        }
+    else:
+        body = {
+            "model": "openai/gpt-4.1-mini",
+            "messages": [{"role": "user", "content": "ping"}],
+            "max_tokens": 1,
+            "temperature": 0.0,
+        }
+    try:
+        async with httpx.AsyncClient(
+            trust_env=False,
+            follow_redirects=False,
+            timeout=10.0,
+            transport=transport,
+        ) as client:
+            resp = await client.post(target_url, headers=req_headers, json=body)
+    except (httpx.HTTPError, OSError, TimeoutError):
+        return False, "unreachable", f"Could not reach llm-keygate for {provider} (timeout or loopback error).", target_url
+    if resp.status_code == 200:
+        return True, "verified", f"{provider.capitalize()} verified via llm-keygate.", target_url
+    if resp.status_code in (401, 403):
+        return False, "rejected", f"llm-keygate or upstream rejected {provider} request (HTTP {resp.status_code}).", target_url
+    return False, "error", f"llm-keygate returned HTTP {resp.status_code} for {provider}.", target_url
+
+
+@app.get("/api/providers")
+async def api_list_providers(auth: bool = Depends(require_auth)):
+    global_kg = is_provider_keygate_managed(environ=os.environ)
+    providers_out: Dict[str, Dict[str, Any]] = {}
+    for prov in ("gemini", "openrouter"):
+        prov_kg = is_provider_keygate_managed(prov, environ=os.environ)
+        cred = resolve_effective_provider_credential(STORAGE_DIR, prov, environ=os.environ)
+        kg_url = (
+            cred.endpoint_override
+            if cred.source == "keygate"
+            else (get_configured_keygate_url(prov, os.environ) if prov_kg else None)
+        )
+        entry: Dict[str, Any] = {
+            "provider": prov,
+            "keygate_managed": bool(prov_kg or cred.source == "keygate"),
+            "configured": bool(cred.available),
+            "source": cred.source,
+            "status": cred.status,
+            "keygate_url": kg_url,
+            "credential_revision": cred.credential_revision,
+        }
+        if cred.key_version is not None:
+            entry["key_version"] = cred.key_version
+        if cred.reason is not None:
+            entry["reason"] = cred.reason
+        providers_out[prov] = entry
+    return JSONResponse(
+        content={"providers": providers_out, "keygate_managed": global_kg},
+        headers=_auth_no_store_headers(),
+    )
+
+
+@app.post("/api/providers/rotate-encryption-key")
+async def api_providers_rotate_encryption_key(
+    payload: Optional[ProviderKeyRotateRequest] = None,
+    auth: bool = Depends(require_auth),
+):
+    if is_provider_keygate_managed(environ=os.environ):
+        return _keygate_managed_409_response()
+    req = payload if payload is not None else ProviderKeyRotateRequest()
+    try:
+        result = SettingsService(STORAGE_DIR).rotate_provider_key_encryption_key(
+            new_key_version=req.new_key_version
+        )
+    except SettingsValidationError as exc:
+        raise HTTPException(status_code=422, detail={"fields": exc.fields}) from exc
+    except ProviderKeyError as exc:
+        raise HTTPException(status_code=503, detail="Provider key rotation prerequisite unavailable") from exc
+    except ProviderKeyCryptoError as exc:
+        raise HTTPException(status_code=409, detail="Provider key rotation failed closed; existing state preserved") from exc
+    except (SettingsIntegrityError, StoreIntegrityError) as exc:
+        raise HTTPException(status_code=503, detail="Settings state unavailable") from exc
+    return JSONResponse(content=result, headers=_auth_no_store_headers())
+
+
+@app.post("/api/providers/{provider}")
+async def api_provider_save_key(
+    provider: str,
+    payload: ProviderManagedKeyRequest,
+    auth: bool = Depends(require_auth),
+):
+    if provider not in ("gemini", "openrouter"):
+        raise HTTPException(status_code=404, detail="Unknown provider")
+    if is_provider_keygate_managed(provider, environ=os.environ) or is_provider_keygate_managed(environ=os.environ):
+        return _keygate_managed_409_response()
+    try:
+        result = SettingsService(STORAGE_DIR).set_managed_provider_key(
+            provider,
+            payload.api_key,
+            expected_revision=payload.expected_revision,
+        )
+    except SettingsValidationError as exc:
+        raise HTTPException(status_code=422, detail={"fields": exc.fields}) from exc
+    except SettingsConflict as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except ProviderKeyError as exc:
+        raise HTTPException(status_code=503, detail="Provider key protection is unavailable") from exc
+    except (SettingsIntegrityError, StoreIntegrityError) as exc:
+        raise HTTPException(status_code=503, detail="Settings state unavailable") from exc
+    return JSONResponse(content=result, headers=_auth_no_store_headers())
+
+
+@app.delete("/api/providers/{provider}")
+async def api_provider_delete_key(
+    provider: str,
+    payload: Optional[ProviderSourceSwitchRequest] = None,
+    auth: bool = Depends(require_auth),
+):
+    if provider not in ("gemini", "openrouter"):
+        raise HTTPException(status_code=404, detail="Unknown provider")
+    if is_provider_keygate_managed(provider, environ=os.environ) or is_provider_keygate_managed(environ=os.environ):
+        return _keygate_managed_409_response()
+    req = payload if payload is not None else ProviderSourceSwitchRequest()
+    try:
+        result = SettingsService(STORAGE_DIR).remove_provider_key(
+            provider,
+            expected_revision=req.expected_revision,
+        )
+    except SettingsValidationError as exc:
+        raise HTTPException(status_code=422, detail={"fields": exc.fields}) from exc
+    except SettingsConflict as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except (SettingsIntegrityError, StoreIntegrityError) as exc:
+        raise HTTPException(status_code=503, detail="Settings state unavailable") from exc
+    return JSONResponse(content=result, headers=_auth_no_store_headers())
+
+
+@app.post("/api/providers/{provider}/test")
+async def api_provider_test_connection(
+    provider: str,
+    request: Request,
+    auth: bool = Depends(require_auth),
+):
+    if provider not in ("gemini", "openrouter"):
+        raise HTTPException(status_code=404, detail="Unknown provider")
+    try:
+        credential = SettingsService(STORAGE_DIR).resolve_provider_credential(provider)
+    except (
+        SettingsIntegrityError,
+        StoreIntegrityError,
+        ProviderKeyError,
+        ProviderKeyCryptoError,
+        ValueError,
+    ) as exc:
+        raise HTTPException(
+            status_code=503,
+            detail="Provider credential state unavailable",
+            headers=_auth_no_store_headers(),
+        ) from exc
+    if credential.source == "keygate":
+        if not credential.available or not credential.caller_token or not credential.endpoint_override:
+            return JSONResponse(
+                content={
+                    "ok": False,
+                    "provider": provider,
+                    "mode": "keygate",
+                    "status": credential.status,
+                    "reason": credential.reason,
+                    "message": f"llm-keygate credential for {provider} is unavailable ({credential.reason or 'unconfigured'}).",
+                },
+                headers=_auth_no_store_headers(),
+            )
+        ok, status, message, target_url = await _probe_keygate_provider_connection(provider, credential)
+        return JSONResponse(
+            content={
+                "ok": ok,
+                "provider": provider,
+                "mode": "keygate",
+                "status": status,
+                "keygate_url": target_url,
+                "message": message,
+            },
+            headers=_auth_no_store_headers(),
+        )
+    if not credential.available or not credential.api_key:
+        return JSONResponse(
+            content={
+                "ok": False,
+                "provider": provider,
+                "mode": credential.source,
+                "status": "missing",
+                "message": f"No {provider.capitalize()} API key is currently configured.",
+            },
+            headers=_auth_no_store_headers(),
+        )
+    ok, status, message = await _probe_provider_connection(provider, credential.api_key)
+    return JSONResponse(
+        content={"ok": ok, "provider": provider, "mode": credential.source, "status": status, "message": message},
+        headers=_auth_no_store_headers(),
+    )
+
+
 @app.post("/auth/providers/rotate-key")
 async def auth_providers_rotate_key(
     payload: Optional[ProviderKeyRotateRequest] = None,
     preflight: tuple[TransportPolicy, str] = Depends(_dep_auth_write_preflight),
     _session_token: str = Depends(_dep_auth_session_csrf),
 ):
+    if is_provider_keygate_managed(environ=os.environ):
+        return _keygate_managed_409_response()
     policy, _ = preflight
     req = payload if payload is not None else ProviderKeyRotateRequest()
     try:
@@ -2077,6 +2966,11 @@ async def auth_provider_set_managed(
     preflight: tuple[TransportPolicy, str] = Depends(_dep_auth_write_preflight),
     _session_token: str = Depends(_dep_auth_session_csrf),
 ):
+    if provider in ("gemini", "openrouter") and (
+        is_provider_keygate_managed(provider, environ=os.environ)
+        or is_provider_keygate_managed(environ=os.environ)
+    ):
+        return _keygate_managed_409_response()
     policy, _ = preflight
     try:
         result = SettingsService(STORAGE_DIR).set_managed_provider_key(
@@ -2177,6 +3071,30 @@ async def auth_provider_test_connection(
             detail="Provider credential state unavailable",
             headers=_auth_no_store_headers(),
         ) from exc
+    if credential.source == "keygate":
+        if not credential.available or not credential.caller_token or not credential.endpoint_override:
+            return JSONResponse(
+                content={
+                    "ok": False,
+                    "provider": provider,
+                    "mode": "keygate",
+                    "status": credential.status,
+                    "message": f"llm-keygate credential for {provider} is unavailable.",
+                },
+                headers=_auth_no_store_headers(),
+            )
+        ok, status, message, target_url = await _probe_keygate_provider_connection(provider, credential)
+        return JSONResponse(
+            content={
+                "ok": ok,
+                "provider": provider,
+                "mode": "keygate",
+                "status": status,
+                "keygate_url": target_url,
+                "message": message,
+            },
+            headers=_auth_no_store_headers(),
+        )
     if not credential.available or not credential.api_key:
         return JSONResponse(
             content={
@@ -2189,7 +3107,7 @@ async def auth_provider_test_connection(
         )
     ok, status, message = await _probe_provider_connection(provider, credential.api_key)
     return JSONResponse(
-        content={"ok": ok, "provider": provider, "status": status, "message": message},
+        content={"ok": ok, "provider": provider, "mode": credential.source, "status": status, "message": message},
         headers=_auth_no_store_headers(),
     )
 
@@ -2201,6 +3119,11 @@ async def auth_provider_select_environment(
     preflight: tuple[TransportPolicy, str] = Depends(_dep_auth_write_preflight),
     _session_token: str = Depends(_dep_auth_session_csrf),
 ):
+    if provider in ("gemini", "openrouter") and (
+        is_provider_keygate_managed(provider, environ=os.environ)
+        or is_provider_keygate_managed(environ=os.environ)
+    ):
+        return _keygate_managed_409_response()
     policy, _ = preflight
     req = payload if payload is not None else ProviderSourceSwitchRequest()
     try:
@@ -2234,6 +3157,11 @@ async def auth_provider_disable(
     preflight: tuple[TransportPolicy, str] = Depends(_dep_auth_write_preflight),
     _session_token: str = Depends(_dep_auth_session_csrf),
 ):
+    if provider in ("gemini", "openrouter") and (
+        is_provider_keygate_managed(provider, environ=os.environ)
+        or is_provider_keygate_managed(environ=os.environ)
+    ):
+        return _keygate_managed_409_response()
     policy, _ = preflight
     req = payload if payload is not None else ProviderSourceSwitchRequest()
     try:
@@ -2268,20 +3196,161 @@ async def serve_favicon():
         return FileResponse(fav_file, media_type="image/svg+xml")
     raise HTTPException(status_code=404, detail="Favicon not found")
 
-# Root Route with No-Cache headers to prevent stale UI caching
-@app.get("/", response_class=FileResponse)
-async def serve_root():
+def _compute_static_asset_digests() -> Dict[str, str]:
+    """Compute 10-hex SHA-256 digests for critical.css, styles.css, and static/js/*.js."""
+    digests: Dict[str, str] = {}
+    for rel_name in ("critical.css", "styles.css"):
+        full_path = os.path.join(STATIC_DIR, rel_name)
+        if os.path.isfile(full_path) and not os.path.islink(full_path):
+            try:
+                with open(full_path, "rb") as fp:
+                    digests[f"/static/{rel_name}"] = hashlib.sha256(fp.read()).hexdigest()[:10]
+            except OSError:
+                pass
+    js_dir = os.path.join(STATIC_DIR, "js")
+    if os.path.isdir(js_dir) and not os.path.islink(js_dir):
+        try:
+            for fname in sorted(os.listdir(js_dir)):
+                if not fname.endswith(".js"):
+                    continue
+                full_path = os.path.join(js_dir, fname)
+                if os.path.isfile(full_path) and not os.path.islink(full_path):
+                    with open(full_path, "rb") as fp:
+                        digests[f"/static/js/{fname}"] = hashlib.sha256(fp.read()).hexdigest()[:10]
+        except OSError:
+            pass
+    return digests
+
+
+_STATIC_ASSET_URL_RE = re.compile(
+    r'(/static/(?:critical\.css|styles\.css|js/[A-Za-z0-9._-]+\.js))(?:\?v=[A-Za-z0-9._-]+)?'
+)
+
+
+def _render_cache_busted_index_html() -> Optional[str]:
+    """Read static/index.html without mutating disk and rewrite CSS/JS URLs with ?v=<sha256[:10]>."""
     index_file = os.path.join(STATIC_DIR, "index.html")
-    if os.path.exists(index_file):
-        return FileResponse(
-            index_file,
-            media_type="text/html",
+    if not os.path.isfile(index_file) or os.path.islink(index_file):
+        return None
+    try:
+        with open(index_file, "r", encoding="utf-8") as fp:
+            raw_html = fp.read()
+    except OSError:
+        return None
+    digests = _compute_static_asset_digests()
+
+    def _replace_url(match: re.Match) -> str:
+        asset_path = match.group(1)
+        digest = digests.get(asset_path)
+        return f"{asset_path}?v={digest}" if digest else match.group(0)
+
+    return _STATIC_ASSET_URL_RE.sub(_replace_url, raw_html)
+
+
+def _serialize_xss_safe_json(payload: Any) -> str:
+    """Serialize JSON escaping <, >, &, U+2028, and U+2029 so </script> or comments can never break out."""
+    raw = json.dumps(payload, separators=(",", ":"), ensure_ascii=False, allow_nan=False)
+    return (
+        raw.replace("&", "\\u0026")
+        .replace("<", "\\u003c")
+        .replace(">", "\\u003e")
+        .replace("\u2028", "\\u2028")
+        .replace("\u2029", "\\u2029")
+    )
+
+
+async def _build_ssr_initial_state(request: Request) -> Dict[str, Any]:
+    """Build SSR frame-1 bootstrap payload while strictly enforcing episode read authorization."""
+    service = AdminAuthService(STORAGE_DIR)
+    policy = resolve_transport_policy()
+    peer_ip = request.client.host if request.client else None
+    proxy_ok = True
+    try:
+        validate_proxy_and_client_ip(policy, peer_ip=peer_ip, headers=request.headers)
+    except TransportPolicyError:
+        proxy_ok = False
+
+    auth_payload: Optional[Dict[str, Any]] = None
+    try:
+        if proxy_ok:
+            try:
+                await run_in_threadpool(service.ensure_homelab_bootstrap_ready)
+            except Exception:
+                pass
+            snapshot, csrf_token = await run_in_threadpool(
+                service.get_status, request.cookies.get(SESSION_COOKIE_NAME)
+            )
+            auth_payload = snapshot.to_public_dict()
+            if csrf_token is not None:
+                auth_payload["csrf_token"] = csrf_token
+        else:
+            snapshot, _ = await run_in_threadpool(service.get_status, None)
+            auth_payload = snapshot.to_public_dict()
+    except Exception as exc:
+        logger.warning("SSR auth_status snapshot unavailable (%s)", type(exc).__name__)
+        auth_payload = None
+
+    open_local_reads = (
+        not is_security_acceptance_active()
+        and not os.getenv("API_SECRET_KEY", "").strip()
+    )
+    authed_admin_session = proxy_ok and _has_valid_admin_session(request)
+    episodes_payload: Optional[List[Dict[str, Any]]] = None
+    if open_local_reads or authed_admin_session:
+        try:
+            ep_res = await get_episodes(include_demo=None, auth=True)
+            if isinstance(ep_res, dict) and isinstance(ep_res.get("episodes"), list):
+                episodes_payload = ep_res["episodes"]
+        except Exception as exc:
+            logger.warning("SSR episodes snapshot unavailable (%s)", type(exc).__name__)
+            episodes_payload = None
+
+    health_ready = True
+    try:
+        hz = await health_check()
+        health_ready = bool(isinstance(hz, dict) and hz.get("status") == "healthy")
+    except Exception:
+        health_ready = False
+
+    return {
+        "auth_status": auth_payload,
+        "episodes": episodes_payload,
+        "health_ready": health_ready,
+    }
+
+
+def _inject_ssr_initial_state_html(rendered_html: str, state_payload: Dict[str, Any]) -> str:
+    safe_json = _serialize_xss_safe_json(state_payload)
+    script_tag = f'  <script type="application/json" id="tp-initial-state">{safe_json}</script>\n'
+    lower_html = rendered_html.lower()
+    body_close_idx = lower_html.rfind("</body>")
+    if body_close_idx != -1:
+        return rendered_html[:body_close_idx] + script_tag + rendered_html[body_close_idx:]
+    return rendered_html + "\n" + script_tag
+
+
+# Root Routes with dynamic ?v=<hash> asset cache-busting, SSR bootstrap state, and no-cache HTML headers
+@app.get("/", response_class=HTMLResponse)
+@app.get("/index.html", response_class=HTMLResponse, include_in_schema=False)
+async def serve_root(request: Request):
+    rendered = await run_in_threadpool(_render_cache_busted_index_html)
+    if rendered is not None:
+        initial_state = await _build_ssr_initial_state(request)
+        final_html = _inject_ssr_initial_state_html(rendered, initial_state)
+        auth_info = initial_state.get("auth_status")
+        is_authed_ssr = isinstance(auth_info, dict) and bool(
+            auth_info.get("authenticated") or auth_info.get("csrf_token")
+        )
+        cache_control = "private, no-store" if is_authed_ssr else "no-cache"
+        return HTMLResponse(
+            content=final_html,
             headers={
-                "Cache-Control": "no-cache, no-store, must-revalidate",
+                "Cache-Control": cache_control,
                 "Pragma": "no-cache",
                 "Expires": "0",
+                "Vary": "Cookie",
                 **_SPA_SECURITY_HEADERS,
-            }
+            },
         )
     raise HTTPException(status_code=404, detail="Frontend index.html not found")
 

@@ -13,11 +13,35 @@
   ACTION_HANDLERS.openSettingsModal = function () {
     if (typeof global.openSettingsModal === 'function') global.openSettingsModal();
   };
+  ACTION_HANDLERS.toggleLeftDrawer = function () {
+    if (typeof global.toggleLeftDrawer === 'function') global.toggleLeftDrawer();
+  };
+  ACTION_HANDLERS.toggleRightDrawer = function () {
+    if (typeof global.toggleRightDrawer === 'function') global.toggleRightDrawer();
+  };
+  ACTION_HANDLERS.closeMobileDrawers = function () {
+    if (typeof global.closeMobileDrawers === 'function') global.closeMobileDrawers();
+  };
+  ACTION_HANDLERS.toggleProvenanceDrawer = function () {
+    if (typeof global.toggleProvenanceDrawer === 'function') global.toggleProvenanceDrawer();
+  };
+  ACTION_HANDLERS.closeProvenanceDrawer = function () {
+    if (typeof global.closeProvenanceDrawer === 'function') global.closeProvenanceDrawer();
+  };
   ACTION_HANDLERS.togglePlay = function () {
     if (typeof global.togglePlay === 'function') global.togglePlay();
   };
   ACTION_HANDLERS.seekAudio = function (event) {
     if (typeof global.seekAudio === 'function') global.seekAudio(event);
+  };
+  ACTION_HANDLERS.stepNextChapter = function () {
+    if (typeof global.stepNextChapter === 'function') global.stepNextChapter();
+  };
+  ACTION_HANDLERS.regenerateEpisodeAudio = function () {
+    if (typeof global.regenerateEpisodeAudio === 'function') global.regenerateEpisodeAudio();
+  };
+  ACTION_HANDLERS.purgeDemoEpisodes = function () {
+    if (typeof global.purgeDemoEpisodes === 'function') global.purgeDemoEpisodes();
   };
   ACTION_HANDLERS.exportEpisodeZip = function () {
     if (typeof global.exportEpisodeZip === 'function') global.exportEpisodeZip();
@@ -109,17 +133,6 @@
     if (episodeSelect) {
       episodeSelect.addEventListener('change', function () {
         if (typeof global.changeEpisode === 'function') global.changeEpisode(episodeSelect.value);
-      });
-    }
-
-    var chatForm = doc.getElementById('chat-form');
-    if (chatForm) {
-      chatForm.addEventListener('submit', function (event) {
-        if (typeof global.handleChatSubmit === 'function') {
-          return global.handleChatSubmit(event);
-        }
-        if (event && typeof event.preventDefault === 'function') event.preventDefault();
-        return false;
       });
     }
   }

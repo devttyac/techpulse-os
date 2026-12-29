@@ -3,8 +3,8 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
-  <meta name="color-scheme" content="dark">
-  <title>TechPulse Studio — Broadcast Console &amp; Grounded AI Hub</title>
+  <meta name="color-scheme" content="dark light">
+  <title>TechPulse OS — Editorial Broadcast Workbench</title>
 
   <!-- Favicon -->
   <link rel="icon" type="image/svg+xml" href="/favicon.svg">
@@ -22,299 +22,273 @@
 </head>
 <body class="text-[var(--fg-primary)] min-h-screen antialiased">
 
-  <div class="bc-shell">
+  <!-- Local Asset / No-JS / Transport / Diagnostic / Lifecycle Banners -->
+  <noscript>
+    <div role="alert" class="tp-status-box tp-top-banner text-xs font-medium tp-wrap" data-tone="err">
+      JavaScript is disabled. Interactive features (chat, audio playback, settings, and export) are unavailable; offline chat and API actions do not operate without loaded scripts.
+    </div>
+  </noscript>
+  <div id="asset-error-banner" role="alert" aria-live="assertive" class="hidden tp-status-box tp-top-banner text-xs font-medium tp-wrap" data-tone="err"></div>
+  <div id="transport-warning-banner" role="alert" class="hidden tp-status-box tp-top-banner text-xs font-medium tp-wrap" data-tone="warn"></div>
+  <div id="diagnostic-warning-banner" role="status" class="hidden tp-status-box tp-top-banner text-xs tp-wrap" data-tone="warn"></div>
+  <div id="lifecycle-audit-banner" role="status" class="hidden tp-status-box tp-top-banner text-xs tp-wrap"></div>
 
-    <!-- Local Asset / No-JS / Transport / Diagnostic / Lifecycle Banners -->
-    <noscript>
-      <div role="alert" class="mx-4 mt-2 rounded-lg border border-rose-500/40 bg-rose-500/15 px-4 py-2.5 text-xs text-rose-200 font-medium tp-wrap">
-        JavaScript is disabled. Interactive features (chat, audio playback, settings, and export) are unavailable; offline chat and API actions do not operate without loaded scripts.
-      </div>
-    </noscript>
-    <div id="asset-error-banner" role="alert" aria-live="assertive" class="hidden rounded-lg border border-rose-500/40 bg-rose-500/15 px-4 py-2.5 text-xs text-rose-200 font-medium tp-wrap"></div>
-    <div id="transport-warning-banner" role="alert" class="hidden mx-4 mt-2 rounded-lg border border-amber-500/40 bg-amber-500/15 px-4 py-2 text-xs text-amber-200 font-medium tp-wrap"></div>
-    <div id="diagnostic-warning-banner" role="status" class="hidden mx-4 mt-2 rounded-lg border border-amber-500/40 bg-amber-500/10 px-4 py-2 text-xs text-amber-300 tp-wrap"></div>
-    <div id="lifecycle-audit-banner" role="status" class="hidden mx-4 mt-2 rounded-lg border px-4 py-2 text-xs tp-wrap"></div>
+  <div class="tp-app-shell">
 
-    <!-- TOP FULL-BLEED BROADCAST STAGE -->
-    <header class="broadcast-stage studio-hero-rail">
-      <!-- Utility Top Bar -->
-      <div class="bc-stage-top">
-        <div class="flex items-center gap-2.5 min-w-0">
-          <div class="flex items-center justify-center w-6 h-6 rounded bg-[var(--bg-base)] border border-[var(--border-subtle)] flex-shrink-0 p-0.5">
-            <svg class="w-full h-full" viewBox="0 0 64 64" fill="none" aria-hidden="true">
-              <rect x="12" y="27" width="3" height="10" rx="1" fill="var(--fg-primary)" opacity="0.45" />
-              <rect x="18" y="22" width="3" height="20" rx="1" fill="var(--fg-primary)" opacity="0.7" />
-              <rect x="43" y="22" width="3" height="20" rx="1" fill="var(--fg-primary)" opacity="0.7" />
-              <rect x="49" y="27" width="3" height="10" rx="1" fill="var(--fg-primary)" opacity="0.45" />
-              <path d="M12 32 H21 L25 18 L32 46 L38 24 L42 32 H52" stroke="var(--accent-1)" stroke-width="3.6" stroke-linecap="round" stroke-linejoin="round" />
-            </svg>
-          </div>
-          <span class="bc-brand-word">TechPulse OS</span>
-          <span id="live-status-badge" class="bc-status-pill" data-state="checking" role="status" aria-live="polite" title="Checking server status">
-            <span class="bc-status-dot" aria-hidden="true"></span>
-            <span id="live-status-text">CHECKING</span>
-          </span>
-        </div>
-
-        <div class="flex items-center gap-2 flex-shrink-0">
-          <!-- Compact 7-Theme Dropdown -->
-          <details id="theme-dropdown" class="theme-dropdown">
-            <summary class="bc-tbtn" aria-label="Choose color theme">
-              <span id="theme-dropdown-swatch" class="studio-swatch swatch-cyberpunk" aria-hidden="true"></span>
-              <span id="theme-dropdown-label">Cyberpunk</span>
-              <span class="opacity-75" aria-hidden="true">&#9662;</span>
-              <span class="text-[var(--fg-muted)] hidden sm:inline">(7)</span>
-            </summary>
-            <div class="theme-dropdown-menu" role="group" aria-label="Color themes">
-              <button type="button" data-theme-choice="tokyo-night" id="btn-theme-tokyo-night" class="theme-pill inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md text-[11px] whitespace-nowrap transition"><span class="studio-swatch swatch-tokyo-night" aria-hidden="true"></span>Tokyo Night</button>
-              <button type="button" data-theme-choice="cyberpunk" id="btn-theme-cyberpunk" class="theme-pill inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md text-[11px] whitespace-nowrap transition"><span class="studio-swatch swatch-cyberpunk" aria-hidden="true"></span>Cyberpunk</button>
-              <button type="button" data-theme-choice="midnight" id="btn-theme-midnight" class="theme-pill inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md text-[11px] whitespace-nowrap transition"><span class="studio-swatch swatch-midnight" aria-hidden="true"></span>Midnight</button>
-              <button type="button" data-theme-choice="oled" id="btn-theme-oled" class="theme-pill inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md text-[11px] whitespace-nowrap transition"><span class="studio-swatch swatch-oled" aria-hidden="true"></span>OLED</button>
-              <button type="button" data-theme-choice="cobalt" id="btn-theme-cobalt" class="theme-pill inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md text-[11px] whitespace-nowrap transition"><span class="studio-swatch swatch-cobalt" aria-hidden="true"></span>Cobalt</button>
-              <button type="button" data-theme-choice="nordic" id="btn-theme-nordic" class="theme-pill inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md text-[11px] whitespace-nowrap transition"><span class="studio-swatch swatch-nordic" aria-hidden="true"></span>Nordic</button>
-              <button type="button" data-theme-choice="amber" id="btn-theme-amber" class="theme-pill inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md text-[11px] whitespace-nowrap transition"><span class="studio-swatch swatch-amber" aria-hidden="true"></span>Amber</button>
-            </div>
-          </details>
-
-          <button type="button" id="auth-status-btn" data-tp-action="openAuthModal" class="bc-tbtn" title="Sole-Admin Auth &amp; MFA" aria-label="Open authentication dialog">
-            <span id="auth-status-badge">Account / Auth</span>
-          </button>
-
-          <button type="button" data-tp-action="openSettingsModal" class="bc-tbtn" title="Settings &amp; Storage Retention" aria-label="Open Settings">
-            <svg class="w-3.5 h-3.5 theme-accent-text" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M10.325 4.317c.426-1.756 2.924-1.756 3.35 0a1.724 1.724 0 002.573 1.066c1.543-.94 3.31.826 2.37 2.37a1.724 1.724 0 001.065 2.572c1.756.426 1.756 2.924 0 3.35a1.724 1.724 0 00-1.066 2.573c.94 1.543-.826 3.31-2.37 2.37a1.724 1.724 0 00-2.572 1.065c-.426 1.756-2.924 1.756-3.35 0a1.724 1.724 0 00-2.573-1.066c-1.543.94-3.31-.826-2.37-2.37a1.724 1.724 0 00-1.065-2.572c-1.756-.426-1.756-2.924 0-3.35a1.724 1.724 0 001.066-2.573c-.94-1.543.826-3.31 2.37-2.37.996.608 2.296.07 2.572-1.065z"/><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 12a3 3 0 11-6 0 3 3 0 016 0z"/></svg>
-            <span class="hidden sm:inline">Settings</span>
-          </button>
-        </div>
-      </div>
-
-      <!-- Broadcast Hero Transport Row -->
-      <div class="bc-stage-hero">
-        <button type="button" id="play-btn" data-tp-action="togglePlay" disabled aria-label="Play or pause main episode audio" class="bc-play-big theme-accent-btn hover:brightness-110 active:scale-95 transition disabled:opacity-45 disabled:cursor-not-allowed">
-          <svg id="play-icon" class="w-5 h-5 sm:w-6 sm:h-6 ml-0.5" fill="currentColor" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5v14l11-7z"/></svg>
-          <svg id="pause-icon" class="w-5 h-5 sm:w-6 sm:h-6 hidden" fill="currentColor" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 19h4V5H6v14zm8-14v14h4V5h-4z"/></svg>
+    <!-- ROW 1: SLIM 52PX TOP MASTHEAD -->
+    <header class="tp-masthead">
+      <div class="tp-masthead-left">
+        <button type="button" id="toggle-left-drawer-btn" data-tp-action="toggleLeftDrawer" aria-expanded="true" aria-controls="left-archive-drawer" class="bc-tbtn px-2" title="Toggle Archive Drawer" aria-label="Toggle episode archive drawer">
+          <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
+            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.9" d="M4 6h16M4 12h10M4 18h16" />
+          </svg>
+          <span>Archive</span>
         </button>
 
-        <div class="bc-stage-info">
-          <div id="ep-context-bar" class="bc-stage-kicker">
-            <span id="ep-duration-badge" class="bc-ep-pill">00:00 Mins</span>
-            <span id="ep-captured-date"></span>
-            <span id="ep-captured-timezone"></span>
-            <span id="ep-captured-window" class="hidden"></span>
-            <span id="ep-effective-timezone"></span>
-            <span id="ep-hosts" class="bc-hosts-inline">Presenter metadata unavailable</span>
-          </div>
-          <h1 id="ep-title" class="bc-stage-title tp-wrap">Loading episode history&hellip;</h1>
-          <p id="ep-legacy-status" class="hidden text-[10px] font-mono text-amber-300 mt-1 tp-wrap"></p>
-          <div id="ep-generation-status" role="status" aria-live="polite" class="bc-prov-strip">
-            <p id="ep-generation-label" class="font-semibold">Generation provenance unavailable</p>
-            <p id="ep-generation-detail" class="text-[var(--fg-muted)] tp-wrap">This episode has no supported generation record.</p>
-          </div>
-          <div id="ep-lifecycle-status" role="status" class="hidden mt-1.5"></div>
+        <div class="tp-brand-mark" aria-hidden="true">
+          <svg class="w-full h-full" viewBox="0 0 64 64" fill="none">
+            <rect x="12" y="27" width="3" height="10" rx="1" fill="var(--fg-muted)" />
+            <rect x="18" y="22" width="3" height="20" rx="1" fill="var(--fg-secondary)" />
+            <rect x="43" y="22" width="3" height="20" rx="1" fill="var(--fg-secondary)" />
+            <rect x="49" y="27" width="3" height="10" rx="1" fill="var(--fg-muted)" />
+            <path d="M12 32 H21 L25 18 L32 46 L38 24 L42 32 H52" stroke="var(--accent-1)" stroke-width="3.8" stroke-linecap="round" stroke-linejoin="round" />
+          </svg>
         </div>
 
-        <div class="bc-timecode">
-          <div class="bc-tc-main">
-            <span id="current-time" class="theme-accent-text">00:00</span>
-            <span class="bc-tc-sep">/</span>
-            <span id="total-time">00:00</span>
-          </div>
-          <div class="bc-tc-controls">
-            <div class="inline-flex items-center bg-[var(--bg-base)] rounded px-0.5 py-0.5 border border-[var(--border-subtle)] font-mono tabular-nums text-[10px]">
-              <button type="button" data-playback-speed="1.0" class="speed-btn px-1.5 py-0.5 rounded text-[var(--fg-primary)] font-bold bg-white/15 text-[10px]">1.0x</button>
-              <button type="button" data-playback-speed="1.25" class="speed-btn px-1.5 py-0.5 rounded text-[var(--fg-muted)] hover:text-white text-[10px]">1.25x</button>
-              <button type="button" data-playback-speed="1.5" class="speed-btn px-1.5 py-0.5 rounded text-[var(--fg-muted)] hover:text-white text-[10px]">1.5x</button>
-            </div>
-            <details class="bc-audio-details">
-              <summary class="cursor-pointer font-mono text-[10px] text-[var(--fg-muted)] hover:text-[var(--fg-primary)] select-none whitespace-nowrap">Controls &#9662;</summary>
-              <div class="bc-audio-popover">
-                <p id="audio-voice-info" class="text-[10px] font-mono text-[var(--fg-muted)] tp-wrap mb-1.5">Presenter voice metadata unavailable</p>
-                <audio id="native-audio" controls preload="metadata" class="w-full h-8 rounded"></audio>
-              </div>
-            </details>
-          </div>
-          <div id="audio-status-msg" class="text-[10px] font-mono theme-accent-text hidden mt-0.5"></div>
-        </div>
+        <span class="tp-brand-word">TechPulse OS</span>
+
+        <span id="live-status-badge" class="bc-status-pill" data-state="checking" role="status" aria-live="polite" title="Checking server status">
+          <span class="bc-status-dot" aria-hidden="true"></span>
+          <span id="live-status-text">CHECKING</span>
+        </span>
       </div>
 
-      <!-- Thin Equalizer + Scrubber Progress Bar -->
-      <div id="audio-eq-group" class="bc-scrubber-row">
-        <div class="flex items-center gap-0.5 h-3.5 flex-shrink-0" aria-hidden="true">
-          <div class="eq-bar"></div>
-          <div class="eq-bar"></div>
-          <div class="eq-bar"></div>
-          <div class="eq-bar"></div>
-          <div class="eq-bar hidden xs:block"></div>
-        </div>
-        <div class="bc-scrub-track" data-tp-action="seekAudio" role="presentation">
-          <div id="progress-bar" class="studio-progress-fill h-full w-0 rounded-sm"></div>
-        </div>
-        <span id="chapters-cue-status" class="text-[9.5px] font-mono tabular-nums text-[var(--fg-muted)] flex-shrink-0 whitespace-nowrap">Tap timestamp</span>
-      </div>
+      <div class="tp-masthead-right">
+        <!-- 5-Theme Studio Selector -->
+        <details id="theme-dropdown" class="theme-dropdown">
+          <summary class="bc-tbtn" aria-label="Choose color theme">
+            <span id="theme-dropdown-swatch" class="studio-swatch swatch-cyberpunk" aria-hidden="true"></span>
+            <span id="theme-dropdown-label">Cyberpunk Studio</span>
+            <span aria-hidden="true">&#9662;</span>
+          </summary>
+          <div class="theme-dropdown-menu" role="group" aria-label="Studio color themes">
+            <button type="button" data-theme-choice="cyberpunk" id="btn-theme-cyberpunk" aria-pressed="true" class="theme-pill inline-flex items-center gap-2 px-2.5 py-1.5 rounded-md text-xs whitespace-nowrap">
+              <span class="studio-swatch swatch-cyberpunk" aria-hidden="true"></span>
+              <span>Cyberpunk Studio</span>
+            </button>
+            <button type="button" data-theme-choice="graphite" id="btn-theme-graphite" aria-pressed="false" class="theme-pill inline-flex items-center gap-2 px-2.5 py-1.5 rounded-md text-xs whitespace-nowrap">
+              <span class="studio-swatch swatch-graphite" aria-hidden="true"></span>
+              <span>Console Graphite</span>
+            </button>
+            <button type="button" data-theme-choice="tokyo-night" id="btn-theme-tokyo-night" aria-pressed="false" class="theme-pill inline-flex items-center gap-2 px-2.5 py-1.5 rounded-md text-xs whitespace-nowrap">
+              <span class="studio-swatch swatch-tokyo-night" aria-hidden="true"></span>
+              <span>Tokyo Night</span>
+            </button>
+            <button type="button" data-theme-choice="warm-stone" id="btn-theme-warm-stone" aria-pressed="false" class="theme-pill inline-flex items-center gap-2 px-2.5 py-1.5 rounded-md text-xs whitespace-nowrap">
+              <span class="studio-swatch swatch-warm-stone" aria-hidden="true"></span>
+              <span>Warm Stone Paper</span>
+            </button>
+            <button type="button" data-theme-choice="nordic" id="btn-theme-nordic" aria-pressed="false" class="theme-pill inline-flex items-center gap-2 px-2.5 py-1.5 rounded-md text-xs whitespace-nowrap">
+              <span class="studio-swatch swatch-nordic" aria-hidden="true"></span>
+              <span>Nordic Daylight</span>
+            </button>
+          </div>
+        </details>
 
-      <!-- Proportional Chapter Timeline Bar -->
-      <div id="chapters-list" class="bc-timeline" aria-label="Episode chapters timeline"></div>
+        <button type="button" id="toggle-provenance-drawer-btn" data-tp-action="toggleProvenanceDrawer" aria-expanded="false" aria-controls="system-provenance-drawer" class="bc-tbtn" title="Inspect System Health &amp; Provenance" aria-label="Toggle System and Provenance inspector">
+          <svg class="w-3.5 h-3.5 theme-accent-text" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
+            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z" />
+          </svg>
+          <span>System &amp; Provenance</span>
+        </button>
+
+        <button type="button" id="auth-status-btn" data-tp-action="openAuthModal" class="bc-tbtn" title="Sole-Admin Auth &amp; MFA" aria-label="Open authentication dialog">
+          <span id="auth-status-badge">Auth Pending</span>
+        </button>
+
+        <button type="button" id="open-settings-btn" data-tp-action="openSettingsModal" class="bc-tbtn" title="Settings, Voices &amp; Retention" aria-label="Open Settings">
+          <svg class="w-3.5 h-3.5 theme-accent-text" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
+            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M10.325 4.317c.426-1.756 2.924-1.756 3.35 0a1.724 1.724 0 002.573 1.066c1.543-.94 3.31.826 2.37 2.37a1.724 1.724 0 001.065 2.572c1.756.426 1.756 2.924 0 3.35a1.724 1.724 0 00-1.066 2.573c.94 1.543-.826 3.31-2.37 2.37a1.724 1.724 0 00-2.572 1.065c-.426 1.756-2.924 1.756-3.35 0a1.724 1.724 0 00-2.573-1.066c-1.543.94-3.31-.826-2.37-2.37a1.724 1.724 0 00-1.065-2.572c-1.756-.426-1.756-2.924 0-3.35a1.724 1.724 0 001.066-2.573c-.94-1.543.826-3.31 2.37-2.37.996.608 2.296.07 2.572-1.065z" />
+            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 12a3 3 0 11-6 0 3 3 0 016 0z" />
+          </svg>
+          <span>Settings</span>
+        </button>
+
+        <button type="button" id="toggle-right-drawer-btn" data-tp-action="toggleRightDrawer" aria-expanded="true" aria-controls="right-producer-drawer" class="bc-tbtn px-2" title="Toggle Producer AI Drawer" aria-label="Toggle Producer AI drawer">
+          <span>Producer AI</span>
+          <svg class="w-4 h-4 theme-accent-text" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
+            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.9" d="M8 10h8M8 14h5m-9 6l3.5-3H19a2 2 0 002-2V5a2 2 0 00-2-2H5a2 2 0 00-2 2v10a2 2 0 002 2v3z" />
+          </svg>
+        </button>
+      </div>
     </header>
 
-    <!-- 3-COLUMN CONSOLE DESK -->
-    <main class="bc-desk">
+    <!-- ROW 2: 3-COLUMN WORKBENCH BODY -->
+    <main id="tp-workbench" class="tp-workbench" data-left-open="true" data-right-open="true" data-left-collapsed="false" data-right-collapsed="false">
 
-      <!-- LEFT RAIL: Tape Shelf + Health & Export -->
-      <aside class="bc-shelf" aria-label="Episode tape shelf and operations">
+      <!-- LEFT DRAWER (272px): Episode Archive & Pipeline Controls -->
+      <aside id="left-archive-drawer" class="tp-drawer tp-drawer-left bc-shelf" data-mobile-open="false" aria-label="Episode archive and pipeline controls">
         <div class="bc-kicker">
-          <span>Tape Shelf</span>
-          <span>Archive</span>
+          <span>Episode Archive</span>
         </div>
 
-        <div class="mb-2">
+        <div>
           <label for="episode-select" class="sr-only">Select episode</label>
-          <select id="episode-select" disabled class="w-full bg-[var(--bg-base)] text-[var(--fg-primary)] font-mono text-[10.5px] rounded-md px-2 py-1.5 border studio-control focus:border-[var(--accent-1)] cursor-pointer transition truncate"></select>
+          <select id="episode-select" disabled class="w-full bg-[var(--bg-card)] text-[var(--fg-primary)] font-mono text-[11px] rounded-md px-2.5 py-1.5 border studio-control cursor-pointer truncate"></select>
         </div>
 
         <div id="tape-shelf-list" class="bc-tape-list"></div>
 
-        <!-- Pinned Health & Export Footer -->
-        <section class="bc-shelf-ops" aria-label="Export and source health">
-          <div class="bc-kicker mb-0.5">
-            <span>Health &amp; Export</span>
+        <button type="button" id="remove-demo-episodes-btn" data-tp-action="purgeDemoEpisodes" class="hidden bc-tbtn bc-tbtn-warn w-full text-[11px]">
+          <span>Remove Demo Episodes</span>
+        </button>
+
+        <!-- Pinned Operations Footer -->
+        <section class="bc-shelf-ops" aria-label="Pipeline run and article export">
+          <div id="refresh-action-container" class="flex items-center gap-1.5">
+            <button type="button" data-tp-action="triggerManualRun" id="manual-run-btn" class="bc-op-btn flex-1">
+              <span class="inline-flex items-center gap-1.5 min-w-0">
+                <span id="manual-run-spinner" class="hidden inline-block w-3 h-3 rounded-full border-2 border-[var(--accent-1)] border-t-transparent animate-spin flex-shrink-0" aria-hidden="true"></span>
+                <span id="manual-run-label" class="truncate">Generate Episode &middot; Run</span>
+              </span>
+              <span class="font-mono text-[10px] theme-accent-text flex-shrink-0">&rarr;</span>
+            </button>
+            <button type="button" data-tp-action="cancelManualRun" id="cancel-run-btn" class="hidden bc-tbtn bc-tbtn-danger text-[11px] flex-shrink-0" title="Stop &amp; Cancel Ingestion">Stop</button>
           </div>
 
-          <details id="source-health" class="bc-op-details">
-            <summary id="source-health-summary" class="bc-op-summary" aria-live="polite">Source health: Not yet checked</summary>
-            <div class="bc-op-body">
-              <p id="source-health-time" class="text-[10px] text-[var(--fg-muted)]">Last captured check: Not recorded</p>
-              <p id="source-health-body" class="text-[10px]">Article bodies: Not checked</p>
-              <p id="source-health-note" class="text-[10px] text-[var(--fg-muted)] tp-wrap"></p>
-              <div id="source-health-stages" class="space-y-1 font-mono text-[9.5px]"></div>
-              <div id="source-health-latest" class="text-[9.5px] font-mono text-[var(--fg-primary)] tp-wrap"></div>
-              <div id="source-health-historical" class="text-[9.5px] font-mono text-[var(--fg-muted)] tp-wrap"></div>
-              <ul id="source-health-details" class="space-y-1"></ul>
-            </div>
-          </details>
+          <p id="latest-check-banner" class="hidden tp-status-box text-[10.5px] font-mono tp-wrap" data-tone="info" role="status"></p>
 
-          <button type="button" data-tp-action="exportEpisodeZip" id="export-zip-btn" class="bc-op-btn group">
-            <span class="truncate font-medium" data-export-label="true">Export Saved Articles (ZIP)</span>
+          <button type="button" data-tp-action="exportEpisodeZip" id="export-zip-btn" class="bc-op-btn">
+            <span class="truncate" data-export-label="true">Export Saved Articles (ZIP)</span>
             <span class="font-mono text-[10px] theme-accent-text flex-shrink-0">.zip</span>
           </button>
-          <button type="button" data-tp-action="retryEpisodeZipExport" id="export-zip-retry-btn" class="hidden w-full py-1.5 px-2.5 rounded-md bg-amber-500/20 hover:bg-amber-500/30 text-amber-300 border border-amber-500/30 text-[10.5px] font-semibold">Retry Export</button>
-          <p id="export-zip-status" role="status" class="hidden text-[10px] font-mono tp-wrap"></p>
-
-          <div id="refresh-action-container" class="flex items-center gap-1.5">
-            <button type="button" data-tp-action="triggerManualRun" id="manual-run-btn" class="bc-op-btn flex-1 group">
-              <span class="truncate font-medium">Check Readiness</span>
-              <span class="font-mono text-[10px] text-[var(--fg-muted)] group-hover:text-[var(--fg-primary)] flex-shrink-0">Run</span>
-            </button>
-            <button type="button" data-tp-action="cancelManualRun" id="cancel-run-btn" class="hidden py-1.5 px-2 rounded-md bg-rose-500/20 hover:bg-rose-500/30 text-rose-300 border border-rose-500/30 text-[10.5px] font-semibold flex-shrink-0" title="Stop &amp; Cancel Ingestion">Stop</button>
-          </div>
-          <p id="latest-check-banner" class="hidden rounded-md border border-[var(--accent-border)] bg-[var(--accent-soft)] px-2.5 py-1.5 text-[10px] theme-accent-text tp-wrap" role="status"></p>
+          <button type="button" data-tp-action="retryEpisodeZipExport" id="export-zip-retry-btn" class="hidden bc-tbtn bc-tbtn-warn w-full text-[11px]">Retry Export</button>
+          <p id="export-zip-status" role="status" class="hidden text-[10.5px] font-mono tp-wrap"></p>
         </section>
       </aside>
 
-      <!-- CENTER CONSOLE: Synced Briefing + All 8 Domains + Practice Deck + Saved Passages -->
-      <section class="bc-console" aria-label="Briefing console">
+      <!-- CENTER CANVAS: Editorial Briefing, Unified 1..N Rundown, Domains, Practice Deck, Passages -->
+      <section class="tp-canvas" aria-label="Briefing workspace">
+        <div class="tp-ep-header">
+          <div id="ep-context-bar" class="tp-ep-kicker">
+            <span id="ep-duration-badge" class="bc-ep-pill">00:00 Mins</span>
+            <span id="ep-demo-badge" class="tp-demo-pill hidden">[DEMO]</span>
+            <span id="ep-captured-date"></span>
+            <span id="ep-captured-timezone"></span>
+            <span id="ep-effective-timezone"></span>
+          </div>
+          <h1 id="ep-title" class="tp-ep-headline tp-wrap">Loading episode history&hellip;</h1>
+        </div>
+
         <div class="bc-con-tabs">
-          <nav class="bc-tabs" role="tablist" aria-label="Console views">
-            <button type="button" role="tab" aria-selected="true" id="console-tab-synced" data-console-view="synced" class="bc-console-tab">Synced Briefing</button>
-            <button type="button" role="tab" aria-selected="false" id="console-tab-domains" data-console-view="domains" class="bc-console-tab">All 8 Domains</button>
-            <button type="button" role="tab" aria-selected="false" id="console-tab-practice" data-console-view="practice" class="bc-console-tab">Practice Deck</button>
-            <button type="button" role="tab" aria-selected="false" id="console-tab-passages" data-console-view="passages" class="bc-console-tab">Saved Passages</button>
-          </nav>
-          <span id="console-ch-counter" class="font-mono text-[10px] text-[var(--fg-muted)] flex-shrink-0 tabular-nums">Ch 0 of 0</span>
+          <div id="console-tablist" class="bc-tabs" role="tablist" aria-label="Console views">
+            <button type="button" role="tab" aria-selected="true" aria-controls="console-view-synced" tabindex="0" id="console-tab-synced" data-console-view="synced" class="bc-console-tab">Synced Briefing</button>
+            <button type="button" role="tab" aria-selected="false" aria-controls="console-view-domains" tabindex="-1" id="console-tab-domains" data-console-view="domains" class="bc-console-tab">All Domains</button>
+            <button type="button" role="tab" aria-selected="false" aria-controls="practice-deck-section" tabindex="-1" id="console-tab-practice" data-console-view="practice" class="bc-console-tab">Practice Deck</button>
+            <button type="button" role="tab" aria-selected="false" aria-controls="console-view-passages" tabindex="-1" id="console-tab-passages" data-console-view="passages" class="bc-console-tab">Saved Passages</button>
+          </div>
+          <span id="console-ch-counter" class="font-mono text-[11px] text-[var(--fg-muted)] flex-shrink-0 tabular-nums">Ch 0 of 0</span>
         </div>
 
         <div class="bc-console-scroll">
 
-          <!-- VIEW 1: SYNCED BRIEFING (Default — mirrors Sample 3) -->
-          <div id="console-view-synced" class="space-y-4">
-            <article id="synced-story-card" class="bc-active-story">
-              <div class="bc-story-meta">
-                <span id="synced-story-kicker">PLAYING NOW</span>
+          <!-- VIEW 1: SYNCED BRIEFING + UNIFIED 1..N CHAPTER RUNDOWN -->
+          <div id="console-view-synced" role="tabpanel" aria-labelledby="console-tab-synced" class="space-y-1.5">
+            <div id="synced-story-card" class="bc-active-story">
+              <div class="bc-active-cue-left">
+                <span class="bc-kicker">Chapter Rundown</span>
+                <span aria-hidden="true" class="text-[var(--fg-dim)]">&middot;</span>
+                <span id="chapter-rundown-count" class="font-mono text-[10.5px] text-[var(--fg-muted)] tabular-nums">0 chapters</span>
+                <span aria-hidden="true" class="text-[var(--fg-dim)]">&middot;</span>
+                <span id="synced-story-kicker" class="bc-story-meta font-semibold tabular-nums">BRIEFING</span>
+              </div>
+              <button type="button" id="next-chapter-btn" data-tp-action="stepNextChapter" class="bc-tbtn bc-tbtn-accent tp-cue-btn flex-shrink-0">
+                <span id="next-chapter-btn-label">Next Chapter &rarr;</span>
+              </button>
+              <div class="hidden" aria-hidden="true">
+                <h2 id="synced-story-title">Waiting for episode briefing&hellip;</h2>
                 <span id="synced-story-source"></span>
+                <p id="synced-story-summary">Select an episode from the Episode Archive to inspect its synced briefing, key takeaways, and grounded citations.</p>
+                <div id="synced-story-points" class="bc-pts"></div>
+                <div id="synced-story-actions"></div>
               </div>
-              <h2 id="synced-story-title" class="font-serif text-[22px] font-semibold leading-[1.25] text-[var(--fg-primary)] tp-wrap">Waiting for episode briefing&hellip;</h2>
-              <p id="synced-story-summary" class="text-[13px] leading-[1.6] text-[var(--fg-primary)] opacity-90 mt-2.5 tp-wrap">Select an episode from the Tape Shelf to inspect its synced briefing, key takeaways, and grounded citations.</p>
-              <div id="synced-story-points" class="bc-pts"></div>
-              <div id="synced-story-actions" class="flex flex-wrap items-center gap-2 mt-3.5"></div>
-            </article>
-
-            <div id="up-next-card" class="bc-next-story hidden">
-              <div class="min-w-0">
-                <div id="up-next-kicker" class="font-mono text-[9.5px] uppercase tracking-[0.08em] text-[var(--fg-muted)]">UP NEXT</div>
-                <div id="up-next-title" class="font-serif text-[17px] text-[var(--fg-primary)] mt-0.5 truncate"></div>
-              </div>
-              <button type="button" id="up-next-jump-btn" class="bc-tbtn flex-shrink-0">Jump &rarr;</button>
             </div>
 
-            <div id="synced-episode-feed" class="hidden space-y-2.5 pt-3 border-t border-[var(--border-subtle)]">
-              <div class="flex items-center justify-between gap-2">
-                <h3 class="font-mono text-[10px] uppercase tracking-[0.08em] text-[var(--fg-muted)]">Episode Chapters &amp; Briefings</h3>
-                <span id="synced-feed-count" class="font-mono text-[10px] text-[var(--fg-muted)] tabular-nums"></span>
-              </div>
-              <div id="synced-feed-list" class="space-y-2.5"></div>
-            </div>
+            <!-- Single Ordered 1..N Chapter Rundown (zero shuffling or duplicate strips) -->
+            <section id="chapter-rundown-section" class="tp-rundown-section hidden" aria-label="Ordered episode chapter rundown">
+              <ol id="chapter-rundown-list" class="tp-rundown-list"></ol>
+            </section>
+            <p id="chapter-rundown-empty" class="hidden text-xs text-[var(--fg-muted)] py-2">No validated chapter evidence is available for this episode.</p>
           </div>
 
-          <!-- VIEW 2: ALL 8 DOMAINS -->
-          <div id="console-view-domains" class="hidden space-y-4">
-            <div class="grid grid-cols-3 sm:grid-cols-5 gap-1.5" role="tablist" aria-label="Technology domains">
-              <button type="button" role="tab" aria-selected="false" data-domain-tab="all" id="tab-btn-all" class="tab-btn px-2.5 py-2 rounded-md text-[11px] font-semibold transition text-center truncate">All Domains</button>
-              <button type="button" role="tab" aria-selected="true" data-domain-tab="ai" id="tab-btn-ai" class="tab-btn px-2.5 py-2 rounded-md text-[11px] font-semibold transition text-center truncate">AI &amp; Agents</button>
-              <button type="button" role="tab" aria-selected="false" data-domain-tab="cloud" id="tab-btn-cloud" class="tab-btn px-2.5 py-2 rounded-md text-[11px] font-semibold transition text-center truncate">Cloud &amp; Platforms</button>
-              <button type="button" role="tab" aria-selected="false" data-domain-tab="data" id="tab-btn-data" class="tab-btn px-2.5 py-2 rounded-md text-[11px] font-semibold transition text-center truncate">Data &amp; Lakehouse</button>
-              <button type="button" role="tab" aria-selected="false" data-domain-tab="sec" id="tab-btn-sec" class="tab-btn px-2.5 py-2 rounded-md text-[11px] font-semibold transition text-center truncate">Zero Trust</button>
-              <button type="button" role="tab" aria-selected="false" data-domain-tab="devops" id="tab-btn-devops" class="tab-btn px-2.5 py-2 rounded-md text-[11px] font-semibold transition text-center truncate">SRE &amp; eBPF</button>
-              <button type="button" role="tab" aria-selected="false" data-domain-tab="arch" id="tab-btn-arch" class="tab-btn px-2.5 py-2 rounded-md text-[11px] font-semibold transition text-center truncate">Distributed</button>
-              <button type="button" role="tab" aria-selected="false" data-domain-tab="finops" id="tab-btn-finops" class="tab-btn px-2.5 py-2 rounded-md text-[11px] font-semibold transition text-center truncate">FinOps</button>
-              <button type="button" role="tab" aria-selected="false" data-domain-tab="gov" id="tab-btn-gov" class="tab-btn px-2.5 py-2 rounded-md text-[11px] font-semibold transition text-center truncate">AI Governance</button>
+          <!-- VIEW 2: ALL DOMAINS -->
+          <div id="console-view-domains" role="tabpanel" aria-labelledby="console-tab-domains" class="hidden space-y-4">
+            <div id="domain-filter-tablist" class="grid grid-cols-3 sm:grid-cols-5 gap-1.5" role="tablist" aria-label="Technology domains">
+              <button type="button" role="tab" aria-selected="true" aria-controls="tab-content" tabindex="0" data-domain-tab="all" id="tab-btn-all" class="tab-btn px-2.5 py-2 rounded-md text-[11px] font-semibold text-center truncate">All Domains</button>
+              <button type="button" role="tab" aria-selected="false" aria-controls="content-ai" tabindex="-1" data-domain-tab="ai" id="tab-btn-ai" class="tab-btn px-2.5 py-2 rounded-md text-[11px] font-semibold text-center truncate">AI &amp; Agents</button>
+              <button type="button" role="tab" aria-selected="false" aria-controls="content-cloud" tabindex="-1" data-domain-tab="cloud" id="tab-btn-cloud" class="tab-btn px-2.5 py-2 rounded-md text-[11px] font-semibold text-center truncate">Cloud &amp; Platforms</button>
+              <button type="button" role="tab" aria-selected="false" aria-controls="content-data" tabindex="-1" data-domain-tab="data" id="tab-btn-data" class="tab-btn px-2.5 py-2 rounded-md text-[11px] font-semibold text-center truncate">Data &amp; Lakehouse</button>
+              <button type="button" role="tab" aria-selected="false" aria-controls="content-sec" tabindex="-1" data-domain-tab="sec" id="tab-btn-sec" class="tab-btn px-2.5 py-2 rounded-md text-[11px] font-semibold text-center truncate">Zero Trust</button>
+              <button type="button" role="tab" aria-selected="false" aria-controls="content-devops" tabindex="-1" data-domain-tab="devops" id="tab-btn-devops" class="tab-btn px-2.5 py-2 rounded-md text-[11px] font-semibold text-center truncate">SRE &amp; eBPF</button>
+              <button type="button" role="tab" aria-selected="false" aria-controls="content-arch" tabindex="-1" data-domain-tab="arch" id="tab-btn-arch" class="tab-btn px-2.5 py-2 rounded-md text-[11px] font-semibold text-center truncate">Distributed</button>
+              <button type="button" role="tab" aria-selected="false" aria-controls="content-finops" tabindex="-1" data-domain-tab="finops" id="tab-btn-finops" class="tab-btn px-2.5 py-2 rounded-md text-[11px] font-semibold text-center truncate">FinOps</button>
+              <button type="button" role="tab" aria-selected="false" aria-controls="content-gov" tabindex="-1" data-domain-tab="gov" id="tab-btn-gov" class="tab-btn px-2.5 py-2 rounded-md text-[11px] font-semibold text-center truncate">AI Governance</button>
             </div>
 
             <div id="tab-content" class="space-y-4">
-              <div id="content-ai" role="tabpanel" class="space-y-4">Loading episode briefings&hellip;</div>
-              <div id="content-cloud" role="tabpanel" class="space-y-4 hidden">Loading episode briefings&hellip;</div>
-              <div id="content-data" role="tabpanel" class="space-y-4 hidden">Loading episode briefings&hellip;</div>
-              <div id="content-sec" role="tabpanel" class="space-y-4 hidden">Loading episode briefings&hellip;</div>
-              <div id="content-devops" role="tabpanel" class="space-y-4 hidden">Loading episode briefings&hellip;</div>
-              <div id="content-arch" role="tabpanel" class="space-y-4 hidden">Loading episode briefings&hellip;</div>
-              <div id="content-finops" role="tabpanel" class="space-y-4 hidden">Loading episode briefings&hellip;</div>
-              <div id="content-gov" role="tabpanel" class="space-y-4 hidden">Loading episode briefings&hellip;</div>
+              <div id="content-ai" role="tabpanel" aria-labelledby="tab-btn-ai" class="space-y-4">Loading episode briefings&hellip;</div>
+              <div id="content-cloud" role="tabpanel" aria-labelledby="tab-btn-cloud" class="space-y-4 hidden">Loading episode briefings&hellip;</div>
+              <div id="content-data" role="tabpanel" aria-labelledby="tab-btn-data" class="space-y-4 hidden">Loading episode briefings&hellip;</div>
+              <div id="content-sec" role="tabpanel" aria-labelledby="tab-btn-sec" class="space-y-4 hidden">Loading episode briefings&hellip;</div>
+              <div id="content-devops" role="tabpanel" aria-labelledby="tab-btn-devops" class="space-y-4 hidden">Loading episode briefings&hellip;</div>
+              <div id="content-arch" role="tabpanel" aria-labelledby="tab-btn-arch" class="space-y-4 hidden">Loading episode briefings&hellip;</div>
+              <div id="content-finops" role="tabpanel" aria-labelledby="tab-btn-finops" class="space-y-4 hidden">Loading episode briefings&hellip;</div>
+              <div id="content-gov" role="tabpanel" aria-labelledby="tab-btn-gov" class="space-y-4 hidden">Loading episode briefings&hellip;</div>
             </div>
           </div>
 
-          <!-- VIEW 3: PRACTICE DECK (Full-size card inside its own tab — zero cramped footer) -->
-          <section id="practice-deck-section" class="bc-deck-foot is-expanded hidden" aria-label="Interview practice deck">
-            <div class="flex items-center justify-between gap-2 pb-3 mb-4 border-b border-[var(--border-subtle)]">
+          <!-- VIEW 3: 3D TACTILE PRACTICE DECK -->
+          <section id="practice-deck-section" role="tabpanel" aria-labelledby="console-tab-practice" class="hidden space-y-4" aria-label="Interview practice deck">
+            <div class="flex items-center justify-between gap-2 pb-3 border-b border-[var(--border-subtle)] max-w-[720px]">
               <div class="flex items-center gap-2 flex-wrap">
-                <span id="card-index-badge" class="font-mono text-[10px] uppercase tracking-[0.08em] theme-accent-text font-semibold tabular-nums">Card 0/0</span>
-                <span id="fc-domain-badge" class="px-1.5 py-0.5 rounded bg-[var(--accent-soft)] theme-accent-text font-mono text-[9.5px] font-bold">No cards</span>
-                <span id="fc-hypothetical-badge" class="hidden px-1.5 py-0.5 rounded bg-purple-500/20 text-purple-300 border border-purple-500/30 font-mono text-[9.5px] font-bold"></span>
+                <span id="card-index-badge" class="font-mono text-[11px] uppercase tracking-wider theme-accent-text font-semibold tabular-nums">Card 0/0</span>
+                <span id="fc-domain-badge" class="tp-dom-badge" data-domain="ai">No cards</span>
+                <span id="fc-hypothetical-badge" class="hidden tp-dom-badge" data-domain="arch"></span>
               </div>
               <div class="flex items-center gap-1.5 flex-shrink-0">
-                <button type="button" id="fc-prev" data-tp-action="prevFlashcard" disabled aria-label="Previous practice card" class="bc-tbtn px-2.5 py-1 disabled:opacity-35">&lsaquo;</button>
-                <button type="button" id="fc-next" data-tp-action="nextFlashcard" disabled aria-label="Next practice card" class="bc-tbtn px-2.5 py-1 disabled:opacity-35">&rsaquo;</button>
+                <button type="button" id="fc-prev" data-tp-action="prevFlashcard" disabled aria-label="Previous practice card" class="bc-tbtn px-3">&lsaquo; Prev</button>
+                <button type="button" id="fc-next" data-tp-action="nextFlashcard" disabled aria-label="Next practice card" class="bc-tbtn px-3">Next &rsaquo;</button>
               </div>
             </div>
 
             <div id="fc-card-shell" class="flashcard-container">
-              <div id="flashcard-inner" class="flashcard-inner relative">
-                <!-- Front Side -->
-                <div id="fc-front-face" class="flashcard-front flex flex-col gap-5">
-                  <p id="fc-question" class="text-[19px] font-medium text-[var(--fg-primary)] leading-snug tp-wrap">No practice cards available for this episode.</p>
-                  <div class="flex items-center justify-end pt-3 border-t border-[var(--border-subtle)]">
-                    <button type="button" id="fc-flip" data-tp-action="flipFlashcard" disabled aria-disabled="true" aria-pressed="false" class="bc-tbtn bc-tbtn-accent px-4 py-1.5 disabled:opacity-40">Flip Card</button>
+              <div id="flashcard-inner" class="flashcard-inner">
+                <!-- Front Face -->
+                <div id="fc-front-face" class="flashcard-front">
+                  <div class="space-y-3">
+                    <span class="font-mono text-[10px] uppercase tracking-wider text-[var(--fg-muted)]">Interview Prompt</span>
+                    <p id="fc-question" class="tp-measure-65 tp-wrap">No practice cards available for this episode.</p>
+                  </div>
+                  <div class="flex items-center justify-between gap-3 pt-3 border-t border-[var(--border-subtle)]">
+                    <span class="font-mono text-[10.5px] text-[var(--fg-dim)]">Click card or press Space to flip</span>
+                    <button type="button" id="fc-flip" data-tp-action="flipFlashcard" disabled aria-disabled="true" aria-pressed="false" class="bc-tbtn bc-tbtn-accent px-4">Flip Card</button>
                   </div>
                 </div>
 
-                <!-- Back Side -->
-                <div id="fc-back-face" aria-hidden="true" class="flashcard-back hidden space-y-4">
-                  <div class="flex items-center justify-between gap-2 text-[10px] font-mono">
-                    <span class="bc-sage-text font-bold uppercase tracking-wider">Supported Talking Points</span>
-                    <button type="button" id="fc-flip-back" data-tp-action="flipFlashcard" tabindex="-1" class="bc-tbtn py-1 px-2.5 text-[10px]">Show Question</button>
+                <!-- Back Face (3D rotated 180deg, never display:none) -->
+                <div id="fc-back-face" aria-hidden="true" inert class="flashcard-back">
+                  <div class="space-y-3">
+                    <div class="flex items-center justify-between gap-2 text-[10.5px] font-mono">
+                      <span class="bc-sage-text font-semibold uppercase tracking-wider">Grounded Talking Points</span>
+                      <button type="button" id="fc-flip-back" data-tp-action="flipFlashcard" tabindex="-1" class="bc-tbtn py-1 px-2.5 text-[11px]">Show Question</button>
+                    </div>
+                    <ul id="fc-answer" class="tp-talking-points tp-wrap"></ul>
                   </div>
-                  <p id="fc-answer" class="text-[13.5px] text-[var(--fg-primary)] leading-relaxed tp-wrap"></p>
-                  <div class="flex flex-wrap items-center justify-between gap-2 text-[10px] font-mono pt-3 border-t border-[var(--border-subtle)]">
+                  <div class="flex flex-wrap items-center justify-between gap-2 text-[10.5px] font-mono pt-3 border-t border-[var(--border-subtle)]">
                     <span id="fc-source-cite" class="theme-accent-text truncate"></span>
                     <div class="flex items-center gap-2 flex-shrink-0">
-                      <button type="button" id="fc-inspect-passage-btn" tabindex="-1" class="hidden tp-inspect-passage px-2 py-0.5 rounded bg-[var(--accent-soft)] theme-accent-text border border-[var(--accent-border)]">Passage</button>
-                      <a id="fc-publisher-link" href="#" target="_blank" rel="noopener noreferrer" tabindex="-1" class="hidden theme-accent-text hover:underline">Read</a>
+                      <button type="button" id="fc-inspect-passage-btn" tabindex="-1" class="hidden tp-inspect-passage bc-tbtn bc-tbtn-accent py-1 px-2.5 text-[10.5px]">Inspect Passage</button>
+                      <a id="fc-publisher-link" href="#" target="_blank" rel="noopener noreferrer" tabindex="-1" class="hidden bc-tbtn py-1 px-2.5 text-[10.5px]">Source &#8599;</a>
                     </div>
                   </div>
                 </div>
@@ -323,10 +297,10 @@
           </section>
 
           <!-- VIEW 4: SAVED PASSAGES -->
-          <div id="console-view-passages" class="hidden space-y-3">
+          <div id="console-view-passages" role="tabpanel" aria-labelledby="console-tab-passages" class="hidden space-y-3">
             <div class="flex items-center justify-between">
-              <h2 class="font-serif text-lg font-semibold text-[var(--fg-primary)]">Saved Supporting Passages</h2>
-              <span id="saved-passages-count" class="font-mono text-[10px] text-[var(--fg-muted)]">0 units</span>
+              <h2 class="font-serif text-xl font-semibold text-[var(--fg-primary)]">Saved Supporting Passages</h2>
+              <span id="saved-passages-count" class="font-mono text-[11px] text-[var(--fg-muted)]">0 units</span>
             </div>
             <div id="saved-passages-list" class="space-y-2.5">
               <p class="text-xs text-[var(--fg-muted)]">No saved supporting passages available for this episode.</p>
@@ -336,164 +310,288 @@
         </div>
       </section>
 
-      <!-- RIGHT RAIL: Producer AI (Selected-Episode Grounded Chat, TP39) -->
-      <aside class="bc-producer" aria-label="Producer AI grounded chat">
+      <!-- RIGHT DRAWER (340px): Producer AI Grounded Chat (TP39) -->
+      <aside id="right-producer-drawer" class="tp-drawer tp-drawer-right bc-producer" data-mobile-open="false" aria-label="Producer AI grounded chat">
         <div class="bc-p-head">
           <div class="min-w-0">
             <h3 class="font-serif text-[17px] font-semibold text-[var(--fg-primary)] leading-tight">Producer AI</h3>
-            <p class="text-[9.5px] font-mono text-[var(--fg-muted)] truncate"><span id="chat-ep-badge">No episode selected</span></p>
+            <p class="text-[10px] font-mono text-[var(--fg-muted)] truncate"><span id="chat-ep-badge">No episode selected</span></p>
           </div>
-          <div class="flex items-center gap-1.5 font-mono text-[10px] text-[var(--fg-muted)] flex-shrink-0">
-            <button type="button" id="chat-activity-toggle" aria-expanded="false" aria-controls="chat-activity-panel" class="hover:text-[var(--fg-primary)] transition">Activity</button>
+          <div class="flex items-center gap-1.5 font-mono text-[10.5px] text-[var(--fg-muted)] flex-shrink-0">
+            <button type="button" id="chat-activity-toggle" aria-expanded="false" aria-controls="chat-activity-panel" class="hover:text-[var(--fg-primary)]">Activity</button>
             <span aria-hidden="true">&middot;</span>
-            <button type="button" id="chat-clear-btn" data-tp-action="clearChat" class="hover:text-[var(--fg-primary)] transition">Clear</button>
+            <button type="button" id="chat-clear-btn" data-tp-action="clearChat" class="hover:text-[var(--fg-primary)]">Clear</button>
           </div>
         </div>
 
-        <div id="chat-status-banner" role="status" aria-live="polite" class="hidden rounded-md border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-[11px] text-amber-200 tp-wrap mb-2"></div>
+        <div id="chat-status-banner" role="status" aria-live="polite" class="hidden tp-status-box text-[11px] tp-wrap" data-tone="warn"></div>
 
         <!-- Activity Disclosure Panel (TP39) -->
-        <div id="chat-activity-panel" class="hidden rounded-lg bg-[var(--bg-base)] border border-[var(--border-subtle)] p-2.5 space-y-2 text-[10.5px] max-h-44 overflow-y-auto mb-2">
+        <div id="chat-activity-panel" class="hidden rounded-lg bg-[var(--bg-card)] border border-[var(--border-subtle)] p-2.5 space-y-2 text-[10.5px] max-h-44 overflow-y-auto">
           <div class="space-y-1">
-            <h4 class="font-mono font-bold text-[var(--fg-primary)] text-[9.5px] uppercase">Request Activity Timeline</h4>
+            <h4 class="font-mono font-semibold text-[var(--fg-primary)] text-[9.5px] uppercase">Request Activity Timeline</h4>
             <ul id="chat-activity-timeline" class="space-y-1 text-[var(--fg-muted)] font-mono text-[10px]"></ul>
           </div>
           <div class="pt-2 border-t border-[var(--border-subtle)] space-y-1">
-            <h4 class="font-mono font-bold theme-accent-text text-[9.5px] uppercase">Provider Summary (separate from evidence)</h4>
+            <h4 class="font-mono font-semibold theme-accent-text text-[9.5px] uppercase">Provider Summary (separate from evidence)</h4>
             <div id="chat-provider-summary" class="text-[10.5px] text-[var(--fg-muted)] tp-wrap">No provider summary available.</div>
           </div>
         </div>
 
         <!-- Starter Chips -->
-        <div id="chat-starter-chips" class="flex flex-wrap items-center gap-1 pb-2 flex-shrink-0"></div>
+        <div id="chat-starter-chips" class="pb-1 flex-shrink-0"></div>
 
         <!-- Scrollable Message Thread -->
         <div id="chat-messages" class="bc-msgs flex-grow min-h-0 overflow-y-auto pr-1 text-xs">
-          <p class="text-xs text-[var(--fg-muted)]">Loading selected-episode chat state&hellip;</p>
+          <p class="text-xs text-[var(--fg-muted)]">No episode selected. Select an episode to ask grounded questions.</p>
         </div>
 
         <!-- Chat Input & Stop / Retry Controls -->
-        <div class="pt-2.5 flex-shrink-0 space-y-1.5">
+        <div class="pt-2 flex-shrink-0 space-y-1.5">
           <form id="chat-form" class="bc-p-inp">
             <label for="chat-input" class="sr-only">Ask a grounded question about this episode</label>
-            <input id="chat-input" type="text" aria-label="Ask a grounded question about this episode" placeholder="Ask about this episode..." class="bc-chat-input placeholder:text-slate-400">
+            <input id="chat-input" type="text" aria-label="Ask a grounded question about this episode" placeholder="Ask about this episode..." class="bc-chat-input">
             <div class="flex items-center gap-1 flex-shrink-0">
-              <button type="button" id="chat-mic-btn" data-tp-action="toggleChatMic" class="p-1.5 rounded bg-transparent hover:bg-[var(--bg-card-hover)] text-[var(--fg-muted)] hover:text-[var(--fg-primary)] transition" title="Voice Input" aria-label="Voice Input">
+              <button type="button" id="chat-mic-btn" data-tp-action="toggleChatMic" class="p-1.5 rounded hover:bg-[var(--bg-card-hover)] text-[var(--fg-muted)] hover:text-[var(--fg-primary)]" title="Voice Input" aria-label="Voice Input">
                 <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 11a7 7 0 01-7 7m0 0a7 7 0 01-7-7m7 7v4m0 0H8m4 0h4m-4-8a3 3 0 01-3-3V5a3 3 0 116 0v6a3 3 0 01-3 3z"/></svg>
               </button>
-              <button type="submit" id="chat-send-btn" class="bc-send-btn theme-accent-btn active:scale-95 transition" aria-label="Send message">Send</button>
+              <button type="submit" id="chat-send-btn" class="bc-tbtn bc-tbtn-solid px-3 py-1 text-[11px]" aria-label="Send message">Send</button>
             </div>
           </form>
           <div class="flex items-center justify-end gap-2">
-            <button type="button" id="chat-stop-btn" class="hidden px-2.5 py-1 rounded bg-rose-500/20 hover:bg-rose-500/30 text-rose-300 border border-rose-500/30 text-[10.5px] font-semibold">Stop</button>
-            <button type="button" id="chat-retry-btn" class="hidden px-2.5 py-1 rounded bg-amber-500/20 hover:bg-amber-500/30 text-amber-300 border border-amber-500/30 text-[10.5px] font-semibold">Retry</button>
+            <button type="button" id="chat-stop-btn" class="hidden bc-tbtn bc-tbtn-danger py-1 px-2.5 text-[10.5px]">Stop</button>
+            <button type="button" id="chat-retry-btn" class="hidden bc-tbtn bc-tbtn-warn py-1 px-2.5 text-[10.5px]">Retry</button>
           </div>
         </div>
       </aside>
 
+      <!-- Mobile Slide-Over Scrim -->
+      <div id="workbench-drawer-scrim" data-tp-action="closeMobileDrawers" data-open="false" class="tp-drawer-scrim" aria-hidden="true"></div>
+
     </main>
+
+    <!-- ROW 3: PERSISTENT 68PX BOTTOM STUDIO AUDIO TRANSPORT BAR -->
+    <footer class="tp-player-bar" aria-label="Episode studio audio transport">
+      <!-- Left: Tactile Play + Equalizer + Now Playing / Voiceover Badge -->
+      <div class="tp-player-left">
+        <button type="button" id="play-btn" data-tp-action="togglePlay" disabled aria-label="Play or pause main episode audio" class="tp-play-btn">
+          <svg id="play-icon" class="w-5 h-5 ml-0.5" fill="currentColor" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5v14l11-7z"/></svg>
+          <svg id="pause-icon" class="w-5 h-5 hidden" fill="currentColor" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 19h4V5H6v14zm8-14v14h4V5h-4z"/></svg>
+        </button>
+
+        <div id="audio-eq-group" class="flex items-end gap-0.5 h-3.5 flex-shrink-0" aria-hidden="true">
+          <div class="eq-bar"></div>
+          <div class="eq-bar"></div>
+          <div class="eq-bar"></div>
+          <div class="eq-bar"></div>
+          <div class="eq-bar"></div>
+        </div>
+
+        <div class="min-w-0 flex-1">
+          <p id="player-active-chapter" class="text-[12px] font-semibold text-[var(--fg-primary)] truncate">Select an episode</p>
+          <div class="flex items-center gap-1.5 text-[10.5px] font-mono text-[var(--fg-muted)] truncate">
+            <span id="ep-hosts" class="truncate">Presenter metadata unavailable</span>
+            <span aria-hidden="true">&middot;</span>
+            <span id="audio-voice-info" class="truncate">Voice unavailable</span>
+          </div>
+          <div id="audio-status-msg" class="text-[10px] font-mono theme-accent-text hidden truncate"></div>
+        </div>
+      </div>
+
+      <!-- Center: Timecodes + Accessible Scrubber + Native Audio -->
+      <div class="tp-scrubber-cluster">
+        <span id="current-time" class="tp-timecode theme-accent-text">00:00</span>
+        <div class="tp-range-wrap" data-tp-action="seekAudio">
+          <input type="range" id="audio-scrubber" min="0" max="1000" value="0" aria-label="Seek episode audio" class="tp-audio-range">
+          <div class="bc-scrub-track" aria-hidden="true">
+            <div id="progress-bar" class="studio-progress-fill h-full w-0"></div>
+          </div>
+        </div>
+        <span id="total-time" class="tp-timecode">00:00</span>
+        <audio id="native-audio" preload="metadata" class="sr-only"></audio>
+      </div>
+
+      <!-- Right: Speed Pills + Regenerate Studio Audio -->
+      <div class="tp-player-right">
+        <div class="inline-flex items-center bg-[var(--bg-card)] rounded-md p-0.5 border border-[var(--border-subtle)]" role="group" aria-label="Playback speed">
+          <button type="button" data-playback-speed="1.0" class="speed-btn is-active">1.0x</button>
+          <button type="button" data-playback-speed="1.25" class="speed-btn">1.25x</button>
+          <button type="button" data-playback-speed="1.5" class="speed-btn">1.5x</button>
+        </div>
+
+        <div class="flex items-center gap-1.5">
+          <button type="button" id="regenerate-audio-btn" data-tp-action="regenerateEpisodeAudio" disabled class="bc-tbtn text-[11px] px-2.5">
+            <span id="revoice-spinner" class="hidden inline-block w-3 h-3 rounded-full border-2 border-[var(--accent-1)] border-t-transparent animate-spin" aria-hidden="true"></span>
+            <span id="regenerate-audio-label">Regenerate Studio Audio</span>
+          </button>
+          <span id="revoice-status-badge" role="status" aria-live="polite" class="hidden font-mono text-[10px] text-[var(--fg-muted)] max-w-[160px] truncate"></span>
+        </div>
+      </div>
+    </footer>
 
   </div>
 
-  <!-- SAVED PASSAGE VIEWER MODAL (TP30, TP42: inert text nodes, safe publisher link, no raw downloads) -->
-  <div id="passage-viewer-modal" role="dialog" aria-modal="true" aria-labelledby="passage-modal-title" class="fixed inset-0 bg-black/75 backdrop-blur-[2px] z-50 hidden flex items-center justify-center p-4">
-    <div class="glass-panel rounded-xl border studio-control bg-[var(--bg-panel)] max-w-2xl w-full p-5 sm:p-6 space-y-4 shadow-2xl relative animate-fade-in max-h-[90vh] overflow-y-auto">
+  <!-- ON-DEMAND SYSTEM & PROVENANCE SLIDE-OVER INSPECTOR DRAWER (Closed by default) -->
+  <aside id="system-provenance-drawer" class="tp-inspector-drawer hidden" role="dialog" aria-modal="false" aria-labelledby="provenance-drawer-title">
+    <div class="flex items-center justify-between gap-3 pb-3 border-b border-[var(--border-subtle)]">
+      <div>
+        <h2 id="provenance-drawer-title" class="font-serif text-base font-semibold text-[var(--fg-primary)]">System &amp; Provenance Inspector</h2>
+        <p class="text-[11px] text-[var(--fg-muted)]">Generation provenance, stage health, and measured cue alignment</p>
+      </div>
+      <button type="button" id="close-provenance-drawer-btn" data-tp-action="closeProvenanceDrawer" aria-label="Close System and Provenance drawer" class="bc-tbtn px-2.5">&times;</button>
+    </div>
+
+    <section class="space-y-2" aria-label="Episode generation provenance">
+      <h3 class="bc-kicker">Episode Provenance</h3>
+      <div id="ep-generation-status" role="status" aria-live="polite" class="tp-status-box text-xs space-y-1">
+        <p id="ep-generation-label" class="font-semibold text-[var(--fg-primary)]">Generation provenance unavailable</p>
+        <p id="ep-generation-detail" class="text-[var(--fg-muted)] text-[11px] tp-wrap">This episode has no supported generation record.</p>
+      </div>
+      <p id="ep-legacy-status" class="hidden text-[10.5px] font-mono text-[var(--status-warn)] tp-wrap"></p>
+      <p id="ep-captured-window" class="hidden font-mono text-[10.5px] text-[var(--fg-muted)] tp-wrap"></p>
+      <div id="ep-lifecycle-status" role="status" class="hidden tp-status-box text-[11px] font-mono tp-wrap"></div>
+    </section>
+
+    <section class="space-y-2" aria-label="Pipeline source health">
+      <h3 class="bc-kicker">Recorded Source Health</h3>
+      <details id="source-health" open class="rounded-lg bg-[var(--bg-card)] border border-[var(--border-subtle)] p-3 space-y-2">
+        <summary id="source-health-summary" class="font-semibold text-xs text-[var(--fg-primary)] cursor-pointer" aria-live="polite">Source health: Not yet checked</summary>
+        <div class="space-y-1.5 pt-2 border-t border-[var(--border-subtle)]">
+          <p id="source-health-time" class="text-[10.5px] text-[var(--fg-muted)]">Last completed check: Not recorded</p>
+          <p id="source-health-body" class="text-[10.5px] text-[var(--fg-secondary)]">Article bodies: Not checked</p>
+          <p id="source-health-note" class="text-[10.5px] text-[var(--fg-muted)] tp-wrap"></p>
+          <div id="source-health-stages" class="space-y-1 font-mono text-[10px]"></div>
+          <div id="source-health-latest" class="text-[10px] font-mono text-[var(--fg-primary)] tp-wrap"></div>
+          <div id="source-health-historical" class="text-[10px] font-mono text-[var(--fg-muted)] tp-wrap"></div>
+          <ul id="source-health-details" class="space-y-1"></ul>
+        </div>
+      </details>
+    </section>
+
+    <section class="space-y-2" aria-label="Measured chapter cue alignment">
+      <div class="flex items-center justify-between gap-2">
+        <h3 class="bc-kicker">Measured Chapter Cues</h3>
+        <span id="chapters-cue-status" class="text-[10px] font-mono tabular-nums text-[var(--fg-muted)]">Tap timestamp</span>
+      </div>
+      <div id="chapters-list" class="bc-timeline" aria-label="Episode chapters timeline"></div>
+    </section>
+
+    <!-- Hidden legacy DOM contract anchors (kept off primary canvas while preserving unit test hooks) -->
+    <div class="hidden" aria-hidden="true">
+      <div id="up-next-card" class="hidden">
+        <div id="up-next-kicker">UP NEXT</div>
+        <div id="up-next-title"></div>
+        <button type="button" id="up-next-jump-btn">Jump</button>
+      </div>
+      <div id="synced-episode-feed" class="hidden">
+        <span id="synced-feed-count"></span>
+        <div id="synced-feed-list"></div>
+      </div>
+    </div>
+  </aside>
+
+  <!-- SAVED PASSAGE VIEWER MODAL (TP30, TP42: inert text nodes, safe publisher link) -->
+  <div id="passage-viewer-modal" role="dialog" aria-modal="true" aria-labelledby="passage-modal-title" class="fixed inset-0 tp-modal-backdrop z-50 hidden flex items-center justify-center p-4">
+    <div class="glass-panel rounded-xl border studio-control max-w-2xl w-full p-5 sm:p-6 space-y-4 relative animate-fade-in max-h-[90vh] overflow-y-auto">
       <div class="flex items-start justify-between gap-3 border-b border-[var(--border-subtle)] pb-3">
         <div class="min-w-0">
-          <h3 id="passage-modal-title" class="text-sm sm:text-base font-bold text-[var(--fg-primary)] tp-wrap">Saved Supporting Passage</h3>
+          <h3 id="passage-modal-title" class="font-serif text-base sm:text-lg font-semibold text-[var(--fg-primary)] tp-wrap">Saved Supporting Passage</h3>
           <p id="passage-modal-publisher" class="text-[11px] theme-accent-text font-mono mt-0.5"></p>
         </div>
-        <button type="button" id="passage-modal-close" data-tp-action="closePassageModal" aria-label="Close saved passage viewer" class="text-[var(--fg-muted)] hover:text-white text-lg font-bold px-2 py-0.5">&times;</button>
+        <button type="button" id="passage-modal-close" data-tp-action="closePassageModal" aria-label="Close saved passage viewer" class="bc-tbtn px-2.5">&times;</button>
       </div>
-      <div class="space-y-3 text-xs">
-        <div class="rounded-lg bg-[var(--bg-base)] border border-[var(--border-subtle)] p-3 space-y-1 font-mono text-[10px] text-[var(--fg-primary)]">
+      <div class="space-y-3 text-xs tp-measure-65">
+        <div class="rounded-lg bg-[var(--bg-card)] border border-[var(--border-subtle)] p-3 space-y-1 font-mono text-[10.5px] text-[var(--fg-primary)]">
           <p id="passage-modal-kind" class="tp-wrap"></p>
           <p id="passage-modal-version" class="tp-wrap"></p>
           <p id="passage-modal-locator" class="theme-accent-text tp-wrap"></p>
         </div>
         <div class="space-y-1">
-          <h4 class="text-[11px] font-mono uppercase text-[var(--fg-muted)]">Exact Saved Passage</h4>
-          <pre id="passage-modal-text" class="rounded-lg bg-[var(--bg-base)] border border-[var(--border-subtle)] p-3 text-xs text-[var(--fg-primary)] whitespace-pre-wrap tp-wrap font-sans"></pre>
+          <h4 class="text-[10.5px] font-mono uppercase text-[var(--fg-muted)]">Exact Saved Passage</h4>
+          <pre id="passage-modal-text" class="rounded-lg bg-[var(--bg-card)] border border-[var(--border-subtle)] p-3.5 text-[13px] leading-relaxed text-[var(--fg-primary)] whitespace-pre-wrap tp-wrap font-sans"></pre>
         </div>
         <div class="space-y-1">
-          <h4 class="text-[11px] font-mono uppercase text-[var(--fg-muted)]">Surrounding Context &amp; Qualifications</h4>
-          <pre id="passage-modal-context" class="rounded-lg bg-[var(--bg-base)] border border-[var(--border-subtle)] p-3 text-[11px] text-[var(--fg-muted)] whitespace-pre-wrap tp-wrap font-sans"></pre>
+          <h4 class="text-[10.5px] font-mono uppercase text-[var(--fg-muted)]">Surrounding Context &amp; Qualifications</h4>
+          <pre id="passage-modal-context" class="rounded-lg bg-[var(--bg-card)] border border-[var(--border-subtle)] p-3 text-[12px] leading-relaxed text-[var(--fg-secondary)] whitespace-pre-wrap tp-wrap font-sans"></pre>
         </div>
         <div class="flex items-center justify-end gap-2 pt-2 border-t border-[var(--border-subtle)]">
-          <a id="passage-modal-publisher-link" href="#" target="_blank" rel="noopener noreferrer" class="hidden px-3 py-1.5 rounded-lg bg-[var(--accent-soft)] hover:brightness-110 theme-accent-text border border-[var(--accent-border)] text-xs font-semibold">Read original at publisher</a>
-          <button type="button" data-tp-action="closePassageModal" class="px-3 py-1.5 rounded-lg bg-[var(--bg-card)] hover:bg-[var(--bg-card-hover)] border studio-control text-[var(--fg-primary)] text-xs font-semibold">Close</button>
+          <a id="passage-modal-publisher-link" href="#" target="_blank" rel="noopener noreferrer" class="hidden bc-tbtn bc-tbtn-accent">Read original at publisher &#8599;</a>
+          <button type="button" data-tp-action="closePassageModal" class="bc-tbtn">Close</button>
         </div>
       </div>
     </div>
   </div>
 
-  <!-- SOLE-ADMIN AUTH & MFA MODAL (TP40) -->
-  <div id="auth-modal" role="dialog" aria-modal="true" aria-labelledby="auth-modal-title" class="fixed inset-0 bg-black/75 backdrop-blur-[2px] z-50 hidden flex items-center justify-center p-4">
-    <div class="glass-panel rounded-xl border studio-control bg-[var(--bg-panel)] max-w-lg w-full p-5 sm:p-6 space-y-4 shadow-2xl relative animate-fade-in max-h-[90vh] overflow-y-auto no-scrollbar">
+  <!-- SOLE-ADMIN AUTH & DOCKGE-STYLE WELCOME SETUP MODAL (TP40) -->
+  <div id="auth-modal" role="dialog" aria-modal="true" aria-labelledby="auth-modal-title" class="fixed inset-0 tp-modal-backdrop z-50 hidden flex items-center justify-center p-4">
+    <div class="glass-panel rounded-xl border studio-control max-w-lg w-full p-5 sm:p-6 space-y-4 relative animate-fade-in max-h-[90vh] overflow-y-auto no-scrollbar">
       <div class="flex items-center justify-between border-b border-[var(--border-subtle)] pb-3">
         <div>
-          <h3 id="auth-modal-title" class="text-sm sm:text-base font-bold text-[var(--fg-primary)]">Sole-Admin Authentication &amp; MFA</h3>
-          <p class="text-[11px] text-[var(--fg-muted)]">Cookie-backed admin session (no secret browser storage)</p>
+          <h3 id="auth-modal-title" class="font-serif text-base sm:text-lg font-semibold text-[var(--fg-primary)]">Sole-Admin Authentication &amp; MFA</h3>
+          <p class="text-[11px] text-[var(--fg-muted)]">Cookie-backed admin session (zero browser secret storage)</p>
         </div>
-        <button type="button" id="auth-modal-close" data-tp-action="closeAuthModal" aria-label="Close auth modal" class="text-[var(--fg-muted)] hover:text-white text-lg font-bold p-1">&times;</button>
+        <button type="button" id="auth-modal-close" data-tp-action="closeAuthModal" aria-label="Close auth modal" class="bc-tbtn px-2.5">&times;</button>
       </div>
 
-      <div id="auth-acceptance-notice" class="hidden rounded-lg border border-amber-500/40 bg-amber-500/10 p-3 text-[11px] text-amber-200 tp-wrap"></div>
-      <div id="auth-transport-warning" class="hidden rounded-lg border border-amber-500/40 bg-amber-500/15 p-3 text-[11px] text-amber-200 tp-wrap"></div>
+      <div id="auth-acceptance-notice" class="hidden tp-status-box text-[11px] tp-wrap" data-tone="warn"></div>
+      <div id="auth-transport-warning" class="hidden tp-status-box text-[11px] tp-wrap" data-tone="warn"></div>
 
-      <!-- Fresh Bootstrap Setup Form -->
+      <!-- Fresh First-Boot Welcome Admin Setup Form -->
       <form id="auth-setup-panel" class="hidden space-y-3 text-xs">
-        <h4 class="font-bold text-[var(--fg-primary)]">Initial Sole-Admin Setup</h4>
-        <div class="space-y-1">
-          <label for="auth-setup-username" class="text-[var(--fg-primary)]">Admin username</label>
-          <input id="auth-setup-username" type="text" autocomplete="username" class="w-full bg-[var(--bg-base)] text-[var(--fg-primary)] rounded-lg px-3 py-2 border studio-control focus:border-[var(--accent-1)]">
+        <div class="space-y-0.5">
+          <h4 id="auth-setup-heading" class="font-bold text-sm text-[var(--fg-primary)]">Create Admin Account</h4>
+          <p class="text-[11px] text-[var(--fg-muted)]">Set your sole-admin credentials to unlock live episode generation and studio settings.</p>
         </div>
         <div class="space-y-1">
-          <label for="auth-setup-password" class="text-[var(--fg-primary)]">Password</label>
-          <input id="auth-setup-password" type="password" autocomplete="new-password" class="w-full bg-[var(--bg-base)] text-[var(--fg-primary)] rounded-lg px-3 py-2 border studio-control focus:border-[var(--accent-1)]">
+          <label for="auth-setup-username" class="font-semibold text-[var(--fg-primary)]">Admin username</label>
+          <input id="auth-setup-username" type="text" autocomplete="username" class="w-full bg-[var(--bg-card)] text-[var(--fg-primary)] rounded-lg px-3 py-2 border studio-control">
         </div>
         <div class="space-y-1">
-          <label for="auth-setup-bootstrap-token" class="text-[var(--fg-primary)]">One-use OS bootstrap token</label>
-          <input id="auth-setup-bootstrap-token" type="password" autocomplete="off" class="w-full bg-[var(--bg-base)] text-[var(--fg-primary)] rounded-lg px-3 py-2 border studio-control focus:border-[var(--accent-1)]">
+          <label for="auth-setup-password" class="font-semibold text-[var(--fg-primary)]">Password</label>
+          <input id="auth-setup-password" type="password" autocomplete="new-password" class="w-full bg-[var(--bg-card)] text-[var(--fg-primary)] rounded-lg px-3 py-2 border studio-control">
         </div>
-        <p id="auth-setup-status" class="text-[11px] font-mono text-amber-300 tp-wrap"></p>
-        <button type="submit" id="auth-setup-submit" class="w-full py-2 rounded-lg theme-accent-btn font-bold text-xs">Complete Bootstrap Setup</button>
+        <div id="auth-setup-bootstrap-row" class="space-y-1">
+          <label for="auth-setup-bootstrap-token" class="font-semibold text-[var(--fg-primary)]">One-use OS bootstrap token</label>
+          <input id="auth-setup-bootstrap-token" type="password" autocomplete="off" class="w-full bg-[var(--bg-card)] text-[var(--fg-primary)] rounded-lg px-3 py-2 border studio-control">
+        </div>
+        <p id="auth-setup-status" class="text-[11px] font-mono text-[var(--status-warn)] tp-wrap"></p>
+        <button type="submit" id="auth-setup-submit" class="w-full py-2.5 rounded-lg bc-tbtn bc-tbtn-solid font-bold text-xs">Create Admin Account</button>
       </form>
 
       <!-- Admin Login Form -->
       <form id="auth-login-panel" class="hidden space-y-3 text-xs">
-        <h4 class="font-bold text-[var(--fg-primary)]">Admin Sign In</h4>
+        <h4 class="font-bold text-sm text-[var(--fg-primary)]">Admin Sign In</h4>
         <div class="space-y-1">
-          <label for="auth-login-username" class="text-[var(--fg-primary)]">Username</label>
-          <input id="auth-login-username" type="text" autocomplete="username" class="w-full bg-[var(--bg-base)] text-[var(--fg-primary)] rounded-lg px-3 py-2 border studio-control focus:border-[var(--accent-1)]">
+          <label for="auth-login-username" class="font-semibold text-[var(--fg-primary)]">Username</label>
+          <input id="auth-login-username" type="text" autocomplete="username" class="w-full bg-[var(--bg-card)] text-[var(--fg-primary)] rounded-lg px-3 py-2 border studio-control">
         </div>
         <div class="space-y-1">
-          <label for="auth-login-password" class="text-[var(--fg-primary)]">Password</label>
-          <input id="auth-login-password" type="password" autocomplete="current-password" class="w-full bg-[var(--bg-base)] text-[var(--fg-primary)] rounded-lg px-3 py-2 border studio-control focus:border-[var(--accent-1)]">
+          <label for="auth-login-password" class="font-semibold text-[var(--fg-primary)]">Password</label>
+          <input id="auth-login-password" type="password" autocomplete="current-password" class="w-full bg-[var(--bg-card)] text-[var(--fg-primary)] rounded-lg px-3 py-2 border studio-control">
         </div>
-        <div id="auth-mfa-step" class="hidden space-y-2 rounded-lg bg-[var(--bg-base)] border border-[var(--border-subtle)] p-3">
+        <div id="auth-mfa-step" class="hidden space-y-2 rounded-lg bg-[var(--bg-card)] border border-[var(--border-subtle)] p-3">
           <div class="space-y-1">
             <label for="auth-login-totp" class="text-[var(--fg-primary)]">Authenticator TOTP code</label>
-            <input id="auth-login-totp" type="text" inputmode="numeric" autocomplete="one-time-code" class="w-full bg-[var(--bg-card)] text-[var(--fg-primary)] font-mono rounded-lg px-3 py-2 border studio-control focus:border-[var(--accent-1)]">
+            <input id="auth-login-totp" type="text" inputmode="numeric" autocomplete="one-time-code" class="w-full bg-[var(--bg-base)] text-[var(--fg-primary)] font-mono rounded-lg px-3 py-2 border studio-control">
           </div>
           <div class="space-y-1">
             <label for="auth-login-recovery" class="text-[var(--fg-primary)]">Or single-use recovery code</label>
-            <input id="auth-login-recovery" type="text" autocomplete="off" class="w-full bg-[var(--bg-card)] text-[var(--fg-primary)] font-mono rounded-lg px-3 py-2 border studio-control focus:border-[var(--accent-1)]">
+            <input id="auth-login-recovery" type="text" autocomplete="off" class="w-full bg-[var(--bg-base)] text-[var(--fg-primary)] font-mono rounded-lg px-3 py-2 border studio-control">
           </div>
         </div>
-        <p id="auth-login-status" class="text-[11px] font-mono text-amber-300 tp-wrap"></p>
-        <button type="submit" id="auth-login-submit" class="w-full py-2 rounded-lg theme-accent-btn font-bold text-xs">Sign In</button>
+        <p id="auth-login-status" class="text-[11px] font-mono text-[var(--status-warn)] tp-wrap"></p>
+        <button type="submit" id="auth-login-submit" class="w-full py-2.5 rounded-lg bc-tbtn bc-tbtn-solid font-bold text-xs">Sign In</button>
       </form>
 
       <!-- Active Session & MFA Enrollment Panel -->
       <div id="auth-session-panel" class="hidden space-y-3 text-xs">
-        <div class="rounded-lg bg-[var(--bg-base)] border border-[var(--border-subtle)] p-3 space-y-1">
+        <div class="rounded-lg bg-[var(--bg-card)] border border-[var(--border-subtle)] p-3 space-y-1">
           <p id="auth-session-user" class="font-bold text-[var(--fg-primary)]"></p>
           <p id="auth-session-expiry" class="text-[11px] font-mono text-[var(--fg-muted)]"></p>
-          <button type="button" id="auth-logout-btn" class="mt-2 px-3 py-1.5 rounded-md bg-rose-500/20 text-rose-300 border border-rose-500/30 text-[11px] font-semibold">Sign Out</button>
+          <button type="button" id="auth-logout-btn" class="mt-2 bc-tbtn bc-tbtn-danger text-[11px]">Sign Out</button>
         </div>
 
-        <div class="rounded-lg bg-[var(--bg-base)] border border-[var(--border-subtle)] p-3 space-y-2">
+        <div class="rounded-lg bg-[var(--bg-card)] border border-[var(--border-subtle)] p-3 space-y-2">
           <div class="flex items-center justify-between">
             <h4 class="font-bold text-[var(--fg-primary)]">Authenticator MFA (TOTP)</h4>
             <span id="auth-mfa-status-text" class="font-mono text-[11px] theme-accent-text"></span>
@@ -501,29 +599,29 @@
           <p id="auth-mfa-recovery-remaining" class="text-[11px] font-mono text-[var(--fg-muted)]"></p>
           <div class="space-y-2 pt-1">
             <label for="auth-mfa-enroll-password" class="sr-only">Current password for MFA changes</label>
-            <input id="auth-mfa-enroll-password" type="password" aria-label="Current password for MFA changes" placeholder="Current password (for MFA changes)" class="w-full bg-[var(--bg-card)] text-[var(--fg-primary)] rounded-lg px-3 py-2 border studio-control focus:border-[var(--accent-1)] placeholder:text-slate-400">
+            <input id="auth-mfa-enroll-password" type="password" aria-label="Current password for MFA changes" placeholder="Current password (for MFA changes)" class="w-full bg-[var(--bg-base)] text-[var(--fg-primary)] rounded-lg px-3 py-2 border studio-control">
             <label for="auth-mfa-enroll-current-code" class="sr-only">Current TOTP or recovery code</label>
-            <input id="auth-mfa-enroll-current-code" type="text" aria-label="Current TOTP or recovery code" placeholder="Current TOTP/recovery code (if MFA already enabled)" class="w-full bg-[var(--bg-card)] text-[var(--fg-primary)] font-mono rounded-lg px-3 py-2 border studio-control focus:border-[var(--accent-1)] placeholder:text-slate-400">
-            <button type="button" id="auth-mfa-enroll-start-btn" class="px-3 py-1.5 rounded-md bg-cyan-500/20 text-cyan-300 border border-cyan-500/30 text-[11px] font-semibold">Enroll / Rotate TOTP</button>
+            <input id="auth-mfa-enroll-current-code" type="text" aria-label="Current TOTP or recovery code" placeholder="Current TOTP/recovery code (if MFA already enabled)" class="w-full bg-[var(--bg-base)] text-[var(--fg-primary)] font-mono rounded-lg px-3 py-2 border studio-control">
+            <button type="button" id="auth-mfa-enroll-start-btn" class="bc-tbtn bc-tbtn-accent text-[11px]">Enroll / Rotate TOTP</button>
           </div>
           <div id="auth-mfa-pending-panel" class="hidden space-y-2 pt-2 border-t border-[var(--border-subtle)]">
-            <p class="text-[11px] text-amber-300">Purpose-bound enrollment secret (never stored in browser storage):</p>
+            <p class="text-[11px] text-[var(--status-warn)]">Purpose-bound enrollment secret (never stored in browser storage):</p>
             <p id="auth-mfa-secret" class="font-mono text-[11px] text-[var(--fg-primary)] break-all"></p>
             <p id="auth-mfa-uri" class="font-mono text-[10px] text-[var(--fg-muted)] break-all"></p>
             <label for="auth-mfa-verify-code" class="sr-only">Authenticator 6-digit verification code</label>
-            <input id="auth-mfa-verify-code" type="text" inputmode="numeric" aria-label="Authenticator 6-digit verification code" placeholder="Enter 6-digit TOTP to activate" class="w-full bg-[var(--bg-card)] text-[var(--fg-primary)] font-mono rounded-lg px-3 py-2 border studio-control focus:border-[var(--accent-1)] placeholder:text-slate-400">
-            <button type="button" id="auth-mfa-verify-btn" class="px-3 py-1.5 rounded-md theme-accent-btn font-bold text-[11px]">Verify &amp; Activate MFA</button>
+            <input id="auth-mfa-verify-code" type="text" inputmode="numeric" aria-label="Authenticator 6-digit verification code" placeholder="Enter 6-digit TOTP to activate" class="w-full bg-[var(--bg-base)] text-[var(--fg-primary)] font-mono rounded-lg px-3 py-2 border studio-control">
+            <button type="button" id="auth-mfa-verify-btn" class="bc-tbtn bc-tbtn-solid text-[11px]">Verify &amp; Activate MFA</button>
           </div>
           <div id="auth-mfa-recovery-codes-panel" class="hidden space-y-1 pt-2 border-t border-[var(--border-subtle)]">
-            <p class="text-[11px] text-emerald-300 font-semibold">Single-use recovery codes (save now; shown once):</p>
+            <p class="text-[11px] bc-sage-text font-semibold">Single-use recovery codes (save now; shown once):</p>
             <ul id="auth-mfa-recovery-codes-list" class="font-mono text-[11px] text-[var(--fg-primary)] grid grid-cols-2 gap-1"></ul>
           </div>
           <div id="auth-mfa-disable-panel" class="hidden space-y-2 pt-2 border-t border-[var(--border-subtle)]">
             <label for="auth-mfa-disable-password" class="sr-only">Current password to disable MFA</label>
-            <input id="auth-mfa-disable-password" type="password" aria-label="Current password to disable MFA" placeholder="Current password" class="w-full bg-[var(--bg-card)] text-[var(--fg-primary)] rounded-lg px-3 py-2 border studio-control focus:border-[var(--accent-1)] placeholder:text-slate-400">
+            <input id="auth-mfa-disable-password" type="password" aria-label="Current password to disable MFA" placeholder="Current password" class="w-full bg-[var(--bg-base)] text-[var(--fg-primary)] rounded-lg px-3 py-2 border studio-control">
             <label for="auth-mfa-disable-code" class="sr-only">Current TOTP or recovery code to disable MFA</label>
-            <input id="auth-mfa-disable-code" type="text" aria-label="Current TOTP or recovery code to disable MFA" placeholder="Current TOTP or recovery code" class="w-full bg-[var(--bg-card)] text-[var(--fg-primary)] font-mono rounded-lg px-3 py-2 border studio-control focus:border-[var(--accent-1)] placeholder:text-slate-400">
-            <button type="button" id="auth-mfa-disable-btn" class="px-3 py-1.5 rounded-md bg-rose-500/20 text-rose-300 border border-rose-500/30 text-[11px] font-semibold">Disable MFA</button>
+            <input id="auth-mfa-disable-code" type="text" aria-label="Current TOTP or recovery code to disable MFA" placeholder="Current TOTP or recovery code" class="w-full bg-[var(--bg-base)] text-[var(--fg-primary)] font-mono rounded-lg px-3 py-2 border studio-control">
+            <button type="button" id="auth-mfa-disable-btn" class="bc-tbtn bc-tbtn-danger text-[11px]">Disable MFA</button>
           </div>
         </div>
       </div>
@@ -532,37 +630,59 @@
     </div>
   </div>
 
-  <!-- SETTINGS, RETENTION, PROVIDERS & MODEL REGISTRY MODAL (TP40) -->
-  <div id="settings-modal" role="dialog" aria-modal="true" aria-labelledby="settings-modal-title" class="fixed inset-0 bg-black/75 backdrop-blur-[2px] z-50 hidden flex items-center justify-center p-4">
-    <div class="glass-panel rounded-xl border studio-control bg-[var(--bg-panel)] max-w-lg w-full p-5 sm:p-6 shadow-2xl relative animate-fade-in max-h-[90vh] flex flex-col gap-4">
+  <!-- SETTINGS, STUDIO VOICES, PROVIDERS & RETENTION MODAL (TP40) -->
+  <div id="settings-modal" role="dialog" aria-modal="true" aria-labelledby="settings-modal-title" class="fixed inset-0 tp-modal-backdrop z-50 hidden flex items-center justify-center p-4">
+    <div class="glass-panel rounded-xl border studio-control max-w-lg w-full p-5 sm:p-6 relative animate-fade-in max-h-[90vh] flex flex-col gap-4">
       <div class="flex items-center justify-between border-b border-[var(--border-subtle)] pb-3 flex-shrink-0">
         <div class="flex items-center gap-2.5">
           <div class="w-8 h-8 rounded-lg studio-icon-badge flex items-center justify-center font-bold flex-shrink-0">
             <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M10.325 4.317c.426-1.756 2.924-1.756 3.35 0a1.724 1.724 0 002.573 1.066c1.543-.94 3.31.826 2.37 2.37a1.724 1.724 0 001.065 2.572c1.756.426 1.756 2.924 0 3.35a1.724 1.724 0 00-1.066 2.573c.94 1.543-.826 3.31-2.37 2.37a1.724 1.724 0 00-2.572 1.065c-.426 1.756-2.924 1.756-3.35 0a1.724 1.724 0 00-2.573-1.066c-1.543.94-3.31-.826-2.37-2.37a1.724 1.724 0 00-1.065-2.572c-1.756-.426-1.756-2.924 0-3.35a1.724 1.724 0 001.066-2.573c-.94-1.543.826-3.31 2.37-2.37.996.608 2.296.07 2.572-1.065z"/><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 12a3 3 0 11-6 0 3 3 0 016 0z"/></svg>
           </div>
           <div>
-            <h3 id="settings-modal-title" class="text-sm sm:text-base font-bold text-[var(--fg-primary)]">Settings, Providers &amp; Retention</h3>
-            <p class="text-[11px] text-[var(--fg-muted)]">Configure retention, schedule/zone, and provider credential sources</p>
+            <h3 id="settings-modal-title" class="font-serif text-base sm:text-lg font-semibold text-[var(--fg-primary)]">Settings, Studio Voices &amp; Retention</h3>
+            <p class="text-[11px] text-[var(--fg-muted)]">Configure host voices, retention, schedule, and provider gateways</p>
           </div>
         </div>
-        <button type="button" data-tp-action="closeSettingsModal" aria-label="Close settings modal" class="text-[var(--fg-muted)] hover:text-white text-lg font-bold p-1">&times;</button>
+        <button type="button" data-tp-action="closeSettingsModal" aria-label="Close settings modal" class="bc-tbtn px-2.5">&times;</button>
       </div>
 
-      <div class="space-y-4 text-xs flex-1 min-h-0 overflow-y-auto">
+      <div class="space-y-4 text-xs flex-1 min-h-0 overflow-y-auto pr-1">
 
         <!-- Live Storage Stats & bytes_by_class -->
-        <div class="p-3.5 rounded-lg bg-[var(--bg-base)] border border-[var(--border-subtle)] space-y-2">
+        <div class="p-3.5 rounded-lg bg-[var(--bg-card)] border border-[var(--border-subtle)] space-y-2">
           <div class="flex items-center justify-between">
             <span class="text-[var(--fg-muted)] text-[11px] font-mono uppercase tracking-wider">Runtime Storage Usage</span>
             <span id="storage-stats-badge" class="font-mono tabular-nums theme-accent-text font-bold text-xs">Loading...</span>
           </div>
           <p id="storage-stats-detail" class="text-[11px] text-[var(--fg-primary)] tp-wrap">Calculating persistent volume usage...</p>
           <div id="storage-bytes-by-class" class="text-[10px] font-mono text-[var(--fg-muted)] tp-wrap"></div>
-          <div id="settings-lifecycle-status" class="text-[10px] font-mono text-amber-300 tp-wrap"></div>
+          <div id="settings-lifecycle-status" class="text-[10px] font-mono text-[var(--status-warn)] tp-wrap"></div>
           <div class="pt-1 flex justify-end">
-            <button type="button" data-tp-action="runStorageCleanup" id="btn-purge-storage" class="px-3 py-1.5 rounded-md bg-rose-500/20 hover:bg-rose-500/30 text-rose-300 border border-rose-500/30 text-[11px] font-semibold transition active:scale-95 flex items-center gap-1.5">
+            <button type="button" data-tp-action="runStorageCleanup" id="btn-purge-storage" class="bc-tbtn bc-tbtn-danger text-[11px]">
               <span>Purge Excess Episodes</span>
             </button>
+          </div>
+        </div>
+
+        <!-- Studio Host Voices (Gemini Studio TTS) -->
+        <div class="p-3.5 rounded-lg bg-[var(--bg-card)] border border-[var(--border-subtle)] space-y-2.5">
+          <div class="flex items-center justify-between">
+            <span class="font-bold text-[var(--fg-primary)]">Gemini Studio Host Voices</span>
+            <span class="text-[10px] font-mono text-[var(--fg-muted)]">Marcus &amp; Elena dual-host cast</span>
+          </div>
+          <div class="grid grid-cols-2 gap-2.5">
+            <div class="space-y-1">
+              <label for="setting-voice-male" class="font-semibold text-[var(--fg-secondary)] text-[11px]">Male Host Voice</label>
+              <select id="setting-voice-male" class="w-full bg-[var(--bg-base)] text-[var(--fg-primary)] text-xs rounded-lg px-2.5 py-2 border studio-control cursor-pointer">
+                <option value="Puck" selected>Puck</option>
+              </select>
+            </div>
+            <div class="space-y-1">
+              <label for="setting-voice-female" class="font-semibold text-[var(--fg-secondary)] text-[11px]">Female Host Voice</label>
+              <select id="setting-voice-female" class="w-full bg-[var(--bg-base)] text-[var(--fg-primary)] text-xs rounded-lg px-2.5 py-2 border studio-control cursor-pointer">
+                <option value="Kore" selected>Kore</option>
+              </select>
+            </div>
           </div>
         </div>
 
@@ -572,7 +692,7 @@
             <span>Episode Retention Limit</span>
             <span class="text-[10px] text-[var(--fg-muted)] font-mono">Applies at the next approved cleanup</span>
           </label>
-          <select id="setting-retention" class="w-full bg-[var(--bg-base)] text-[var(--fg-primary)] text-xs rounded-lg px-3 py-2.5 border studio-control focus:border-[var(--accent-1)] cursor-pointer">
+          <select id="setting-retention" class="w-full bg-[var(--bg-card)] text-[var(--fg-primary)] text-xs rounded-lg px-3 py-2.5 border studio-control cursor-pointer">
             <option value="">Choose a retention limit</option>
             <option value="7">Keep Latest 7 Episodes (1 Week)</option>
             <option value="14">Keep Latest 14 Episodes (2 Weeks - Recommended)</option>
@@ -582,16 +702,16 @@
           </select>
         </div>
 
-        <!-- Read-only Model Registry Status (TP40) -->
+        <!-- Model Registry Status (TP40) -->
         <div class="space-y-1.5">
           <label for="setting-model" class="font-semibold text-[var(--fg-primary)] text-xs flex items-center justify-between">
             <span>Named Chat Model</span>
             <span id="setting-model-status-label" class="text-[10px] text-[var(--fg-muted)] font-mono">Provider calls disabled pending approval</span>
           </label>
-          <select id="setting-model" disabled class="w-full bg-[var(--bg-base)] text-[var(--fg-primary)] text-xs rounded-lg px-3 py-2.5 border border-[var(--border-subtle)]">
+          <select id="setting-model" disabled class="w-full bg-[var(--bg-card)] text-[var(--fg-primary)] text-xs rounded-lg px-3 py-2.5 border border-[var(--border-subtle)]">
             <option value="gemini-3.6-flash" selected>Gemini 3.6 Flash (pending approval)</option>
           </select>
-          <div id="settings-model-registry" class="rounded-lg bg-[var(--bg-base)] border border-[var(--border-subtle)] p-2.5 text-[10px] font-mono text-[var(--fg-primary)] tp-wrap"></div>
+          <div id="settings-model-registry" class="rounded-lg bg-[var(--bg-card)] border border-[var(--border-subtle)] p-2.5 text-[10px] font-mono text-[var(--fg-primary)] tp-wrap"></div>
         </div>
 
         <!-- Daily Cron Schedule & Business Timezone -->
@@ -600,66 +720,82 @@
             <span>Daily Automated Ingestion Schedule (five-field cron)</span>
             <span class="text-[10px] text-[var(--fg-muted)] font-mono">Future triggers only</span>
           </label>
-          <input id="setting-cron" type="text" value="" placeholder="Enter a schedule, for example 0 7 * * *" class="w-full bg-[var(--bg-base)] text-[var(--fg-primary)] font-mono text-xs rounded-lg px-3 py-2.5 border studio-control focus:border-[var(--accent-1)] placeholder:text-slate-400">
+          <input id="setting-cron" type="text" value="" placeholder="Enter a schedule, for example 0 7 * * *" class="w-full bg-[var(--bg-card)] text-[var(--fg-primary)] font-mono text-xs rounded-lg px-3 py-2.5 border studio-control">
         </div>
 
         <div class="space-y-1.5">
           <label for="setting-timezone" class="font-semibold text-[var(--fg-primary)] text-xs">Business timezone (IANA)</label>
-          <input id="setting-timezone" type="text" value="" placeholder="Asia/Singapore" class="w-full bg-[var(--bg-base)] text-[var(--fg-primary)] font-mono text-xs rounded-lg px-3 py-2.5 border studio-control focus:border-[var(--accent-1)] placeholder:text-slate-400">
+          <input id="setting-timezone" type="text" value="" placeholder="Asia/Singapore" class="w-full bg-[var(--bg-card)] text-[var(--fg-primary)] font-mono text-xs rounded-lg px-3 py-2.5 border studio-control">
           <p id="settings-effective-schedule-status" class="text-[10px] font-mono text-[var(--fg-muted)] tp-wrap"></p>
         </div>
 
         <div id="setting-init-row" class="space-y-1.5 hidden">
           <label for="setting-initialization" class="font-semibold text-[var(--fg-primary)] text-xs">Initialize saved Settings</label>
-          <select id="setting-initialization" class="w-full bg-[var(--bg-base)] text-[var(--fg-primary)] text-xs rounded-lg px-3 py-2.5 border studio-control focus:border-[var(--accent-1)]">
+          <select id="setting-initialization" class="w-full bg-[var(--bg-card)] text-[var(--fg-primary)] text-xs rounded-lg px-3 py-2.5 border studio-control">
             <option value="">Choose how to initialize</option>
             <option value="fresh">New installation</option>
             <option value="migrate">Use retained installation data</option>
           </select>
         </div>
 
-        <!-- Settings -> Providers (TP40: Gemini / OpenRouter + Key Rotation, zero secret readback) -->
-        <div id="settings-providers-section" class="p-3.5 rounded-lg bg-[var(--bg-base)] border border-[var(--border-subtle)] space-y-3">
+        <!-- Settings -> Providers (Keygate Zero-Secret Mode + Legacy Managed Keys) -->
+        <div id="settings-providers-section" class="p-3.5 rounded-lg bg-[var(--bg-card)] border border-[var(--border-subtle)] space-y-3">
           <div class="flex items-center justify-between">
             <h4 class="font-bold text-[var(--fg-primary)] text-xs">Settings &rarr; Providers</h4>
-            <span class="text-[10px] font-mono text-[var(--fg-muted)]">Encrypted server-side; never read back</span>
+            <span id="providers-mode-caption" class="text-[10px] font-mono text-[var(--fg-muted)]">Encrypted server-side; never read back</span>
           </div>
 
-          <div class="space-y-1.5 border-t border-[var(--border-subtle)] pt-2">
-            <div class="flex items-center justify-between">
-              <span class="font-semibold text-[var(--fg-primary)]">Gemini</span>
-              <span id="provider-gemini-status" class="font-mono text-[10px] theme-accent-text">unconfigured</span>
+          <!-- Managed by llm-keygate (Zero-Secret Mode) Card -->
+          <div id="keygate-managed-card" class="hidden tp-status-box space-y-2.5" data-tone="ok">
+            <div class="flex items-center justify-between gap-2">
+              <span class="font-bold text-xs">Managed by llm-keygate (Zero-Secret Mode)</span>
+              <span class="font-mono text-[10px] uppercase">Active</span>
             </div>
-            <label for="provider-gemini-key-input" class="sr-only">New Gemini API key</label>
-            <input id="provider-gemini-key-input" type="password" autocomplete="off" aria-label="New Gemini API key" placeholder="Enter new Gemini API key (never persisted in browser)" class="w-full bg-[var(--bg-card)] text-[var(--fg-primary)] font-mono text-[11px] rounded-lg px-2.5 py-1.5 border studio-control focus:border-[var(--accent-1)] placeholder:text-slate-400">
-            <div class="flex flex-wrap gap-1.5">
-              <button type="button" id="provider-gemini-save-btn" class="px-2.5 py-1 rounded-md bg-cyan-500/20 text-cyan-300 border border-cyan-500/30 text-[10px] font-semibold">Save Managed Key</button>
-              <button type="button" id="provider-gemini-env-btn" class="px-2.5 py-1 rounded-md bg-[var(--bg-card)] text-[var(--fg-primary)] border studio-control text-[10px] font-semibold">Use Environment Key</button>
-              <button type="button" id="provider-gemini-test-btn" class="px-2.5 py-1 rounded-md bg-emerald-500/15 text-emerald-300 border border-emerald-500/30 text-[10px] font-semibold">Test Connection</button>
-              <button type="button" id="provider-gemini-disable-btn" class="px-2.5 py-1 rounded-md bg-rose-500/20 text-rose-300 border border-rose-500/30 text-[10px] font-semibold">Disable</button>
-            </div>
-          </div>
-
-          <div class="space-y-1.5 border-t border-[var(--border-subtle)] pt-2">
-            <div class="flex items-center justify-between">
-              <span class="font-semibold text-[var(--fg-primary)]">OpenRouter</span>
-              <span id="provider-openrouter-status" class="font-mono text-[10px] theme-accent-text">unconfigured</span>
-            </div>
-            <label for="provider-openrouter-key-input" class="sr-only">New OpenRouter API key</label>
-            <input id="provider-openrouter-key-input" type="password" autocomplete="off" aria-label="New OpenRouter API key" placeholder="Enter new OpenRouter API key (never persisted in browser)" class="w-full bg-[var(--bg-card)] text-[var(--fg-primary)] font-mono text-[11px] rounded-lg px-2.5 py-1.5 border studio-control focus:border-[var(--accent-1)] placeholder:text-slate-400">
-            <div class="flex flex-wrap gap-1.5">
-              <button type="button" id="provider-openrouter-save-btn" class="px-2.5 py-1 rounded-md bg-cyan-500/20 text-cyan-300 border border-cyan-500/30 text-[10px] font-semibold">Save Managed Key</button>
-              <button type="button" id="provider-openrouter-env-btn" class="px-2.5 py-1 rounded-md bg-[var(--bg-card)] text-[var(--fg-primary)] border studio-control text-[10px] font-semibold">Use Environment Key</button>
-              <button type="button" id="provider-openrouter-test-btn" class="px-2.5 py-1 rounded-md bg-emerald-500/15 text-emerald-300 border border-emerald-500/30 text-[10px] font-semibold">Test Connection</button>
-              <button type="button" id="provider-openrouter-disable-btn" class="px-2.5 py-1 rounded-md bg-rose-500/20 text-rose-300 border border-rose-500/30 text-[10px] font-semibold">Disable</button>
+            <p class="text-[11px] text-[var(--fg-secondary)] tp-wrap">Provider credentials stay isolated inside the host keygate daemon. Browser and application containers store zero plaintext API keys.</p>
+            <div class="flex flex-wrap items-center gap-2">
+              <button type="button" id="keygate-gemini-test-btn" class="bc-tbtn bc-tbtn-ok text-[10.5px] py-1 px-2.5">Test Connection (Gemini)</button>
+              <button type="button" id="keygate-openrouter-test-btn" class="bc-tbtn text-[10.5px] py-1 px-2.5">Test Connection (OpenRouter)</button>
             </div>
           </div>
 
-          <div class="space-y-1.5 border-t border-[var(--border-subtle)] pt-2">
-            <div class="flex items-center gap-2">
-              <label for="provider-rotate-key-version" class="sr-only">Optional new protection key version</label>
-              <input id="provider-rotate-key-version" type="text" aria-label="Optional new protection key version" placeholder="Optional new key_version (e.g. kv-2)" class="flex-1 bg-[var(--bg-card)] text-[var(--fg-primary)] font-mono text-[11px] rounded-lg px-2.5 py-1.5 border studio-control focus:border-[var(--accent-1)] placeholder:text-slate-400">
-              <button type="button" id="provider-rotate-key-btn" class="px-2.5 py-1.5 rounded-md bg-amber-500/20 text-amber-300 border border-amber-500/30 text-[10px] font-semibold">Rotate Protection Key</button>
+          <!-- Standard Provider Key Controls (hidden automatically when keygate_managed === true) -->
+          <div id="legacy-provider-keys-container" class="space-y-3">
+            <div class="space-y-1.5 border-t border-[var(--border-subtle)] pt-2">
+              <div class="flex items-center justify-between">
+                <span class="font-semibold text-[var(--fg-primary)]">Gemini</span>
+                <span id="provider-gemini-status" class="font-mono text-[10px] theme-accent-text">unconfigured</span>
+              </div>
+              <label for="provider-gemini-key-input" class="sr-only">New Gemini API key</label>
+              <input id="provider-gemini-key-input" type="password" autocomplete="off" aria-label="New Gemini API key" placeholder="Enter new Gemini API key (never persisted in browser)" class="w-full bg-[var(--bg-base)] text-[var(--fg-primary)] font-mono text-[11px] rounded-lg px-2.5 py-1.5 border studio-control">
+              <div class="flex flex-wrap gap-1.5">
+                <button type="button" id="provider-gemini-save-btn" class="bc-tbtn bc-tbtn-accent text-[10.5px] py-1 px-2.5">Save Managed Key</button>
+                <button type="button" id="provider-gemini-env-btn" class="bc-tbtn text-[10.5px] py-1 px-2.5">Use Environment Key</button>
+                <button type="button" id="provider-gemini-test-btn" class="bc-tbtn bc-tbtn-ok text-[10.5px] py-1 px-2.5">Test Connection</button>
+                <button type="button" id="provider-gemini-disable-btn" class="bc-tbtn bc-tbtn-danger text-[10.5px] py-1 px-2.5">Disable</button>
+              </div>
+            </div>
+
+            <div class="space-y-1.5 border-t border-[var(--border-subtle)] pt-2">
+              <div class="flex items-center justify-between">
+                <span class="font-semibold text-[var(--fg-primary)]">OpenRouter</span>
+                <span id="provider-openrouter-status" class="font-mono text-[10px] theme-accent-text">unconfigured</span>
+              </div>
+              <label for="provider-openrouter-key-input" class="sr-only">New OpenRouter API key</label>
+              <input id="provider-openrouter-key-input" type="password" autocomplete="off" aria-label="New OpenRouter API key" placeholder="Enter new OpenRouter API key (never persisted in browser)" class="w-full bg-[var(--bg-base)] text-[var(--fg-primary)] font-mono text-[11px] rounded-lg px-2.5 py-1.5 border studio-control">
+              <div class="flex flex-wrap gap-1.5">
+                <button type="button" id="provider-openrouter-save-btn" class="bc-tbtn bc-tbtn-accent text-[10.5px] py-1 px-2.5">Save Managed Key</button>
+                <button type="button" id="provider-openrouter-env-btn" class="bc-tbtn text-[10.5px] py-1 px-2.5">Use Environment Key</button>
+                <button type="button" id="provider-openrouter-test-btn" class="bc-tbtn bc-tbtn-ok text-[10.5px] py-1 px-2.5">Test Connection</button>
+                <button type="button" id="provider-openrouter-disable-btn" class="bc-tbtn bc-tbtn-danger text-[10.5px] py-1 px-2.5">Disable</button>
+              </div>
+            </div>
+
+            <div class="space-y-1.5 border-t border-[var(--border-subtle)] pt-2">
+              <div class="flex items-center gap-2">
+                <label for="provider-rotate-key-version" class="sr-only">Optional new protection key version</label>
+                <input id="provider-rotate-key-version" type="text" aria-label="Optional new protection key version" placeholder="Optional new key_version (e.g. kv-2)" class="flex-1 bg-[var(--bg-base)] text-[var(--fg-primary)] font-mono text-[11px] rounded-lg px-2.5 py-1.5 border studio-control">
+                <button type="button" id="provider-rotate-key-btn" class="bc-tbtn bc-tbtn-warn text-[10.5px] py-1.5 px-2.5">Rotate Protection Key</button>
+              </div>
             </div>
           </div>
 
@@ -667,31 +803,31 @@
         </div>
       </div>
 
-      <!-- Action Buttons (pinned outside scroll container to prevent clipping) -->
+      <!-- Action Buttons -->
       <div class="pt-3 border-t border-[var(--border-subtle)] flex-shrink-0 space-y-2">
-        <p id="settings-status-msg" role="status" class="text-[11px] font-mono text-emerald-400 tp-wrap w-full"></p>
+        <p id="settings-status-msg" role="status" class="text-[11px] font-mono bc-sage-text tp-wrap w-full"></p>
         <div class="flex flex-wrap items-center justify-between gap-2">
-          <button type="button" data-tp-action="resetPipelineState" id="btn-reset-pipeline" class="px-3 py-1.5 rounded-lg bg-[var(--bg-card)] hover:bg-[var(--bg-card-hover)] text-[var(--fg-muted)] hover:text-white border studio-control text-[11px] font-semibold transition active:scale-95 flex-shrink-0 whitespace-nowrap">Reset Ingestion Lock</button>
-          <button type="button" data-tp-action="saveSettings" id="btn-save-settings" class="px-4 py-2 rounded-lg theme-accent-btn font-bold text-xs active:scale-95 transition flex-shrink-0 whitespace-nowrap">Save Settings</button>
+          <button type="button" data-tp-action="resetPipelineState" id="btn-reset-pipeline" class="bc-tbtn text-[11px]">Reset Ingestion Lock</button>
+          <button type="button" data-tp-action="saveSettings" id="btn-save-settings" class="bc-tbtn bc-tbtn-solid px-4 py-2 font-bold text-xs">Save Settings</button>
         </div>
       </div>
     </div>
   </div>
 
-  <!-- IN-APP ARTICLE READER MODAL (PR 2: ad-free, CSP-safe saved article reader) -->
-  <div id="article-reader-modal" role="dialog" aria-modal="true" aria-labelledby="article-reader-title" class="fixed inset-0 bg-black/80 backdrop-blur-[2px] z-50 hidden flex items-center justify-center p-4">
-    <div class="glass-panel rounded-xl border studio-control bg-[var(--bg-panel)] max-w-2xl w-full p-5 sm:p-6 shadow-2xl relative animate-fade-in max-h-[88vh] flex flex-col gap-3">
+  <!-- IN-APP ARTICLE READER MODAL (65ch Readwise-grade saved article reader) -->
+  <div id="article-reader-modal" role="dialog" aria-modal="true" aria-labelledby="article-reader-title" class="fixed inset-0 tp-modal-backdrop z-50 hidden flex items-center justify-center p-4">
+    <div class="glass-panel rounded-xl border studio-control max-w-2xl w-full p-5 sm:p-6 relative animate-fade-in max-h-[88vh] flex flex-col gap-3">
       <div class="flex items-start justify-between gap-3 border-b border-[var(--border-subtle)] pb-3 flex-shrink-0">
         <div class="min-w-0 space-y-1">
-          <h3 id="article-reader-title" class="text-sm sm:text-base font-bold text-[var(--fg-primary)] tp-wrap">Article Reader</h3>
+          <h3 id="article-reader-title" class="font-serif text-lg sm:text-xl font-semibold text-[var(--fg-primary)] tp-wrap">Article Reader</h3>
           <p id="article-reader-meta" class="text-[11px] font-mono text-[var(--fg-muted)] tp-wrap"></p>
         </div>
         <div class="flex items-center gap-2 flex-shrink-0">
-          <a id="article-reader-link" href="#" target="_blank" rel="noopener noreferrer" class="hidden px-2.5 py-1 rounded-md bg-[var(--bg-card)] hover:bg-[var(--bg-card-hover)] theme-accent-text border studio-control text-[11px] font-semibold whitespace-nowrap">Open Original Site</a>
-          <button type="button" id="article-reader-close-btn" aria-label="Close article reader" class="text-[var(--fg-muted)] hover:text-white text-lg font-bold p-1">&times;</button>
+          <a id="article-reader-link" href="#" target="_blank" rel="noopener noreferrer" class="hidden bc-tbtn bc-tbtn-accent text-[11px]">Source &#8599;</a>
+          <button type="button" id="article-reader-close-btn" aria-label="Close article reader" class="bc-tbtn px-2.5">&times;</button>
         </div>
       </div>
-      <div id="article-reader-body" class="flex-1 min-h-0 overflow-y-auto space-y-3 text-xs sm:text-sm text-[var(--fg-primary)] leading-relaxed pr-1"></div>
+      <div id="article-reader-body" class="flex-1 min-h-0 overflow-y-auto space-y-3.5 text-[14px] text-[var(--fg-primary)] leading-[1.68] pr-1 tp-measure-65"></div>
     </div>
   </div>
 

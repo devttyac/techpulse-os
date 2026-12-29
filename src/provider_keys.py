@@ -12,16 +12,23 @@ import stat
 from typing import Mapping, Optional
 from urllib.parse import urlsplit
 
-from cryptography.exceptions import InvalidTag
-from cryptography.hazmat.primitives.ciphers.aead import AESGCM
-
 from src.auth.crypto import (
+    MFA_KEY_FILE_ENV_VAR,
     _HEX_64_RE,
     _STD_B64_RE,
     _URLSAFE_B64_RE,
     constant_time_equals,
+    read_secret_file_strict,
 )
 from src.state_store import StateStore, StoreIntegrityError
+
+
+def _get_aesgcm():
+    """Lazily import cryptography AESGCM primitives so stdlib preflight/healthcheck run on bare Python."""
+    from cryptography.exceptions import InvalidTag
+    from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+
+    return AESGCM, InvalidTag
 
 
 ENVELOPE_VERSION = 1
@@ -37,17 +44,36 @@ PROVIDER_KEY_VERSION_NEXT_ENV_VAR = "TECHPULSE_PROVIDER_KEY_VERSION_NEXT"
 MFA_KEY_ENV_VAR = "TECHPULSE_MFA_ENCRYPTION_KEY"
 
 KEYGATE_ENABLED_ENV_VAR = "TECHPULSE_LLM_KEYGATE_ENABLED"
+KEYGATE_MANAGED_ALIAS_ENV_VAR = "TECHPULSE_KEYGATE_MANAGED"
 KEYGATE_PROVIDER_URL_ENV_VARS = {
     "gemini": "TECHPULSE_LLM_KEYGATE_GEMINI_URL",
     "openrouter": "TECHPULSE_LLM_KEYGATE_OPENROUTER_URL",
 }
+KEYGATE_PROVIDER_URL_ALIAS_ENV_VARS = {
+    "gemini": "TECHPULSE_GEMINI_KEYGATE_URL",
+    "openrouter": "TECHPULSE_OPENROUTER_KEYGATE_URL",
+}
+KEYGATE_GEMINI_BASE_URL_ENV_VAR = "TECHPULSE_GEMINI_KEYGATE_BASE_URL"
 KEYGATE_CALLER_TOKEN_FILE_ENV_VAR = "TECHPULSE_LLM_KEYGATE_CALLER_TOKEN_FILE"
+KEYGATE_CALLER_TOKEN_FILE_ALIAS_ENV_VAR = "TECHPULSE_KEYGATE_CALLER_TOKEN_FILE"
 KEYGATE_ENV_NAMES = (
     KEYGATE_ENABLED_ENV_VAR,
     KEYGATE_PROVIDER_URL_ENV_VARS["gemini"],
     KEYGATE_PROVIDER_URL_ENV_VARS["openrouter"],
     KEYGATE_CALLER_TOKEN_FILE_ENV_VAR,
 )
+KEYGATE_ALIAS_ENV_NAMES = (
+    KEYGATE_MANAGED_ALIAS_ENV_VAR,
+    KEYGATE_PROVIDER_URL_ALIAS_ENV_VARS["gemini"],
+    KEYGATE_PROVIDER_URL_ALIAS_ENV_VARS["openrouter"],
+    KEYGATE_GEMINI_BASE_URL_ENV_VAR,
+    KEYGATE_CALLER_TOKEN_FILE_ALIAS_ENV_VAR,
+)
+_GEMINI_MODEL_ROUTE_SLUGS = {
+    "gemini-3.6-flash": "gemini-3.6-flash",
+    "gemini-2.5-flash": "gemini-2.5-flash",
+    "gemini-2.5-pro": "gemini-2.5-pro",
+}
 KEYGATE_MAX_CALLER_TOKEN_BYTES = 4096
 KEYGATE_MIN_CALLER_TOKEN_LEN = 32
 _KEYGATE_ALLOWED_HOSTS = frozenset({"127.0.0.1"})
@@ -141,8 +167,15 @@ def validate_provider_api_key(api_key: str) -> str:
 
 
 def parse_keygate_enabled(environ: Mapping[str, str]) -> bool:
-    """Strictly parse TECHPULSE_LLM_KEYGATE_ENABLED without silent fallback."""
-    raw = environ.get(KEYGATE_ENABLED_ENV_VAR, "")
+    """Strictly parse TECHPULSE_LLM_KEYGATE_ENABLED (or TECHPULSE_KEYGATE_MANAGED) without silent fallback."""
+    if KEYGATE_ENABLED_ENV_VAR in environ and environ.get(KEYGATE_ENABLED_ENV_VAR, "") != "":
+        raw = environ.get(KEYGATE_ENABLED_ENV_VAR, "")
+    elif KEYGATE_MANAGED_ALIAS_ENV_VAR in environ and environ.get(KEYGATE_MANAGED_ALIAS_ENV_VAR, "") != "":
+        raw = environ.get(KEYGATE_MANAGED_ALIAS_ENV_VAR, "")
+    else:
+        raw = environ.get(KEYGATE_ENABLED_ENV_VAR, "")
+        if raw == "" and KEYGATE_MANAGED_ALIAS_ENV_VAR in environ:
+            raw = environ.get(KEYGATE_MANAGED_ALIAS_ENV_VAR, "")
     if type(raw) is not str:
         raise ValueError("invalid_keygate_flag")
     normalized = raw.strip().lower()
@@ -151,6 +184,105 @@ def parse_keygate_enabled(environ: Mapping[str, str]) -> bool:
     if normalized in _KEYGATE_TRUE_VALUES:
         return True
     raise ValueError("invalid_keygate_flag")
+
+
+def _has_explicit_keygate_disable(environ: Mapping[str, str]) -> bool:
+    for var_name in (KEYGATE_ENABLED_ENV_VAR, KEYGATE_MANAGED_ALIAS_ENV_VAR):
+        raw = environ.get(var_name)
+        if type(raw) is str and raw.strip().lower() in ("0", "false"):
+            return True
+    return False
+
+
+def get_configured_keygate_url(provider: str, environ: Mapping[str, str]) -> Optional[str]:
+    """Return raw configured keygate URL for provider across canonical + shorthand env vars."""
+    if provider not in ALLOWED_PROVIDERS:
+        raise ValueError("unsupported_provider")
+    primary = environ.get(KEYGATE_PROVIDER_URL_ENV_VARS[provider])
+    if primary is not None and primary != "":
+        return primary
+    alias = environ.get(KEYGATE_PROVIDER_URL_ALIAS_ENV_VARS[provider])
+    if alias is not None and alias != "":
+        return alias
+    if provider == "gemini":
+        base = environ.get(KEYGATE_GEMINI_BASE_URL_ENV_VAR)
+        if type(base) is str and base.strip():
+            cleaned = base.strip().rstrip("/")
+            if cleaned.endswith("/v1/techpulse"):
+                return f"{cleaned}/gemini-stream?alt=sse"
+            if cleaned.endswith("/v1"):
+                return f"{cleaned}/techpulse/gemini-stream?alt=sse"
+            return f"{cleaned}/v1/techpulse/gemini-stream?alt=sse"
+    return primary if primary is not None else alias
+
+
+def get_configured_keygate_token_path(environ: Mapping[str, str]) -> Optional[str]:
+    """Return raw configured caller token path across canonical + shorthand env vars."""
+    primary = environ.get(KEYGATE_CALLER_TOKEN_FILE_ENV_VAR)
+    if primary is not None and primary != "":
+        return primary
+    alias = environ.get(KEYGATE_CALLER_TOKEN_FILE_ALIAS_ENV_VAR)
+    if alias is not None and alias != "":
+        return alias
+    return primary if primary is not None else alias
+
+
+def is_keygate_mode_enabled(
+    environ: Optional[Mapping[str, str]] = None,
+    *,
+    provider: Optional[str] = None,
+) -> bool:
+    """Return True when llm-keygate mode is active globally or via shorthand URL env vars."""
+    env = os.environ if environ is None else environ
+    try:
+        if parse_keygate_enabled(env):
+            if provider is None:
+                return True
+            raw_url = get_configured_keygate_url(provider, env)
+            return bool(type(raw_url) is str and raw_url.strip()) or not bool(
+                str(env.get(PROVIDER_ENV_VARS[provider], "") or "").strip()
+            )
+    except ValueError:
+        return True
+    if _has_explicit_keygate_disable(env):
+        return False
+    providers = (provider,) if provider in ALLOWED_PROVIDERS else ("gemini", "openrouter")
+    for prov in providers:
+        raw_url = get_configured_keygate_url(prov, env)
+        if type(raw_url) is str and raw_url != "":
+            return True
+    return False
+
+
+def is_provider_keygate_managed(
+    provider: Optional[str] = None,
+    *,
+    environ: Optional[Mapping[str, str]] = None,
+) -> bool:
+    """Return True when keygate manages credentials (globally or for the specified provider)."""
+    env = os.environ if environ is None else environ
+    try:
+        flag_on = parse_keygate_enabled(env)
+    except ValueError:
+        return True
+    if _has_explicit_keygate_disable(env):
+        return False
+    if provider is not None:
+        if provider not in ALLOWED_PROVIDERS:
+            raise ValueError("unsupported_provider")
+        raw_url = get_configured_keygate_url(provider, env)
+        if type(raw_url) is str and raw_url.strip():
+            return True
+        return flag_on and any(
+            bool(type(get_configured_keygate_url(p, env)) is str and str(get_configured_keygate_url(p, env)).strip())
+            for p in ALLOWED_PROVIDERS
+        )
+    if flag_on:
+        return True
+    return any(
+        bool(type(get_configured_keygate_url(p, env)) is str and str(get_configured_keygate_url(p, env)).strip())
+        for p in ALLOWED_PROVIDERS
+    )
 
 
 def validate_keygate_url(raw_url: object, *, provider: str) -> str:
@@ -200,7 +332,7 @@ def validate_keygate_url(raw_url: object, *, provider: str) -> str:
 
     query = parsed.query
     if provider == "gemini":
-        if query != "alt=sse":
+        if query not in ("alt=sse", ""):
             raise ValueError("invalid_keygate_url")
     elif query != "":
         raise ValueError("invalid_keygate_url")
@@ -209,6 +341,66 @@ def validate_keygate_url(raw_url: object, *, provider: str) -> str:
     if raw_url != canonical:
         raise ValueError("invalid_keygate_url")
     return canonical
+
+
+def resolve_keygate_generate_url(
+    provider: str,
+    *,
+    model: Optional[str] = None,
+    endpoint_override: Optional[str] = None,
+    environ: Optional[Mapping[str, str]] = None,
+) -> str:
+    """Derive and validate the non-SSE POST generation URL on llm-keygate for provider/model."""
+    if provider not in ALLOWED_PROVIDERS:
+        raise ValueError("unsupported_provider")
+    env = os.environ if environ is None else environ
+    seed_url = endpoint_override if endpoint_override else get_configured_keygate_url(provider, env)
+    if not isinstance(seed_url, str) or not seed_url.strip():
+        raise ValueError("keygate_url_missing")
+    validated = validate_keygate_url(seed_url, provider=provider)
+    parsed = urlsplit(validated)
+    origin = f"http://{parsed.netloc}"
+    path = parsed.path
+
+    if provider == "gemini":
+        slug = _GEMINI_MODEL_ROUTE_SLUGS.get(str(model or "").strip(), "gemini-3.6-flash")
+        if path.startswith("/v1/techpulse/"):
+            candidate = f"{origin}/v1/techpulse/{slug}"
+        elif parsed.query == "alt=sse":
+            if path.endswith("-stream"):
+                candidate = f"{origin}{path[:-len('-stream')]}"
+            elif ":streamGenerateContent" in path:
+                candidate = f"{origin}{path.replace(':streamGenerateContent', ':generateContent')}"
+            else:
+                candidate = f"{origin}/v1/techpulse/{slug}"
+        else:
+            candidate = f"{origin}{path}"
+        return validate_keygate_url(candidate, provider="gemini")
+
+    # OpenRouter non-SSE route derivation
+    if path == "/v1/techpulse/openrouter":
+        candidate = f"{origin}/v1/techpulse/openrouter-generate"
+    elif path.startswith("/v1/techpulse/"):
+        candidate = f"{origin}/v1/techpulse/openrouter-generate"
+    else:
+        candidate = f"{origin}{path}"
+    return validate_keygate_url(candidate, provider="openrouter")
+
+
+def resolve_keygate_interactions_url(
+    *,
+    endpoint_override: Optional[str] = None,
+    environ: Optional[Mapping[str, str]] = None,
+) -> str:
+    """Derive and validate the Gemini Interactions API TTS route URL on llm-keygate."""
+    env = os.environ if environ is None else environ
+    seed_url = endpoint_override if endpoint_override else get_configured_keygate_url("gemini", env)
+    if not isinstance(seed_url, str) or not seed_url.strip():
+        raise ValueError("keygate_url_missing")
+    validated = validate_keygate_url(seed_url, provider="gemini")
+    parsed = urlsplit(validated)
+    candidate = f"http://{parsed.netloc}/v1/techpulse/gemini-interactions"
+    return validate_keygate_url(candidate, provider="gemini")
 
 
 def validate_keygate_caller_token(token: object) -> str:
@@ -348,11 +540,17 @@ def _resolve_keygate_credential(
             reason=str(exc),
             api_key=None,
         )
-    if not enabled:
+
+    raw_url = get_configured_keygate_url(provider, env)
+    implicit_url_active = (
+        not enabled
+        and not _has_explicit_keygate_disable(env)
+        and raw_url is not None
+        and raw_url != ""
+    )
+    if not enabled and not implicit_url_active:
         return None
 
-    url_env_var = KEYGATE_PROVIDER_URL_ENV_VARS[provider]
-    raw_url = env.get(url_env_var)
     if raw_url is None or raw_url == "":
         raw_env_key = env.get(PROVIDER_ENV_VARS[provider], "")
         if type(raw_env_key) is str and raw_env_key.strip():
@@ -382,7 +580,7 @@ def _resolve_keygate_credential(
             api_key=None,
         )
 
-    raw_token_path = env.get(KEYGATE_CALLER_TOKEN_FILE_ENV_VAR)
+    raw_token_path = get_configured_keygate_token_path(env)
     if not isinstance(raw_token_path, str) or not raw_token_path.strip():
         return ResolvedProviderCredential(
             provider=provider,
@@ -491,20 +689,31 @@ def _assert_distinct_from_mfa_key(
     *,
     env_name: str,
 ) -> None:
-    raw_mfa = environ.get(MFA_KEY_ENV_VAR, "")
-    if type(raw_mfa) is str and raw_mfa.strip():
-        if raw_candidate is not None and constant_time_equals(raw_candidate.strip(), raw_mfa.strip()):
+    raw_mfa_candidates: list[tuple[str, str]] = []
+    raw_mfa_env = environ.get(MFA_KEY_ENV_VAR, "")
+    if type(raw_mfa_env) is str and raw_mfa_env.strip():
+        raw_mfa_candidates.append((MFA_KEY_ENV_VAR, raw_mfa_env.strip()))
+    raw_mfa_file = environ.get(MFA_KEY_FILE_ENV_VAR, "")
+    if type(raw_mfa_file) is str and raw_mfa_file.strip():
+        try:
+            raw_mfa_candidates.append(
+                (MFA_KEY_FILE_ENV_VAR, read_secret_file_strict(raw_mfa_file, env_name=MFA_KEY_FILE_ENV_VAR))
+            )
+        except ValueError:
+            pass
+    for mfa_label, raw_mfa in raw_mfa_candidates:
+        if raw_candidate is not None and constant_time_equals(raw_candidate.strip(), raw_mfa):
             raise ProviderKeyError(
-                f"{env_name} must be strictly distinct from {MFA_KEY_ENV_VAR}",
+                f"{env_name} must be strictly distinct from {mfa_label}",
                 reason="key_separation_violation",
             )
         try:
-            mfa_key = decode_aes256_key(raw_mfa, env_name=MFA_KEY_ENV_VAR)
+            mfa_key = decode_aes256_key(raw_mfa, env_name=mfa_label)
         except ProviderKeyError:
             mfa_key = None
         if mfa_key is not None and constant_time_equals(candidate_key, mfa_key):
             raise ProviderKeyError(
-                f"{env_name} must be strictly distinct from {MFA_KEY_ENV_VAR}",
+                f"{env_name} must be strictly distinct from {mfa_label}",
                 reason="key_separation_violation",
             )
 
@@ -613,6 +822,7 @@ def encrypt_provider_key(
     if type(version) is not int or version != ENVELOPE_VERSION:
         raise ValueError("unsupported envelope version")
     cleaned = validate_provider_api_key(api_key)
+    aesgcm_cls, _ = _get_aesgcm()
     nonce = os.urandom(12)
     aad = build_provider_key_aad(
         provider=provider,
@@ -620,7 +830,7 @@ def encrypt_provider_key(
         version=version,
         key_version=key_version,
     )
-    ciphertext = AESGCM(key).encrypt(nonce, cleaned.encode("utf-8"), aad)
+    ciphertext = aesgcm_cls(key).encrypt(nonce, cleaned.encode("utf-8"), aad)
     return {
         "v": version,
         "alg": "AES-256-GCM",
@@ -673,6 +883,7 @@ def decrypt_provider_key(
     if len(nonce) != 12 or len(ciphertext) < 17:
         raise ProviderKeyCryptoError("provider key envelope length is invalid")
 
+    aesgcm_cls, invalid_tag_cls = _get_aesgcm()
     aad = build_provider_key_aad(
         provider=provider,
         record_id=record_id,
@@ -680,8 +891,8 @@ def decrypt_provider_key(
         key_version=key_version,
     )
     try:
-        plaintext = AESGCM(key).decrypt(nonce, ciphertext, aad).decode("utf-8")
-    except (InvalidTag, UnicodeDecodeError) as exc:
+        plaintext = aesgcm_cls(key).decrypt(nonce, ciphertext, aad).decode("utf-8")
+    except (invalid_tag_cls, UnicodeDecodeError) as exc:
         raise ProviderKeyCryptoError("provider key envelope authentication failed") from exc
     try:
         return validate_provider_api_key(plaintext)

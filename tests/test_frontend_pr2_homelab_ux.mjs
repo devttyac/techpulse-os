@@ -286,8 +286,8 @@ test('PR 2 settings.js enables curated homelab dropdown, sage badge, and Test Co
   assert.equal(els.get('setting-model').disabled, false);
   assert.equal(els.get('setting-model').children.length, 3);
   assert.equal(els.get('setting-model-status-label').textContent, 'Active (homelab opt-in)');
-  assert.ok(els.get('provider-gemini-status').className.includes('text-[var(--sage)]'));
-  assert.ok(els.get('provider-openrouter-status').className.includes('text-rose-300'));
+  assert.ok(els.get('provider-gemini-status').className.includes('text-[var(--status-ok)]'));
+  assert.ok(els.get('provider-openrouter-status').className.includes('text-[var(--status-err)]'));
 
   const testBtn = makeEl('provider-gemini-test-btn', 'button');
   els.set('provider-gemini-test-btn', testBtn);
@@ -429,7 +429,7 @@ test('PR 2 briefings.js openArticleReader ignores stale responses and resets uns
 test('PR 2 settings.js resets statusEl class to rose when provider info is missing', async () => {
   const code = fs.readFileSync(path.join(REPO_ROOT, 'static', 'js', 'settings.js'), 'utf8');
   const gemStatus = makeEl('provider-gemini-status');
-  gemStatus.className = 'font-mono text-[10px] text-[var(--sage)]';
+  gemStatus.className = 'font-mono text-[10px] text-[var(--status-ok)]';
   const els = new Map([
     ['provider-gemini-status', gemStatus],
     ['setting-model', makeEl('setting-model', 'select')],
@@ -466,8 +466,8 @@ test('PR 2 settings.js resets statusEl class to rose when provider info is missi
   vm.runInNewContext(code, ctx, { filename: 'settings.js' });
   await ctx.TechPulse.settings.loadSettings();
   assert.equal(gemStatus.textContent, 'unconfigured (missing)');
-  assert.ok(gemStatus.className.includes('text-rose-300'));
-  assert.ok(!gemStatus.className.includes('sage'));
+  assert.ok(gemStatus.className.includes('text-[var(--status-err)]'));
+  assert.ok(!gemStatus.className.includes('status-ok'));
 });
 
 test('PR 2 briefings.js legacy renderSyncedBriefing shows takeaways and remaining chapter feed safely', () => {
