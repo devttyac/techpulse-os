@@ -184,6 +184,7 @@ def _load_validated_units(
     record: dict[str, Any],
     *,
     acquire_leases: bool = True,
+    environ: Any = None,
 ) -> tuple[
     list[SourceUnit],
     dict[tuple[str, str], SourceUnit],
@@ -238,7 +239,7 @@ def _load_validated_units(
                     ) from exc
                 leases.append(lease_id)
             try:
-                unit = evidence.read(version_id)
+                unit = evidence.read(version_id, environ=environ)
                 validated = validate_source_unit(unit)
             except (EvidenceUnavailable, StoreIntegrityError, ValueError, TypeError, AttributeError) as exc:
                 raise EpisodeProjectionError(
@@ -1471,7 +1472,12 @@ def project_managed_episode(state_root: str | Path, episode_id: str) -> dict[str
         }
 
 
-def read_episode_chat_history(state_root: str | Path, episode_id: str) -> tuple[dict[str, Any], bool]:
+def read_episode_chat_history(
+    state_root: str | Path,
+    episode_id: str,
+    *,
+    environ: Any = None,
+) -> tuple[dict[str, Any], bool]:
     """Read non-secret chat attempts, completed turns, and ordered events for one episode."""
     if not _EPISODE_ID_RE.fullmatch(episode_id):
         raise EpisodeProjectionError(404, "unknown_episode", "Episode not found")
@@ -1490,7 +1496,11 @@ def read_episode_chat_history(state_root: str | Path, episode_id: str) -> tuple[
         passages_by_key: dict[tuple[str, str, str], Passage] = {}
         if record is not None:
             _, units_by_key, passages_by_key = _load_validated_units(
-                store, episode_id, record, acquire_leases=False
+                store,
+                episode_id,
+                record,
+                acquire_leases=False,
+                environ=environ,
             )
 
         try:
@@ -1604,6 +1614,112 @@ def read_episode_chat_history(state_root: str | Path, episode_id: str) -> tuple[
                 "terminal_at_utc": row.get("terminal_at_utc"),
             })
 
+        from src.acquisition.homelab_fetch import is_homelab_general_fetch_enabled
+        from src.chat.runtime import read_homelab_chat_turns_with_status
+
+        env = environ if environ is not None else os.environ
+        if is_homelab_general_fetch_enabled(env):
+            storage_root = Path(state_root).parent
+            homelab_turns, homelab_history_ok = read_homelab_chat_turns_with_status(
+                storage_root, episode_id
+            )
+            if not homelab_history_ok:
+                history_complete = False
+            seen_turn_ids = {
+                t["turn_id"]
+                for t in completed_turns_out
+                if isinstance(t.get("turn_id"), str)
+            }
+            for ht in homelab_turns:
+                tid = str(ht.get("turn_id") or "").strip()
+                if not tid or tid in seen_turn_ids:
+                    continue
+                seen_turn_ids.add(tid)
+
+                clean_cits: list[dict[str, Any]] = []
+                for raw_cit in ht.get("citations") or []:
+                    if not isinstance(raw_cit, dict):
+                        continue
+                    raw_cidx = raw_cit.get("citation_index")
+                    cidx = raw_cidx if type(raw_cidx) is int and raw_cidx >= 1 else len(clean_cits) + 1
+                    clean_cits.append({
+                        "citation_index": cidx,
+                        "article_id": _scrub_text(raw_cit.get("article_id", "")),
+                        "version_id": _scrub_text(raw_cit.get("version_id", "")),
+                        "passage_id": _scrub_text(raw_cit.get("passage_id", "")),
+                        "title": _scrub_text(raw_cit.get("title", "")),
+                        "publisher": _scrub_text(raw_cit.get("publisher", "")),
+                        "source_url": safe_url(_scrub_text(raw_cit.get("source_url", ""))),
+                        "quoted_span": _scrub_text(raw_cit.get("quoted_span", "")),
+                    })
+
+                hl_exp = None
+                raw_exp = ht.get("answer_explanation")
+                if isinstance(raw_exp, dict):
+                    hl_exp = {
+                        "evidence_support": [
+                            _scrub_text(item)
+                            for item in (raw_exp.get("evidence_support") or [])
+                            if isinstance(item, str) and _scrub_text(item).strip()
+                        ],
+                        "uncertainty": _scrub_text(raw_exp.get("uncertainty", "")),
+                    }
+                    if isinstance(raw_exp.get("interpretation"), str):
+                        hl_exp["interpretation"] = _scrub_text(raw_exp["interpretation"])
+
+                hl_follow_ups = [
+                    _scrub_text(fq).strip()[:180]
+                    for fq in (ht.get("follow_up_questions") or [])
+                    if isinstance(fq, str) and _scrub_text(fq).strip()
+                ][:3]
+
+                raw_usage = ht.get("usage")
+                hl_usage = (
+                    {
+                        k: v
+                        for k, v in raw_usage.items()
+                        if k in ("input_tokens", "output_tokens", "total_tokens")
+                        and type(v) is int
+                        and v >= 0
+                    }
+                    if isinstance(raw_usage, dict)
+                    else None
+                )
+
+                hl_turn: dict[str, Any] = {
+                    "turn_id": _scrub_text(tid),
+                    "attempt_id": _scrub_text(str(ht.get("attempt_id") or tid)),
+                    "request_id": _scrub_text(ht["request_id"]) if isinstance(ht.get("request_id"), str) else None,
+                    "attempt_number": 1,
+                    "episode_id": episode_id,
+                    "question": _scrub_text(ht.get("question", "")),
+                    "answer": _scrub_text(ht.get("answer", "")),
+                    "completed": True,
+                    "turn_index": len(completed_turns_out) + 1,
+                    "verification_status": "homelab_unverified",
+                    "grounding_mode": _scrub_text(ht.get("grounding_mode", "")) or "saved_evidence",
+                    "cited_article_ids": list(dict.fromkeys(c["article_id"] for c in clean_cits if c["article_id"])),
+                    "cited_version_ids": list(dict.fromkeys(c["version_id"] for c in clean_cits if c["version_id"])),
+                    "cited_passages": list(dict.fromkeys(c["passage_id"] for c in clean_cits if c["passage_id"])),
+                    "claims": [],
+                    "citations": clean_cits,
+                    "answer_explanation": hl_exp,
+                    "follow_up_questions": hl_follow_ups,
+                    "actual_provider": _scrub_text(ht["actual_provider"]) if isinstance(ht.get("actual_provider"), str) else None,
+                    "actual_model": _scrub_text(ht["actual_model"]) if isinstance(ht.get("actual_model"), str) else None,
+                    "finish_reason": None,
+                    "usage": hl_usage or None,
+                    "actual_cost_usd": None,
+                    "created_at_utc": _scrub_text(ht["created_at_utc"]) if isinstance(ht.get("created_at_utc"), str) else None,
+                    "terminal_at_utc": _scrub_text(ht["terminal_at_utc"]) if isinstance(ht.get("terminal_at_utc"), str) else None,
+                }
+                pub_link = safe_url(_scrub_text(ht.get("publisher_link", "")))
+                if pub_link:
+                    hl_turn["publisher_link"] = pub_link
+                if isinstance(ht.get("disclosure"), str) and ht["disclosure"].strip():
+                    hl_turn["disclosure"] = _scrub_text(ht["disclosure"].strip())
+                completed_turns_out.append(hl_turn)
+
         def _nonsecret_attempt(row_or_rec: Any) -> dict[str, Any]:
             if isinstance(row_or_rec, dict):
                 row = row_or_rec
@@ -1647,3 +1763,6 @@ def read_episode_chat_history(state_root: str | Path, episode_id: str) -> tuple[
             "attempts": [_nonsecret_attempt(row) for row in raw_attempts],
             "events_by_attempt": events_by_attempt,
         }, managed_present
+
+
+project_episode_chat = read_episode_chat_history

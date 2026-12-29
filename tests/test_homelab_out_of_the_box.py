@@ -290,7 +290,7 @@ class HomelabSettingsAndChatTests(unittest.IsolatedAsyncioTestCase):
                             "content": {
                                 "parts": [
                                     {
-                                        "text": f"Distillation compresses models. Echo {fake_gemini_key}"
+                                        "text": f"Distillation compresses models [1]. Echo {fake_gemini_key}"
                                     }
                                 ]
                             }

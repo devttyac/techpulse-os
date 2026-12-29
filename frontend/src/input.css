@@ -487,6 +487,8 @@
   :root,
   :root[data-theme] {
     --border-strong: var(--border-control);
+    --accent-primary: var(--accent-1);
+    --bg-elevated: var(--bg-card-hover);
   }
 
   html {
@@ -2344,12 +2346,38 @@ details.tp-tech-details:not([open]) .tp-tech-details-body * {
    ========================================================================== */
 .bc-p-head {
   display: flex;
+  flex-wrap: wrap;
   justify-content: space-between;
   align-items: flex-start;
-  gap: 8px;
-  padding-bottom: 10px;
+  gap: 8px 12px;
+  padding-bottom: 11px;
   border-bottom: 1px solid var(--border-subtle);
   flex-shrink: 0;
+}
+
+.bc-p-head > div:first-child {
+  flex: 1 1 200px;
+  min-width: 0;
+}
+
+.bc-p-head .tp-kicker-violet {
+  display: block;
+  white-space: nowrap;
+}
+
+.bc-p-head > div:last-child {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-left: auto;
+}
+
+.bc-p-head > div:last-child .tp-pill-btn {
+  min-height: 28px;
+  min-width: 28px;
+  padding: 3px 9px;
+  font-size: 11.5px;
 }
 
 #chat-starter-chips {
@@ -2475,6 +2503,79 @@ details.tp-tech-details:not([open]) .tp-tech-details-body * {
   padding-top: 6px;
 }
 
+.tp-inline-citation {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  vertical-align: baseline;
+  margin: 0 1px 0 3px;
+  padding: 0 5px;
+  min-width: 20px;
+  min-height: 17px;
+  border-radius: 9999px;
+  font-family: "Google Sans Code", ui-monospace, monospace;
+  font-size: 10.5px;
+  font-weight: 600;
+  line-height: 1.3;
+  color: var(--accent-primary);
+  background-color: var(--accent-soft);
+  border: 1px solid var(--accent-border);
+  cursor: pointer;
+  transition-property: background-color, border-color, color, transform;
+  transition-duration: 0.14s;
+}
+
+.tp-inline-citation:hover {
+  background-color: var(--bg-elevated);
+  color: var(--fg-primary);
+  border-color: var(--accent-primary);
+  transform: translateY(-1px);
+}
+
+.tp-inline-citation:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
+}
+
+.tp-followup-chips {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  padding-top: 8px;
+  border-top: 1px solid var(--border-subtle);
+}
+
+.tp-followup-chip {
+  display: inline-flex;
+  align-items: center;
+  text-align: left;
+  white-space: normal;
+  line-height: 1.35;
+  border-radius: 9999px;
+  padding: 5px 11px;
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--fg-secondary);
+  background-color: var(--bg-panel);
+  border: 1px solid var(--border-subtle);
+  cursor: pointer;
+  transition-property: background-color, border-color, color, transform;
+  transition-duration: 0.14s;
+}
+
+.tp-followup-chip:hover {
+  background-color: var(--bg-elevated);
+  border-color: var(--accent-primary);
+  color: var(--fg-primary);
+  transform: translateY(-1px);
+}
+
+.tp-followup-chip:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
+}
+
 .bc-p-inp {
   background-color: var(--bg-card);
   border: 1px solid var(--border-control);
@@ -2508,6 +2609,17 @@ details.tp-tech-details:not([open]) .tp-tech-details-body * {
    MATTE DIALOGS & PRESERVED SENTINEL SELECTORS (ZERO BACKDROP BLUR)
    ========================================================================== */
 .tp-modal-backdrop {
+  background-color: var(--bg-scrim);
+  z-index: 76;
+}
+
+.tp-modal-backdrop:not(.hidden) {
+  position: fixed;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
   background-color: var(--bg-scrim);
   z-index: 76;
 }
