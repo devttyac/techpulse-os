@@ -1520,6 +1520,37 @@ def _build_practice_talking_point_claims(
     return tuple(claims[:4])
 
 
+def _normalize_title_compare(text: Any) -> str:
+    return re.sub(r"[^a-z0-9]+", " ", _norm_nfkc(str(text or "")).lower()).strip()
+
+
+def _filter_non_headline_fact_passages(
+    fact_passages: list[Any],
+    unit: SourceUnit,
+    article_title: Any,
+) -> list[Any]:
+    """Skip passages that merely repeat the article headline when real body passages exist."""
+    title_keys = {
+        key
+        for key in (
+            _normalize_title_compare(article_title),
+            *(
+                _normalize_title_compare(b.text)
+                for b in unit.blocks
+                if getattr(b, "kind", None) == "heading"
+            ),
+        )
+        if key
+    }
+    if not title_keys or len(fact_passages) <= 1:
+        return fact_passages
+    non_title = [
+        p for p in fact_passages
+        if _normalize_title_compare(p.text) not in title_keys
+    ]
+    return non_title if non_title else fact_passages
+
+
 def _build_deterministic_briefing_draft(request: Any) -> BriefingDraft:
     unit: SourceUnit = request.unit
     if any(b.kind == "qualification" and _has_unsafe_unicode(b.text) for b in unit.blocks):
@@ -1537,6 +1568,9 @@ def _build_deterministic_briefing_draft(request: Any) -> BriefingDraft:
     fact_passages = _select_fact_passages(unit, all_qual_ids)
     if not fact_passages:
         raise ValueError("no_supported_passages")
+    fact_passages = _filter_non_headline_fact_passages(
+        fact_passages, unit, getattr(request, "article_title", "")
+    )
 
     primary = fact_passages[0]
     primary_cite = _full_cite(unit, primary)
@@ -1571,11 +1605,18 @@ def _build_deterministic_briefing_draft(request: Any) -> BriefingDraft:
             )
         )
 
+    if len(fact_passages) > MAX_TAKEAWAYS_PER_ARTICLE:
+        implication_passage = fact_passages[MAX_TAKEAWAYS_PER_ARTICLE]
+    elif len(fact_passages) >= 2:
+        implication_passage = fact_passages[-1]
+    else:
+        implication_passage = primary
+    implication_cite = _full_cite(unit, implication_passage)
     implication_claim = ClaimUnit(
         claim_id=f"{base_id}:implication",
-        claim_text=primary.text,
+        claim_text=implication_passage.text,
         claim_type="fact",
-        citations=(primary_cite,),
+        citations=(implication_cite,),
         caveat_block_ids=caveat_block_ids,
         publisher_attribution=publisher,
     )
@@ -1652,6 +1693,9 @@ def _build_deterministic_narration_draft(request: NarrationEpisodeRequest) -> Ep
         fact_passages = _select_fact_passages(unit, all_qual_ids)
         if not fact_passages:
             raise ValueError("no_supported_passages_for_narration")
+        fact_passages = _filter_non_headline_fact_passages(
+            fact_passages, unit, getattr(src, "article_title", "")
+        )
 
         primary = fact_passages[0]
         cite = _full_cite(unit, primary)

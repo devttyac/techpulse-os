@@ -31,6 +31,9 @@
   ACTION_HANDLERS.togglePlay = function () {
     if (typeof global.togglePlay === 'function') global.togglePlay();
   };
+  ACTION_HANDLERS.openReadingView = function () {
+    if (typeof global.switchConsoleView === 'function') global.switchConsoleView('domains');
+  };
   ACTION_HANDLERS.seekAudio = function (event) {
     if (typeof global.seekAudio === 'function') global.seekAudio(event);
   };

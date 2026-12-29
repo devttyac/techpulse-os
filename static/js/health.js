@@ -158,15 +158,36 @@
     return isoText;
   }
 
+  function firstFunnelMetric(...vals) {
+    for (const v of vals) {
+      if (v !== undefined && v !== null && v !== '') return v;
+    }
+    return null;
+  }
+
   function formatFunnelSummary(health, refreshState) {
     const funnel = (refreshState && refreshState.funnel) ||
       (health && health.latest_run && health.latest_run.funnel) ||
       (health && health.funnel) || null;
     if (funnel && typeof funnel === 'object') {
-      const disc = funnel.discovered != null ? funnel.discovered : '?';
-      const adm = funnel.admitted != null ? funnel.admitted : '?';
-      const syn = funnel.synthesized != null ? funnel.synthesized : '?';
-      return 'Discovered (' + disc + ') -> Admitted (' + adm + ') -> Synthesized (' + syn + ')';
+      const disc = firstFunnelMetric(
+        funnel.discovered_candidates,
+        funnel.discovered_count,
+        funnel.discovered
+      );
+      const adm = firstFunnelMetric(
+        funnel.admitted_articles,
+        funnel.admitted_count,
+        funnel.admitted
+      );
+      const syn = firstFunnelMetric(
+        funnel.synthesized_stories,
+        funnel.synthesized_count,
+        funnel.synthesized
+      );
+      if (disc !== null || adm !== null || syn !== null) {
+        return 'Discovered (' + (disc !== null ? disc : 0) + ') -> Admitted (' + (adm !== null ? adm : 0) + ') -> Synthesized (' + (syn !== null ? syn : 0) + ')';
+      }
     }
     const latestStages = health && health.latest && health.latest.stages;
     if (latestStages && typeof latestStages === 'object') {
@@ -316,16 +337,30 @@
     if (!banner) return;
     const lr = health && health.latest_run && typeof health.latest_run === 'object' ? health.latest_run : null;
     const parts = [];
+    let tone = 'info';
     if (refreshState && refreshState.running) {
       parts.push('Pipeline running (' + (refreshState.stage || 'processing') + '): ' + (refreshState.message || 'Active'));
+      tone = 'info';
     } else if (refreshState && refreshState.stage === 'blocked') {
       parts.push('Pipeline blocked: ' + (refreshState.error || refreshState.message || 'blocked'));
+      tone = 'err';
     } else if (lr) {
+      const st = String(lr.status || 'unknown').toLowerCase();
       parts.push('Latest run: ' + (lr.status || 'unknown'));
       if (lr.episode_id) parts.push('published ' + lr.episode_id);
       if (lr.finished_at) parts.push(formatSingaporeTimestamp(lr.finished_at));
+      if (st === 'completed' || st === 'succeeded' || st === 'ok' || st === 'healthy') {
+        tone = 'ok';
+      } else if (st === 'failed' || st === 'blocked' || st === 'error') {
+        tone = 'err';
+      } else if (st === 'cancelled' || st === 'canceled' || st === 'partial') {
+        tone = 'warn';
+      } else {
+        tone = 'info';
+      }
     } else if (refreshState && refreshState.message && refreshState.message !== 'Ready') {
       parts.push(refreshState.message);
+      tone = (refreshState.stage === 'failed' || refreshState.stage === 'error') ? 'err' : 'info';
     }
 
     const funnelSummary = formatFunnelSummary(health, refreshState);
@@ -337,6 +372,9 @@
       banner.textContent = '';
       if (banner.classList) banner.classList.add('hidden');
       return;
+    }
+    if (typeof banner.setAttribute === 'function') {
+      banner.setAttribute('data-tone', tone);
     }
     banner.textContent = parts.join(' · ');
     if (banner.classList) banner.classList.remove('hidden');
@@ -393,7 +431,7 @@
       else manualSpinner.classList.add('hidden');
     }
     if (manualLabel) {
-      manualLabel.textContent = running ? 'Generating Episode\u2026' : 'Generate Episode \u00b7 Run';
+      manualLabel.textContent = running ? 'Generating Episode\u2026' : 'Generate Fresh Run';
     }
     if (cancelBtn && cancelBtn.classList) {
       if (running) cancelBtn.classList.remove('hidden');
@@ -549,6 +587,7 @@
     updateLiveStatusBadge,
     formatSingaporeTimestamp,
     formatFunnelSummary,
+    renderLatestRunBanner,
     loadSourceHealth,
     renderSourceHealth,
     pollRefreshStatus,

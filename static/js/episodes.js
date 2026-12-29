@@ -399,7 +399,13 @@
         btn.setAttribute('data-episode-id', ep.id);
         btn.setAttribute('aria-pressed', String(ep.id === currentEpisodeId));
         if (typeof btn.addEventListener === 'function') {
-          btn.addEventListener('click', () => changeEpisode(ep.id));
+          btn.addEventListener('click', () => {
+            changeEpisode(ep.id);
+            const tpRef = global.TechPulse || {};
+            if (tpRef.workbench && typeof tpRef.workbench.closeMobileDrawers === 'function') {
+              tpRef.workbench.closeMobileDrawers();
+            }
+          });
         }
         const row = doc.createElement('div');
         row.className = 'bc-tape-row';
@@ -472,8 +478,37 @@
     const titleEl = doc.getElementById('ep-title');
     if (titleEl) titleEl.textContent = ep.title || ('Episode ' + epId);
 
+    const rawNum = ep.episode_number !== undefined && ep.episode_number !== null
+      ? ep.episode_number
+      : String(epId || '').replace(/^ep-/, '');
+    const epNum = String(rawNum || '—');
+    const heroNumEl = doc.getElementById('hero-ep-number');
+    if (heroNumEl) heroNumEl.textContent = epNum;
+    const miniNumEl = doc.getElementById('mini-art-ep-num');
+    if (miniNumEl) miniNumEl.textContent = epNum;
+
+    const hostCountEl = doc.getElementById('hero-host-count');
+    if (hostCountEl) {
+      const dualHost = Boolean(
+        ep.is_seed_demo === true ||
+        (ep.voiceover && typeof ep.voiceover.label === 'string' && ep.voiceover.label.includes('&')) ||
+        (typeof ep.hosts === 'string' && ep.hosts.includes('&'))
+      );
+      hostCountEl.textContent = dualHost ? '2 Hosts' : 'Studio';
+    }
+
+    const dekEl = doc.getElementById('hero-ep-dek');
+    if (dekEl) {
+      const chCount = Array.isArray(ep.chapters) ? ep.chapters.length : 0;
+      dekEl.textContent = (typeof ep.subtitle === 'string' && ep.subtitle.trim())
+        ? ep.subtitle.trim()
+        : (chCount > 0
+          ? (chCount + ' technical briefings synthesized into a natural studio podcast with instant chapter jumps, full reading notes, and grounded Producer AI chat.')
+          : 'Technical briefings synthesized into an interactive studio podcast with instant chapter jumps, reading notes, and grounded Producer AI chat.');
+    }
+
     const durationBadge = doc.getElementById('ep-duration-badge');
-    if (durationBadge) durationBadge.textContent = (ep.duration || '00:00') + ' Mins';
+    if (durationBadge) durationBadge.textContent = ep.duration || '00:00';
 
     const totalTimeEl = doc.getElementById('total-time');
     if (totalTimeEl) totalTimeEl.textContent = ep.duration || '00:00';
