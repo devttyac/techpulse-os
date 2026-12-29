@@ -268,6 +268,26 @@
     setTheme(savedTheme, { persist: Boolean(rawSaved) });
   }
 
+  function syncProducerExpandUi(isExpanded) {
+    const doc = global.document;
+    if (!doc) return;
+    const drawer = doc.getElementById('right-producer-drawer');
+    const expandBtn = doc.getElementById('toggle-producer-expand-btn');
+    if (drawer && typeof drawer.setAttribute === 'function') {
+      drawer.setAttribute('data-expanded', isExpanded ? 'true' : 'false');
+    }
+    if (expandBtn) {
+      if (typeof expandBtn.setAttribute === 'function') {
+        expandBtn.setAttribute('aria-pressed', isExpanded ? 'true' : 'false');
+        expandBtn.setAttribute(
+          'aria-label',
+          isExpanded ? 'Dock Producer AI back to side drawer' : 'Expand Producer AI to centered wide view'
+        );
+      }
+      expandBtn.textContent = isExpanded ? '\u2921 Dock' : '\u2922 Expand';
+    }
+  }
+
   function syncMobileScrim() {
     const doc = global.document;
     if (!doc) return;
@@ -275,11 +295,17 @@
     const rightDrawer = doc.getElementById('right-producer-drawer');
     const scrim = doc.getElementById('workbench-drawer-scrim');
     if (!scrim || typeof scrim.setAttribute !== 'function') return;
-    const anyOpen = Boolean(
-      (leftDrawer && typeof leftDrawer.getAttribute === 'function' && leftDrawer.getAttribute('data-mobile-open') === 'true') ||
-      (rightDrawer && typeof rightDrawer.getAttribute === 'function' && rightDrawer.getAttribute('data-mobile-open') === 'true')
+    const leftOpen = Boolean(
+      leftDrawer && typeof leftDrawer.getAttribute === 'function' && leftDrawer.getAttribute('data-mobile-open') === 'true'
     );
-    scrim.setAttribute('data-open', anyOpen ? 'true' : 'false');
+    const rightOpen = Boolean(
+      rightDrawer &&
+      typeof rightDrawer.getAttribute === 'function' &&
+      (rightDrawer.getAttribute('data-mobile-open') === 'true' ||
+        rightDrawer.getAttribute('data-open') === 'true' ||
+        rightDrawer.getAttribute('data-expanded') === 'true')
+    );
+    scrim.setAttribute('data-open', (leftOpen || rightOpen) ? 'true' : 'false');
   }
 
   function isDrawerCurrentlyOpen(wb, drawer, attrOpen, attrCollapsed) {
@@ -330,13 +356,44 @@
       wb.setAttribute('data-right-collapsed', next ? 'false' : 'true');
     }
     if (drawer) {
-      if (typeof drawer.setAttribute === 'function') drawer.setAttribute('data-mobile-open', next ? 'true' : 'false');
+      if (typeof drawer.setAttribute === 'function') {
+        drawer.setAttribute('data-open', next ? 'true' : 'false');
+        drawer.setAttribute('data-mobile-open', next ? 'true' : 'false');
+      }
       if (drawer.classList) {
         if (next) drawer.classList.remove('hidden');
         else drawer.classList.add('hidden');
       }
     }
+    if (!next) {
+      syncProducerExpandUi(false);
+    }
     if (btn && typeof btn.setAttribute === 'function') btn.setAttribute('aria-expanded', next ? 'true' : 'false');
+    syncMobileScrim();
+  }
+
+  function toggleProducerExpand(forceState) {
+    const doc = global.document;
+    if (!doc) return;
+    const wb = doc.getElementById('tp-workbench');
+    const drawer = doc.getElementById('right-producer-drawer');
+    const rightBtn = doc.getElementById('toggle-right-drawer-btn');
+    if (!drawer) return;
+    const curExpanded = typeof drawer.getAttribute === 'function' && drawer.getAttribute('data-expanded') === 'true';
+    const next = typeof forceState === 'boolean' ? forceState : !curExpanded;
+    if (next) {
+      if (wb && typeof wb.setAttribute === 'function') {
+        wb.setAttribute('data-right-open', 'true');
+        wb.setAttribute('data-right-collapsed', 'false');
+      }
+      if (typeof drawer.setAttribute === 'function') {
+        drawer.setAttribute('data-open', 'true');
+        drawer.setAttribute('data-mobile-open', 'true');
+      }
+      if (drawer.classList) drawer.classList.remove('hidden');
+      if (rightBtn && typeof rightBtn.setAttribute === 'function') rightBtn.setAttribute('aria-expanded', 'true');
+    }
+    syncProducerExpandUi(next);
     syncMobileScrim();
   }
 
@@ -359,9 +416,13 @@
       if (leftDrawer.classList) leftDrawer.classList.add('hidden');
     }
     if (rightDrawer) {
-      if (typeof rightDrawer.setAttribute === 'function') rightDrawer.setAttribute('data-mobile-open', 'false');
+      if (typeof rightDrawer.setAttribute === 'function') {
+        rightDrawer.setAttribute('data-open', 'false');
+        rightDrawer.setAttribute('data-mobile-open', 'false');
+      }
       if (rightDrawer.classList) rightDrawer.classList.add('hidden');
     }
+    syncProducerExpandUi(false);
     if (leftBtn && typeof leftBtn.setAttribute === 'function') leftBtn.setAttribute('aria-expanded', 'false');
     if (rightBtn && typeof rightBtn.setAttribute === 'function') rightBtn.setAttribute('aria-expanded', 'false');
     const provDrawer = doc.getElementById('system-provenance-drawer');
@@ -424,9 +485,13 @@
         if (leftDrawer.classList) leftDrawer.classList.add('hidden');
       }
       if (rightDrawer) {
-        if (typeof rightDrawer.setAttribute === 'function') rightDrawer.setAttribute('data-mobile-open', 'false');
+        if (typeof rightDrawer.setAttribute === 'function') {
+          rightDrawer.setAttribute('data-open', 'false');
+          rightDrawer.setAttribute('data-mobile-open', 'false');
+        }
         if (rightDrawer.classList) rightDrawer.classList.add('hidden');
       }
+      syncProducerExpandUi(false);
       if (leftBtn && typeof leftBtn.setAttribute === 'function') leftBtn.setAttribute('aria-expanded', 'false');
       if (rightBtn && typeof rightBtn.setAttribute === 'function') rightBtn.setAttribute('aria-expanded', 'false');
       syncMobileScrim();
@@ -584,6 +649,7 @@
   TechPulse.workbench = {
     toggleLeftDrawer,
     toggleRightDrawer,
+    toggleProducerExpand,
     closeMobileDrawers,
     toggleProvenanceDrawer,
     closeProvenanceDrawer,
@@ -622,6 +688,7 @@
   global.setTheme = setTheme;
   global.toggleLeftDrawer = toggleLeftDrawer;
   global.toggleRightDrawer = toggleRightDrawer;
+  global.toggleProducerExpand = toggleProducerExpand;
   global.closeMobileDrawers = closeMobileDrawers;
   global.toggleProvenanceDrawer = toggleProvenanceDrawer;
   global.closeProvenanceDrawer = closeProvenanceDrawer;

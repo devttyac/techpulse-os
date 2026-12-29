@@ -135,6 +135,62 @@
       .trim() || String(rawTitle || 'Chapter');
   }
 
+  function resolveChapterFooterPublisher(rawSource, rawUrl) {
+    const candidate = typeof rawSource === 'string' ? rawSource.trim() : '';
+    if (
+      candidate &&
+      !/^(source|sources|publisher|publisher_article|single_html_article|unknown|n\/a)$/i.test(candidate)
+    ) {
+      return candidate;
+    }
+    if (typeof rawUrl === 'string' && rawUrl.trim()) {
+      try {
+        const parsed = new URL(rawUrl.trim());
+        if ((parsed.protocol === 'http:' || parsed.protocol === 'https:') && parsed.hostname) {
+          return parsed.hostname.replace(/^www\./i, '');
+        }
+      } catch (e) { /* fall through */ }
+    }
+    return '';
+  }
+
+  function pickSubstantiveChapterPreview(rTitle, rSource, rBrief, rManifest, rLegacy) {
+    const rawArticleTitle = (rBrief && rBrief.article_title) || '';
+    const normPub = normalizeTextKey(rSource);
+    const candidates = [];
+    if (rBrief && typeof rBrief.summary === 'string') {
+      candidates.push(rBrief.summary);
+    }
+    if (rBrief && Array.isArray(rBrief.takeaways)) {
+      rBrief.takeaways.forEach((tk) => {
+        if (tk && typeof tk.text === 'string') candidates.push(tk.text);
+      });
+    }
+    if (rBrief && rBrief.practical_implication && typeof rBrief.practical_implication.text === 'string') {
+      candidates.push(rBrief.practical_implication.text);
+    }
+    if (rManifest) {
+      if (Array.isArray(rManifest.summary)) {
+        rManifest.summary.forEach((s) => { if (typeof s === 'string') candidates.push(s); });
+      } else if (typeof (rManifest.summary || rManifest.excerpt) === 'string') {
+        candidates.push(rManifest.summary || rManifest.excerpt);
+      }
+    }
+    if (rLegacy && Array.isArray(rLegacy.bullets)) {
+      rLegacy.bullets.forEach((b) => { if (typeof b === 'string') candidates.push(b); });
+    }
+
+    for (let i = 0; i < candidates.length; i += 1) {
+      const text = String(candidates[i] || '').trim();
+      if (!text || text.length < 35) continue;
+      if (isDuplicateOfHeadline(text, rTitle)) continue;
+      if (rawArticleTitle && isDuplicateOfHeadline(text, rawArticleTitle)) continue;
+      if (normPub && normalizeTextKey(text) === normPub) continue;
+      return text;
+    }
+    return '';
+  }
+
   function renderSyncedBriefing(ep, activeIdx, chaptersList) {
     const doc = global.document;
     if (!doc || !ep) return;
@@ -337,16 +393,12 @@
         const rLegacy = (!isManaged && !m.hasArticleId && display.state !== 'valid' && rDom && ep.takeaways && typeof ep.takeaways === 'object' && ep.takeaways[rDom] && typeof ep.takeaways[rDom] === 'object')
           ? ep.takeaways[rDom]
           : null;
-        const rLegacyFirst = rLegacy && Array.isArray(rLegacy.bullets)
-          ? rLegacy.bullets.find((b) => typeof b === 'string' && b.trim()) || ''
-          : '';
         const rRawTitle = item._title || item.chapter_title || item.title || (rBrief && rBrief.article_title) || ('Chapter ' + (cIdx + 1));
         const rTitle = cleanChapterHeadline(rRawTitle);
         const rSource = item._sourceName || item.source_name || item.sourceName || (rBrief && rBrief.publisher_name) || '';
         const rUrl = item._sourceUrl || item.source_url || item.sourceUrl || (rBrief && rBrief.publisher_url) || '';
-        const rPreview = (rBrief && rBrief.summary) ||
-          (rManifest && Array.isArray(rManifest.summary) && rManifest.summary[0]) ||
-          rLegacyFirst || '';
+        const rPreview = pickSubstantiveChapterPreview(rTitle, rSource, rBrief, rManifest, rLegacy);
+        const rFooterPub = resolveChapterFooterPublisher(rSource, rUrl);
         const rArtId = (rBrief && (m.effectiveArticleId || (m.job && m.job.article_id))) || '';
         const rHasFullArt = Boolean(!isManaged && rDom && ep.full_articles && typeof ep.full_articles[rDom] === 'string' && ep.full_articles[rDom].trim());
         const rSafeUrl = safe(rUrl);
@@ -362,7 +414,7 @@
           '<button type="button" data-rundown-chapter-index="' + cIdx + '"' + seekAttr + ' class="tp-ch-link' + (isRowActive ? ' tp-ch-link-primary' : '') + '">' + esc(playLabel) + '</button>'
         ];
         if (rArtId || rLegacy || rHasFullArt || rManifest) {
-          rowActions.push('<button type="button" data-reader-episode="' + esc(ep.id || '') + '" data-reader-article="' + esc(rArtId) + '" data-reader-domain="' + esc(rDom) + '" data-reader-title="' + esc(rTitle) + '" data-reader-pub="' + esc(rSource) + '" data-reader-url="' + esc(rUrl) + '" class="tp-open-article tp-ch-link">Read &rarr;</button>');
+          rowActions.push('<button type="button" data-reader-episode="' + esc(ep.id || '') + '" data-reader-article="' + esc(rArtId) + '" data-reader-domain="' + esc(rDom) + '" data-reader-title="' + esc(rTitle) + '" data-reader-pub="' + esc(rFooterPub || rSource) + '" data-reader-url="' + esc(rUrl) + '" class="tp-open-article tp-ch-link">Read &rarr;</button>');
         }
         if (rDom) {
           rowActions.push('<button type="button" data-practice-domain="' + esc(rDom) + '" class="tp-jump-practice tp-ch-link">Practice</button>');
@@ -379,7 +431,7 @@
           '<h3 class="tp-ch-title tp-wrap">' + esc(rTitle) + '</h3>' +
           (rPreview ? '<p class="tp-ch-summary tp-wrap">' + esc(String(rPreview).slice(0, 210)) + '</p>' : '<p class="tp-ch-summary tp-wrap">Open Reading Notes to inspect domain takeaways.</p>') +
           '<div class="tp-ch-bar">' +
-          '<span class="tp-ch-pub" title="' + esc(rSource || rDomLabel) + '">' + esc(rSource || rDomLabel) + '</span>' +
+          (rFooterPub ? '<span class="tp-ch-pub" title="' + esc(rFooterPub) + '">' + esc(rFooterPub) + '</span>' : '') +
           '<div class="tp-ch-actions">' + rowActions.join('') + '</div>' +
           '</div>' +
           '</li>';
@@ -430,7 +482,7 @@
 
   function extractCleanPublisherLabel(rawPub, rawUrl) {
     const candidate = typeof rawPub === 'string' ? rawPub.trim() : '';
-    if (candidate && candidate !== 'publisher_article' && candidate !== 'single_html_article' && candidate !== 'source') {
+    if (candidate && !/^(source|sources|publisher|publisher_article|single_html_article)$/i.test(candidate)) {
       return candidate;
     }
     if (typeof rawUrl === 'string' && rawUrl.trim()) {
@@ -1579,7 +1631,11 @@
         const rightDrawer = doc.getElementById('right-producer-drawer');
         const anySlideOpen = Boolean(
           (leftDrawer && leftDrawer.getAttribute && leftDrawer.getAttribute('data-mobile-open') === 'true') ||
-          (rightDrawer && rightDrawer.getAttribute && rightDrawer.getAttribute('data-mobile-open') === 'true')
+          (rightDrawer && rightDrawer.getAttribute && (
+            rightDrawer.getAttribute('data-mobile-open') === 'true' ||
+            rightDrawer.getAttribute('data-open') === 'true' ||
+            rightDrawer.getAttribute('data-expanded') === 'true'
+          ))
         );
         if (anySlideOpen && tp.workbench && typeof tp.workbench.closeMobileDrawers === 'function') {
           tp.workbench.closeMobileDrawers();

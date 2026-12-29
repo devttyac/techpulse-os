@@ -1567,8 +1567,45 @@ def _build_practice_talking_point_claims(
     return tuple(claims[:4])
 
 
+_TITLE_PUBLISHER_SUFFIX_RE = re.compile(r"\s+[|\-\u2013\u2014]\s+")
+_MIN_SUBSTANTIVE_PASSAGE_CHARS = 45
+_MIN_SUBSTANTIVE_PASSAGE_WORDS = 6
+
+
 def _normalize_title_compare(text: Any) -> str:
     return re.sub(r"[^a-z0-9]+", " ", _norm_nfkc(str(text or "")).lower()).strip()
+
+
+def _expand_title_compare_keys(raw_title: Any) -> set[str]:
+    raw = str(raw_title or "").strip()
+    if not raw:
+        return set()
+    first_seg = _TITLE_PUBLISHER_SUFFIX_RE.split(raw, maxsplit=1)[0]
+    all_segs = _TITLE_PUBLISHER_SUFFIX_RE.split(raw)
+    without_tail = " ".join(all_segs[:-1]) if len(all_segs) > 1 else first_seg
+    return {
+        key
+        for key in (
+            _normalize_title_compare(raw),
+            _normalize_title_compare(first_seg),
+            _normalize_title_compare(without_tail),
+        )
+        if key
+    }
+
+
+def _matches_headline_key(passage_text: Any, title_keys: set[str]) -> bool:
+    cand = _normalize_title_compare(passage_text)
+    if not cand:
+        return True
+    for t_key in title_keys:
+        if cand == t_key:
+            return True
+        if len(t_key) >= 16 and (cand in t_key or t_key.startswith(cand)):
+            return True
+        if len(t_key) >= 16 and cand.startswith(t_key) and len(cand) <= len(t_key) + 40:
+            return True
+    return False
 
 
 def _filter_non_headline_fact_passages(
@@ -1576,26 +1613,31 @@ def _filter_non_headline_fact_passages(
     unit: SourceUnit,
     article_title: Any,
 ) -> list[Any]:
-    """Skip passages that merely repeat the article headline when real body passages exist."""
-    title_keys = {
-        key
-        for key in (
-            _normalize_title_compare(article_title),
-            *(
-                _normalize_title_compare(b.text)
-                for b in unit.blocks
-                if getattr(b, "kind", None) == "heading"
-            ),
-        )
-        if key
-    }
-    if not title_keys or len(fact_passages) <= 1:
+    """Skip passages that repeat the headline (with or without ' | Publisher') or short breadcrumbs when substantive body passages exist."""
+    if len(fact_passages) <= 1:
         return fact_passages
-    non_title = [
-        p for p in fact_passages
-        if _normalize_title_compare(p.text) not in title_keys
+    title_keys: set[str] = set()
+    title_keys.update(_expand_title_compare_keys(article_title))
+    for block in unit.blocks:
+        if getattr(block, "kind", None) == "heading":
+            title_keys.update(_expand_title_compare_keys(block.text))
+
+    non_title = (
+        [p for p in fact_passages if not _matches_headline_key(p.text, title_keys)]
+        if title_keys
+        else list(fact_passages)
+    )
+    candidates = non_title if non_title else list(fact_passages)
+
+    pub_norm = _normalize_title_compare(getattr(unit.publication, "publisher", ""))
+    substantive = [
+        p
+        for p in candidates
+        if len(" ".join(str(p.text or "").split())) >= _MIN_SUBSTANTIVE_PASSAGE_CHARS
+        and len(str(p.text or "").split()) >= _MIN_SUBSTANTIVE_PASSAGE_WORDS
+        and (not pub_norm or _normalize_title_compare(p.text) != pub_norm)
     ]
-    return non_title if non_title else fact_passages
+    return substantive if substantive else candidates
 
 
 def _build_deterministic_briefing_draft(request: Any) -> BriefingDraft:
