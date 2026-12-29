@@ -722,7 +722,7 @@
       </div>
 
       <!-- Chat Input & Stop / Retry Controls -->
-      <div class="pt-2 flex-shrink-0 space-y-2">
+      <div class="pt-2 flex-shrink-0">
         <form id="chat-form" class="bc-p-inp">
           <label for="chat-input" class="sr-only">Ask a grounded question about this episode</label>
           <input id="chat-input" type="text" aria-label="Ask a grounded question about this episode" placeholder="Ask about this episode..." class="bc-chat-input">
@@ -731,10 +731,10 @@
               <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 11a7 7 0 01-7 7m0 0a7 7 0 01-7-7m7 7v4m0 0H8m4 0h4m-4-8a3 3 0 01-3-3V5a3 3 0 116 0v6a3 3 0 01-3 3z"/></svg>
             </button>
             <button type="submit" id="chat-send-btn" class="tp-btn-play text-xs py-1.5 px-4 min-h-[32px]" aria-label="Send message">Send</button>
+            <button type="button" id="chat-stop-btn" class="hidden tp-pill-btn bc-tbtn-danger text-xs py-1.5 px-3.5 min-h-[32px]" aria-label="Stop in-flight response">&#9632; Stop</button>
           </div>
         </form>
-        <div class="flex items-center justify-end gap-2">
-          <button type="button" id="chat-stop-btn" class="hidden tp-pill-btn bc-tbtn-danger py-1 px-3 text-xs">Stop</button>
+        <div id="chat-retry-row" class="hidden flex items-center justify-end gap-2 pt-2">
           <button type="button" id="chat-retry-btn" class="hidden tp-pill-btn bc-tbtn-warn py-1 px-3 text-xs">Retry</button>
         </div>
       </div>
