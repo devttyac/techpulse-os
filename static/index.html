@@ -683,7 +683,7 @@
     </aside>
 
     <!-- SLIDE-OUT DRAWER 2: PRODUCER AI CHAT (On-Demand, 100% DOM-Only) -->
-    <aside id="right-producer-drawer" class="tp-slide-drawer tp-slide-drawer-right bc-producer hidden" data-mobile-open="false" aria-label="Producer AI grounded chat">
+    <aside id="right-producer-drawer" class="tp-slide-drawer tp-slide-drawer-right bc-producer hidden" data-mobile-open="false" data-open="false" data-expanded="false" aria-label="Producer AI grounded chat">
       <div class="bc-p-head">
         <div class="min-w-0">
           <span class="tp-kicker-violet">Grounded Assistant</span>
@@ -694,6 +694,7 @@
           <button type="button" id="chat-activity-toggle" aria-expanded="false" aria-controls="chat-activity-panel" class="hover:text-[var(--fg-primary)]">Activity</button>
           <span aria-hidden="true">&middot;</span>
           <button type="button" id="chat-clear-btn" data-tp-action="clearChat" class="hover:text-[var(--fg-primary)]">Clear</button>
+          <button type="button" id="toggle-producer-expand-btn" data-tp-action="toggleProducerExpand" aria-pressed="false" aria-label="Expand Producer AI to centered wide view" class="tp-pill-btn text-xs py-1 px-2.5">&#10530; Expand</button>
           <button type="button" data-tp-action="closeMobileDrawers" aria-label="Close Producer AI drawer" class="tp-pill-btn text-xs py-1 px-2.5">&times;</button>
         </div>
       </div>

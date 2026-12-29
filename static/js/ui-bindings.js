@@ -19,6 +19,9 @@
   ACTION_HANDLERS.toggleRightDrawer = function () {
     if (typeof global.toggleRightDrawer === 'function') global.toggleRightDrawer();
   };
+  ACTION_HANDLERS.toggleProducerExpand = function () {
+    if (typeof global.toggleProducerExpand === 'function') global.toggleProducerExpand();
+  };
   ACTION_HANDLERS.closeMobileDrawers = function () {
     if (typeof global.closeMobileDrawers === 'function') global.closeMobileDrawers();
   };

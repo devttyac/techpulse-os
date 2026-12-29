@@ -484,6 +484,11 @@
     --dom-gov-border: oklch(0.435 0.075 318);
   }
 
+  :root,
+  :root[data-theme] {
+    --border-strong: var(--border-control);
+  }
+
   html {
     background-color: var(--bg-base);
     color: var(--fg-primary);
@@ -1291,6 +1296,7 @@ details.tp-tech-details:not([open]) .tp-tech-details-body * {
   align-items: center;
   gap: 5px;
   flex-shrink: 0;
+  margin-left: auto;
 }
 
 .tp-ch-link {
@@ -1655,7 +1661,7 @@ details.tp-tech-details:not([open]) .tp-tech-details-body * {
   bottom: 82px;
   width: min(400px, 100vw);
   background-color: var(--bg-panel);
-  z-index: 55;
+  z-index: 66;
   display: flex;
   flex-direction: column;
   padding: 20px;
@@ -1681,11 +1687,44 @@ details.tp-tech-details:not([open]) .tp-tech-details-body * {
   }
 }
 
+/* Centered Floating Wide Modal Mode for Producer AI */
+#right-producer-drawer[data-expanded="true"] {
+  position: fixed;
+  top: 50%;
+  left: 50%;
+  right: auto;
+  bottom: auto;
+  transform: translate(-50%, -50%);
+  width: min(960px, 92vw);
+  height: min(84vh, 880px);
+  max-width: 92vw;
+  padding: 24px 28px;
+  border-radius: 20px;
+  border: 1px solid var(--border-strong);
+  box-shadow: 0 28px 80px var(--shadow-color);
+  z-index: 68;
+}
+
+#right-producer-drawer[data-expanded="true"] #chat-starter-chips {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 8px;
+}
+
+#right-producer-drawer[data-expanded="true"] #chat-messages .ms-6 {
+  max-width: 78%;
+}
+
+#right-producer-drawer[data-expanded="true"] #chat-messages .me-2 {
+  padding: 14px 18px;
+  font-size: 13.5px;
+}
+
 .tp-drawer-scrim {
   position: fixed;
   inset: 0;
   background-color: var(--bg-scrim);
-  z-index: 50;
+  z-index: 64;
 }
 
 .tp-drawer-scrim[data-open="false"],
@@ -2470,6 +2509,7 @@ details.tp-tech-details:not([open]) .tp-tech-details-body * {
    ========================================================================== */
 .tp-modal-backdrop {
   background-color: var(--bg-scrim);
+  z-index: 76;
 }
 
 .glass-panel {
