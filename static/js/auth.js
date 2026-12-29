@@ -10,6 +10,39 @@
   let csrfToken = '';
   let lastStatus = null;
   let initialized = false;
+  let manualAccountPanelOpen = false;
+
+  function closeAccountDropdown() {
+    const dd = el('account-menu-dropdown');
+    if (dd && typeof dd.removeAttribute === 'function') {
+      dd.removeAttribute('open');
+    }
+  }
+
+  function requiresStandaloneAuth(snapshot) {
+    if (!snapshot || typeof snapshot !== 'object') return false;
+    if (snapshot.authenticated === true) return false;
+    if (isWelcomeSetupOpen(snapshot)) return true;
+    return Boolean(
+      snapshot.security_acceptance_active === true &&
+      (snapshot.account_configured === true || snapshot.account_present === true)
+    );
+  }
+
+  function syncShellVisibility(showAuthView, allowBackToStudio) {
+    show('auth-modal', showAuthView);
+    show('auth-modal-close', Boolean(allowBackToStudio));
+    if (showAuthView) {
+      show('settings-modal', false);
+      show('tp-studio-shell', false);
+    } else {
+      const settingsEl = el('settings-modal');
+      const settingsOpen = Boolean(settingsEl && settingsEl.classList && !settingsEl.classList.contains('hidden'));
+      if (!settingsOpen) {
+        show('tp-studio-shell', true);
+      }
+    }
+  }
 
   function el(id) {
     return global.document ? global.document.getElementById(id) : null;
@@ -176,18 +209,34 @@
 
     if (!acceptanceActive) {
       setText('auth-status-badge', 'Auth Pending');
+      setText('topbar-account-caption', 'Auth pending acceptance');
+      setText('topbar-mfa-link-label', 'Auth Status');
+      show('topbar-logout-btn', false);
     } else if (authenticated) {
       setText('auth-status-badge', 'Admin: ' + (lastStatus.username || 'Signed In'));
+      setText('topbar-account-caption', 'Signed in as ' + (lastStatus.username || 'admin'));
+      setText('topbar-mfa-link-label', 'MFA & Password');
+      show('topbar-logout-btn', true);
     } else if (setupOpen) {
       setText('auth-status-badge', 'Create Admin');
+      setText('topbar-account-caption', 'First-run admin setup');
+      setText('topbar-mfa-link-label', 'Create Admin Account');
+      show('topbar-logout-btn', false);
     } else if (accountConfigured) {
       setText('auth-status-badge', 'Sign In');
+      setText('topbar-account-caption', 'Not signed in');
+      setText('topbar-mfa-link-label', 'Sign In');
+      show('topbar-logout-btn', false);
     } else {
       setText('auth-status-badge', 'Auth Blocked');
+      setText('topbar-account-caption', 'Authentication unavailable');
+      setText('topbar-mfa-link-label', 'Auth Status');
+      show('topbar-logout-btn', false);
     }
 
     if (authenticated) {
-      setText('auth-modal-title', 'Sole-Admin Authentication & MFA');
+      setText('auth-modal-title', 'MFA & Session Security');
+      setText('auth-modal-subtitle', 'Manage authenticator TOTP, recovery codes, or sign out.');
       show('auth-setup-panel', false);
       show('auth-login-panel', false);
       show('auth-session-panel', true);
@@ -205,28 +254,41 @@
       setText('auth-mfa-recovery-remaining', 'Single-use recovery codes remaining: ' + rem);
       show('auth-mfa-disable-panel', mfaEnabled);
       setText('auth-modal-status', '');
+      syncShellVisibility(manualAccountPanelOpen, true);
       return;
     }
 
+    const forceStandalone = requiresStandaloneAuth(lastStatus);
+    const lockWithoutEscape = Boolean(acceptanceActive && forceStandalone);
+
     show('auth-session-panel', false);
     if (setupOpen) {
-      setText('auth-modal-title', 'Welcome to TechPulse OS — Create Admin Account');
+      setText('auth-modal-title', 'Create Admin Account');
+      setText('auth-modal-subtitle', 'Set up your private TechPulse Studio administrator account.');
       setText('auth-setup-heading', 'Create Admin Account');
       show('auth-setup-panel', true);
       show('auth-login-panel', false);
       setText('auth-modal-status', '');
     } else if (accountConfigured) {
-      setText('auth-modal-title', 'Sole-Admin Sign In');
+      setText('auth-modal-title', 'Sign in');
+      setText('auth-modal-subtitle', 'Access your private audio studio and saved library.');
       show('auth-setup-panel', false);
       show('auth-login-panel', true);
       setText('auth-modal-status', '');
     } else {
-      setText('auth-modal-title', 'Sole-Admin Authentication & MFA');
+      setText('auth-modal-title', 'Studio Authentication');
+      setText('auth-modal-subtitle', 'Sole-admin cookie session');
       show('auth-setup-panel', false);
       show('auth-login-panel', false);
       const bs = lastStatus.bootstrap_state || {};
       const reason = lastStatus.fail_closed_reason || bs.marker_state || 'auth_unavailable';
       setText('auth-modal-status', 'Sole-admin auth is closed or unavailable (' + reason + ').');
+    }
+
+    if (forceStandalone || manualAccountPanelOpen) {
+      syncShellVisibility(true, !lockWithoutEscape);
+    } else {
+      syncShellVisibility(false, true);
     }
   }
 
@@ -313,7 +375,13 @@
         show('auth-transport-warning', true);
       }
       setText('auth-setup-status', 'Admin account created. Signed in as ' + (body.username || username) + '.');
+      manualAccountPanelOpen = false;
       await refreshAuthStatus();
+      const tp = global.TechPulse || {};
+      if (tp.episodes && typeof tp.episodes.loadEpisodesFromBackend === 'function') {
+        const curEp = tp.state && typeof tp.state.getCurrentEpisodeId === 'function' ? tp.state.getCurrentEpisodeId() : '';
+        if (!curEp) tp.episodes.loadEpisodesFromBackend();
+      }
       return { ok: true, data: body };
     } catch (e) {
       setText('auth-setup-status', 'Admin setup request failed.');
@@ -368,7 +436,13 @@
         show('auth-transport-warning', true);
       }
       setText('auth-login-status', 'Signed in.');
+      manualAccountPanelOpen = false;
       await refreshAuthStatus();
+      const tp = global.TechPulse || {};
+      if (tp.episodes && typeof tp.episodes.loadEpisodesFromBackend === 'function') {
+        const curEp = tp.state && typeof tp.state.getCurrentEpisodeId === 'function' ? tp.state.getCurrentEpisodeId() : '';
+        if (!curEp) tp.episodes.loadEpisodesFromBackend();
+      }
       return { ok: true, data: body };
     } catch (e) {
       setText('auth-login-status', 'Sign-in request failed.');
@@ -377,6 +451,7 @@
   }
 
   async function logout() {
+    closeAccountDropdown();
     try {
       const res = await authFetch('/auth/logout', {
         method: 'POST',
@@ -389,6 +464,7 @@
         return { ok: false, status: res.status };
       }
       csrfToken = '';
+      manualAccountPanelOpen = false;
       clearVolatileMfaSecrets();
       clearSensitiveInputs();
       setText('auth-modal-status', 'Signed out.');
@@ -520,23 +596,35 @@
   function showAuthDialog(opts = {}) {
     const tp = global.TechPulse || {};
     const modal = el('auth-modal');
+    const lockWithoutEscape = Boolean(
+      lastStatus &&
+      lastStatus.security_acceptance_active === true &&
+      requiresStandaloneAuth(lastStatus)
+    );
+    syncShellVisibility(true, !lockWithoutEscape);
     if (modal && tp.dialog && typeof tp.dialog.openModal === 'function') {
       tp.dialog.openModal(modal, {
         triggerEl: opts.triggerEl,
         initialFocusEl: opts.initialFocusEl || el('auth-modal-close'),
-        onClose: closeAuthModal,
+        onClose: () => {
+          if (!lockWithoutEscape) closeAuthModal();
+        },
       });
-    } else {
-      show('auth-modal', true);
     }
   }
 
   function openAuthModal(opts = {}) {
+    closeAccountDropdown();
+    manualAccountPanelOpen = true;
     showAuthDialog(opts);
     return refreshAuthStatus();
   }
 
   function closeAuthModal() {
+    if (lastStatus && lastStatus.security_acceptance_active === true && requiresStandaloneAuth(lastStatus)) {
+      return;
+    }
+    manualAccountPanelOpen = false;
     const tp = global.TechPulse || {};
     const modal = el('auth-modal');
     if (modal && tp.dialog && typeof tp.dialog.closeModal === 'function') {
@@ -544,6 +632,7 @@
     } else {
       show('auth-modal', false);
     }
+    syncShellVisibility(false, true);
     clearVolatileMfaSecrets();
     clearSensitiveInputs();
   }
@@ -590,6 +679,7 @@
 
     const clickMap = [
       ['auth-logout-btn', logout],
+      ['topbar-logout-btn', logout],
       ['auth-mfa-enroll-start-btn', startMfaEnroll],
       ['auth-mfa-verify-btn', verifyMfaEnroll],
       ['auth-mfa-disable-btn', disableMfa],

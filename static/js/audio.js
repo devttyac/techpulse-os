@@ -135,6 +135,8 @@
     const pauseIcon = doc.getElementById('pause-icon');
     if (playIcon) playIcon.classList.remove('hidden');
     if (pauseIcon) pauseIcon.classList.add('hidden');
+    const heroPlayLabel = doc.getElementById('hero-play-label');
+    if (heroPlayLabel) heroPlayLabel.textContent = '\u25b6 Play Episode';
     const scrubber = doc.getElementById('audio-scrubber');
     if (scrubber) scrubber.value = '0';
   }
@@ -558,6 +560,8 @@
     const doc = global.document;
     const playBtn = doc ? doc.getElementById('play-btn') : null;
     if (playBtn) playBtn.disabled = !url;
+    const heroPlayBtn = doc ? doc.getElementById('hero-play-btn') : null;
+    if (heroPlayBtn) heroPlayBtn.disabled = !url;
     const scrubber = doc ? doc.getElementById('audio-scrubber') : null;
     if (scrubber) {
       scrubber.disabled = !url;
@@ -1006,6 +1010,8 @@
       const pauseIcon = doc.getElementById('pause-icon');
       if (playIcon) playIcon.classList.add('hidden');
       if (pauseIcon) pauseIcon.classList.remove('hidden');
+      const heroPlayLabel = doc.getElementById('hero-play-label');
+      if (heroPlayLabel) heroPlayLabel.textContent = '\u275a\u275a Pause Episode';
       const epId = tp.state && typeof tp.state.getCurrentEpisodeId === 'function' ? tp.state.getCurrentEpisodeId() : '';
       showAudioStatus('Playing: ' + epId, false);
     });
@@ -1017,6 +1023,8 @@
       const pauseIcon = doc.getElementById('pause-icon');
       if (playIcon) playIcon.classList.remove('hidden');
       if (pauseIcon) pauseIcon.classList.add('hidden');
+      const heroPlayLabel = doc.getElementById('hero-play-label');
+      if (heroPlayLabel) heroPlayLabel.textContent = '\u25b6 Play Episode';
       showAudioStatus('Paused', false);
     });
 
@@ -1050,6 +1058,8 @@
       const pauseIcon = doc.getElementById('pause-icon');
       if (playIcon) playIcon.classList.remove('hidden');
       if (pauseIcon) pauseIcon.classList.add('hidden');
+      const heroPlayLabel = doc.getElementById('hero-play-label');
+      if (heroPlayLabel) heroPlayLabel.textContent = '\u25b6 Play Episode';
       const prog = doc.getElementById('progress-bar');
       if (prog) prog.style.width = '0%';
       const range = doc.getElementById('audio-scrubber');

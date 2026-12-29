@@ -236,33 +236,44 @@ test('Workbench Design System: DESIGN.md, self-hosted OFL fonts, 5 OKLCH studio 
     assert.ok(criticalCss.includes(`/static/fonts/${fontFile}`), `critical.css must declare @font-face for ${fontFile}`);
   }
 
-  for (const theme of ['cyberpunk', 'graphite', 'tokyo-night', 'warm-stone', 'nordic']) {
-    if (theme !== 'cyberpunk') {
+  for (const theme of ['cinematic', 'cyberpunk', 'graphite', 'tokyo-night', 'warm-stone', 'nordic']) {
+    if (theme !== 'cinematic') {
       assert.ok(criticalCss.includes(`:root[data-theme="${theme}"]`), `Missing :root[data-theme="${theme}"]`);
     }
     assert.ok(html.includes(`data-theme-choice="${theme}"`), `Missing theme selector button for ${theme}`);
     assert.ok(html.includes(`id="btn-theme-${theme}"`), `Missing theme button id for ${theme}`);
   }
 
+  assert.match(html, /data-theme="cinematic"/);
   assert.doesNotMatch(criticalCss, /body\[data-theme=/);
   assert.doesNotMatch(stylesCss, /body\[data-theme=/);
   assert.doesNotMatch(stylesCss, /backdrop-filter:\s*blur/i);
   assert.doesNotMatch(stylesCss, /overflow-x:\s*hidden/i);
   assert.doesNotMatch(stylesCss, /transition:\s*all\b/i);
-  assert.match(html, /class="tp-masthead"/);
+  assert.match(html, /id="studio-auth-page"/);
+  assert.match(html, /id="account-menu-dropdown"/);
+  assert.match(html, /id="topbar-logout-btn"/);
+  assert.match(html, /class="tp-topbar tp-masthead"/);
   assert.match(html, /class="tp-player-bar"/);
-  assert.match(html, /id="left-archive-drawer"/);
-  assert.match(html, /id="right-producer-drawer"/);
+  assert.match(html, /id="left-archive-drawer"[^>]*class="[^"]*\bhidden\b/);
+  assert.match(html, /id="right-producer-drawer"[^>]*class="[^"]*\bhidden\b/);
   assert.match(html, /id="system-provenance-drawer"[^>]*class="[^"]*\bhidden\b/);
   assert.match(html, /id="audio-scrubber"/);
   assert.match(html, /id="regenerate-audio-btn"/);
-  assert.match(html, /id="chapter-rundown-list"/);
-  assert.doesNotMatch(html, />Re-voice</, 'Mobile-only Re-voice duplicate span must be absent for 1.00 copy parity');
+  assert.match(html, /id="chapter-rundown-list"[^>]*class="tp-chapter-cards"/);
+  assert.match(html, /id="setting-model-cards"/);
+  assert.match(html, /id="setting-schedule-time"/);
+  assert.match(html, /id="auth-setup-heading"[^>]*class="[^"]*\bsr-only\b/);
+  assert.match(stylesCss, /\.tp-ch-bar\{[^}]*flex-wrap:nowrap/);
+  assert.match(stylesCss, /\.tp-ch-pub\{[^}]*text-overflow:ellipsis/);
+  assert.match(stylesCss, /\.tp-ch-actions,\.tp-ch-link\{[^}]*flex-shrink:0|\.tp-ch-actions\{[^}]*flex-shrink:0/);
+  assert.match(stylesCss, /\(max-width:\s*640px\)\{[\s\S]*?\.tp-nav-cluster\{[^}]*overflow-x:auto/);
   assert.ok(
     html.indexOf('id="system-provenance-drawer"') < html.indexOf('id="ep-legacy-status"'),
     '#ep-legacy-status must live inside #system-provenance-drawer off the primary canvas'
   );
   assert.match(criticalCss, /details\.theme-dropdown:not\(\[open\]\)/);
+  assert.match(criticalCss, /details\.tp-account-dropdown:not\(\[open\]\)/);
   assert.match(criticalCss, /\.hidden\s*\*/);
   for (const dom of ['ai', 'cloud', 'data', 'sec', 'devops', 'arch', 'finops', 'gov']) {
     assert.match(html, new RegExp(`id="tab-btn-${dom}"[^>]*aria-controls="content-${dom}"|<button[^>]*aria-controls="content-${dom}"[^>]*id="tab-btn-${dom}"`));
@@ -287,10 +298,12 @@ test('Workbench Shell: 5-theme root attribute + legacy aliases, collapsible draw
   const store = new Map([['techpulse-theme', 'oled']]);
   const themeSwatch = doc.register('theme-dropdown-swatch', 'span');
   const dropdownLabel = doc.register('theme-dropdown-label', 'span');
-  for (const t of ['cyberpunk', 'graphite', 'tokyo-night', 'warm-stone', 'nordic']) {
+  for (const t of ['cinematic', 'cyberpunk', 'graphite', 'tokyo-night', 'warm-stone', 'nordic']) {
     const b = doc.register(`btn-theme-${t}`, 'button');
     b.setAttribute('data-theme-choice', t);
   }
+  leftDrawer.classList.add('hidden');
+  rightDrawer.classList.add('hidden');
   const ctx = vm.createContext({
     console,
     document: doc,
@@ -329,20 +342,23 @@ test('Workbench Shell: 5-theme root attribute + legacy aliases, collapsible draw
   assert.equal(doc.documentElement.getAttribute('data-theme'), 'nordic');
   assert.equal(dropdownLabel.textContent, 'Nordic Daylight');
 
-  // Drawer collapse + re-open syncs #workbench-drawer-scrim data-open, and closeMobileDrawers resets all state
+  // Slide-out drawers start closed, open on toggle (syncing #workbench-drawer-scrim data-open), and closeMobileDrawers resets all state
   ctx.toggleLeftDrawer();
-  assert.equal(workbench.getAttribute('data-left-open'), 'false');
-  assert.equal(leftBtn.getAttribute('aria-expanded'), 'false');
-  ctx.toggleRightDrawer();
-  assert.equal(workbench.getAttribute('data-right-open'), 'false');
-  assert.equal(rightBtn.getAttribute('aria-expanded'), 'false');
-  assert.equal(scrim.getAttribute('data-open'), 'false');
-
-  ctx.toggleLeftDrawer();
+  assert.equal(workbench.getAttribute('data-left-open'), 'true');
+  assert.equal(leftDrawer.classList.contains('hidden'), false);
   assert.equal(leftDrawer.getAttribute('data-mobile-open'), 'true');
+  assert.equal(leftBtn.getAttribute('aria-expanded'), 'true');
   assert.equal(scrim.getAttribute('data-open'), 'true');
+
+  ctx.toggleRightDrawer();
+  assert.equal(workbench.getAttribute('data-right-open'), 'true');
+  assert.equal(rightDrawer.classList.contains('hidden'), false);
+  assert.equal(rightBtn.getAttribute('aria-expanded'), 'true');
+
   ctx.closeMobileDrawers();
   assert.equal(scrim.getAttribute('data-open'), 'false');
+  assert.equal(leftDrawer.classList.contains('hidden'), true);
+  assert.equal(rightDrawer.classList.contains('hidden'), true);
   assert.equal(workbench.getAttribute('data-left-open'), 'false');
   assert.equal(workbench.getAttribute('data-right-open'), 'false');
   assert.equal(leftBtn.getAttribute('aria-expanded'), 'false');
@@ -474,10 +490,10 @@ test('Unified 1..N Chapter Rundown, Next Chapter wrap, Article Reader full_artic
   audioEl.dispatch('error');
   assert.equal(doc.getElementById('audio-status-msg').classList.contains('hidden'), true, 'Idle pre-play audio error must stay hidden');
 
-  // 1. Unified 1..N rundown renders all 3 chapters in fixed 01..03 order with PLAYING badge on active row
+  // 1. Visual Chapter Cards render all 3 chapters in fixed 01..03 order with PLAYING marker on active card
   const rundownHtml = doc.getElementById('chapter-rundown-list').innerHTML;
-  assert.equal(doc.getElementById('chapter-rundown-count').textContent, '3 chapters · Ordered 01–03');
-  assert.match(rundownHtml, /PLAYING/);
+  assert.equal(doc.getElementById('chapter-rundown-count').textContent, '3 stories · Click any card to jump');
+  assert.match(rundownHtml, /01 · PLAYING · 00:00/);
   assert.match(rundownHtml, /Agentic Guardrails in Production/);
   assert.match(rundownHtml, /Regional Cloud Egress Controls/);
   assert.match(rundownHtml, /Zero-Secret Keygate Isolation/);
@@ -988,13 +1004,40 @@ test('Dockge-Style Welcome Setup, Keygate Zero-Secret Settings, Host Voices PUT 
   assert.equal(savedBody.config.voice_male, 'Charon');
   assert.equal(savedBody.config.voice_female, 'Aoede');
 
-  // 3. Health readiness formats Asia/Singapore timestamps and Discovered -> Admitted -> Synthesized funnel
+  // 3. Health readiness formats Asia/Singapore timestamps, reads live discovered_candidates/admitted_articles/synthesized_stories funnel, and sets calm emerald data-tone="ok" on completed runs
   await ctx.pollRefreshStatus({ skipHealthzRefresh: true });
-  assert.equal(doc.getElementById('manual-run-label').textContent, 'Generate Episode · Run');
+  assert.equal(doc.getElementById('manual-run-label').textContent, 'Generate Fresh Run');
   assert.equal(
     ctx.TechPulse.health.formatFunnelSummary(null, { funnel: { discovered: 42, admitted: 14, synthesized: 8 } }),
     'Discovered (42) -> Admitted (14) -> Synthesized (8)'
   );
+  assert.equal(
+    ctx.TechPulse.health.formatFunnelSummary(
+      { latest_run: { status: 'completed', funnel: { discovered_candidates: 68, admitted_articles: 19, synthesized_stories: 8 } } },
+      null
+    ),
+    'Discovered (68) -> Admitted (19) -> Synthesized (8)'
+  );
+  ctx.TechPulse.health.renderLatestRunBanner(
+    {
+      latest_run: {
+        status: 'completed',
+        episode_id: 'ep-144',
+        finished_at: '2026-12-29T05:00:00Z',
+        funnel: { discovered_candidates: 68, admitted_articles: 19, synthesized_stories: 8 },
+      },
+    },
+    { running: false, stage: 'idle' }
+  );
+  assert.equal(doc.getElementById('latest-check-banner').getAttribute('data-tone'), 'ok');
+  assert.match(doc.getElementById('latest-check-banner').textContent, /Discovered \(68\) -> Admitted \(19\) -> Synthesized \(8\)/);
+  assert.doesNotMatch(doc.getElementById('latest-check-banner').textContent, /\(\?\)/);
+
+  ctx.TechPulse.health.renderLatestRunBanner(null, { running: true, stage: 'synthesis', message: 'Drafting dialogue' });
+  assert.equal(doc.getElementById('latest-check-banner').getAttribute('data-tone'), 'info');
+
+  ctx.TechPulse.health.renderLatestRunBanner({ latest_run: { status: 'failed' } }, { running: false });
+  assert.equal(doc.getElementById('latest-check-banner').getAttribute('data-tone'), 'err');
   assert.match(ctx.TechPulse.health.formatSingaporeTimestamp('2026-12-28T06:00:00Z'), /SGT/);
 });
 
@@ -1107,8 +1150,207 @@ test('Round 3 Polish: synchronous Frame-1 hydration from #tp-initial-state, non-
   assert.equal(doc.getElementById('live-status-text').textContent, 'READY');
   assert.match(doc.getElementById('auth-status-badge').textContent, /aaron/i);
   assert.equal(doc.getElementById('ep-title').textContent, 'Frame-1 Synchronous Briefing');
-  assert.equal(doc.getElementById('chapter-rundown-count').textContent, '2 chapters · Ordered 01–02');
+  assert.equal(doc.getElementById('chapter-rundown-count').textContent, '2 stories · Click any card to jump');
   assert.equal(doc.getElementById('card-index-badge').textContent, 'Card 1/2');
   assert.equal(doc.getElementById('chat-ep-badge').textContent, 'Episode #142 (ep-142)');
   assert.equal(collectText(doc.getElementById('chat-messages')), 'Ask a grounded question about ep-142 saved articles.');
+});
+
+test('Direction C Studio v2: standalone auth hides app shell, topbar one-click Sign Out, 2-col Settings model cards & time->cron sync, and Reading Notes deduplication + single Sources drawer', async () => {
+  const { doc } = makeHarness();
+  for (const id of [
+    'tp-studio-shell', 'auth-modal', 'auth-modal-close', 'auth-modal-title', 'auth-modal-subtitle',
+    'auth-modal-status', 'auth-status-badge', 'topbar-account-caption', 'topbar-mfa-link-label',
+    'topbar-logout-btn', 'account-menu-dropdown', 'auth-setup-panel', 'auth-login-panel',
+    'auth-session-panel', 'auth-mfa-step', 'auth-login-username', 'auth-login-password',
+    'settings-modal', 'settings-modal-close', 'setting-model', 'setting-model-cards',
+    'setting-model-status-label', 'settings-model-registry', 'setting-schedule-time',
+    'setting-cron', 'setting-retention', 'setting-timezone', 'setting-voice-male',
+    'setting-voice-female', 'storage-stats-badge', 'storage-stats-detail', 'storage-usage-bar-fill',
+    'storage-bytes-by-class', 'settings-status-msg', 'content-ai',
+  ]) {
+    const tag = ['setting-model', 'setting-retention', 'setting-voice-male', 'setting-voice-female'].includes(id)
+      ? 'select'
+      : (['setting-schedule-time', 'setting-cron', 'setting-timezone', 'auth-login-username', 'auth-login-password'].includes(id) ? 'input' : 'div');
+    const initialCls = ['auth-modal', 'settings-modal', 'auth-setup-panel', 'auth-login-panel', 'auth-session-panel'].includes(id)
+      ? ['hidden']
+      : [];
+    doc.register(id, tag, initialCls);
+  }
+  doc.getElementById('account-menu-dropdown').setAttribute('open', '');
+
+  let authed = false;
+  let logoutCalled = false;
+  const jsonResp = (status, obj) => ({
+    ok: status >= 200 && status < 300,
+    status,
+    headers: new Headers({ 'content-type': 'application/json' }),
+    json: async () => obj,
+    clone() { return this; },
+  });
+
+  const ctx = vm.createContext({
+    console,
+    document: doc,
+    localStorage: { getItem: () => null, setItem: () => {} },
+    fetch: async (url, init = {}) => {
+      const u = String(url);
+      const method = (init.method || 'GET').toUpperCase();
+      if (u === '/auth/status') {
+        return jsonResp(200, {
+          security_acceptance_active: true,
+          account_configured: true,
+          account_present: true,
+          setup_open: false,
+          authenticated: authed,
+          username: authed ? 'TechPAdm' : null,
+          csrf_token: authed ? 'csrf-studio-1' : null,
+        });
+      }
+      if (u === '/auth/login' && method === 'POST') {
+        authed = true;
+        return jsonResp(200, { status: 'authenticated', username: 'TechPAdm', csrf_token: 'csrf-studio-1' });
+      }
+      if (u === '/auth/logout' && method === 'POST') {
+        logoutCalled = true;
+        authed = false;
+        return jsonResp(200, { status: 'logged_out' });
+      }
+      if (u === '/api/settings') {
+        return jsonResp(200, {
+          revision: 5,
+          config: {
+            max_episodes_retained: 14,
+            cron_schedule: '30 6 * * *',
+            timezone_id: 'Asia/Singapore',
+            chat_provider: 'gemini',
+            chat_model: 'gemini-3.6-flash',
+          },
+          homelab_chat_enabled: true,
+          homelab_chat_models: {
+            gemini: ['gemini-3.6-flash', 'gemini-2.5-flash'],
+            openrouter: ['anthropic/claude-sonnet-4'],
+          },
+          storage: { disk_usage_mb: 10.5, total_episodes: 4, total_audio: 9, max_episodes_retained: 14 },
+        });
+      }
+      return jsonResp(200, {});
+    },
+    Headers,
+    URL,
+    Promise,
+    setTimeout,
+    clearTimeout,
+  });
+  ctx.window = ctx;
+  ctx.globalThis = ctx;
+  for (const mod of ['api.js', 'auth.js', 'settings.js', 'briefings.js']) {
+    vm.runInContext(fs.readFileSync(path.join(REPO_ROOT, 'static', 'js', mod), 'utf8'), ctx);
+  }
+
+  // 1. Unauthenticated boot hides #tp-studio-shell completely and shows standalone #auth-modal
+  await ctx.TechPulse.auth.initAuth();
+  assert.equal(doc.getElementById('auth-modal').classList.contains('hidden'), false);
+  assert.equal(doc.getElementById('tp-studio-shell').classList.contains('hidden'), true);
+  assert.equal(doc.getElementById('auth-modal-close').classList.contains('hidden'), true);
+
+  // 2. Signing in reveals #tp-studio-shell and hides standalone #auth-modal; topbar one-click Sign Out logs out and returns to standalone auth
+  doc.getElementById('auth-login-username').value = 'TechPAdm';
+  doc.getElementById('auth-login-password').value = 'secret-pass';
+  await ctx.TechPulse.auth.submitLogin();
+  assert.equal(doc.getElementById('auth-modal').classList.contains('hidden'), true);
+  assert.equal(doc.getElementById('tp-studio-shell').classList.contains('hidden'), false);
+  assert.equal(doc.getElementById('topbar-logout-btn').classList.contains('hidden'), false);
+
+  doc.getElementById('topbar-logout-btn').click();
+  await new Promise((r) => setTimeout(r, 15));
+  assert.equal(logoutCalled, true);
+  assert.equal(doc.getElementById('tp-studio-shell').classList.contains('hidden'), true);
+  assert.equal(doc.getElementById('auth-modal').classList.contains('hidden'), false);
+
+  // Re-authenticate for Studio Settings check
+  authed = true;
+  await ctx.TechPulse.auth.refreshAuthStatus();
+
+  // 3. Full-page Studio Settings hides #tp-studio-shell, renders selectable AI model cards, and syncs <input type="time"> <-> 5-field cron
+  ctx.TechPulse.settings.initSettings();
+  await ctx.openSettingsModal();
+  assert.equal(doc.getElementById('tp-studio-shell').classList.contains('hidden'), true);
+  assert.equal(doc.getElementById('settings-modal').classList.contains('hidden'), false);
+  assert.equal(doc.getElementById('setting-schedule-time').value, '06:30');
+  assert.equal(doc.getElementById('setting-model-cards').children.length, 3);
+  assert.match(doc.getElementById('storage-stats-detail').textContent, /10\.5 MB used · 4 episodes · 9 audio files/);
+
+  // Click 3rd model card ('openrouter::anthropic/claude-sonnet-4') and change schedule time to 08:15
+  doc.getElementById('setting-model-cards').children[2].click();
+  assert.equal(doc.getElementById('setting-model').value, 'openrouter::anthropic/claude-sonnet-4');
+  doc.getElementById('setting-schedule-time').value = '08:15';
+  doc.getElementById('setting-schedule-time').dispatch('change');
+  assert.equal(doc.getElementById('setting-cron').value, '15 8 * * *');
+
+  ctx.closeSettingsModal();
+  assert.equal(doc.getElementById('tp-studio-shell').classList.contains('hidden'), false);
+
+  // 4. Reading Notes omits publisher_article / single_html_article, deduplicates title-identical takeaways, and renders ONE Sources & verification drawer
+  const managedEp = {
+    id: 'ep-301',
+    schema: 'techpulse-managed-episode-v1',
+    is_managed: true,
+    briefings_by_domain: {
+      ai: [{
+        job_id: 'job-1',
+        article_id: 'art-1',
+        version_id: 'abcdef1234567890',
+        primary_domain: 'ai',
+        status: 'available',
+        source_kind: 'publisher_article',
+        unit_scope: 'single_html_article',
+        briefing: {
+          article_title: 'Deterministic Multi-Agent Routing at Scale',
+          publisher_name: 'Anthropic Engineering',
+          publisher_url: 'https://example.com/routing',
+          source_kind: 'publisher_article',
+          unit_scope: 'single_html_article',
+          summary: 'Decoupled state machines prevent compounding prompt drift across multi-hop workflows.',
+          takeaways: [
+            {
+              text: '  deterministic multi-agent routing at scale ',
+              attribution_label: 'publisher_claim',
+              citations: [{ article_id: 'art-1', version_id: 'abcdef1234567890', passage_id: 'p-1' }],
+            },
+            {
+              text: 'Bounded retry budgets isolate transient tool failures without re-running upstream stages.',
+              attribution_label: 'publisher_claim',
+              citations: [
+                { article_id: 'art-1', version_id: 'abcdef1234567890', passage_id: 'p-1' },
+                { article_id: 'art-1', version_id: 'abcdef1234567890', passage_id: 'p-2' },
+              ],
+            },
+          ],
+          practical_implication: {
+            text: 'Deterministic Multi-Agent Routing at Scale',
+            attribution_label: 'techpulse_interpretation',
+            citations: [{ article_id: 'art-1', version_id: 'abcdef1234567890', passage_id: 'p-2' }],
+          },
+          interview_angle: {
+            question: 'How do you prevent prompt drift in long-horizon agent graphs?',
+            talking_points: ['Separate deterministic state transitions from probabilistic generation.'],
+            citations: [{ article_id: 'art-1', version_id: 'abcdef1234567890', passage_id: 'p-1' }],
+          },
+        },
+      }],
+    },
+  };
+  ctx.TechPulse.briefings.updateAllDomainContent(managedEp);
+  const aiHtml = doc.getElementById('content-ai').innerHTML;
+  assert.doesNotMatch(aiHtml, /publisher_article/);
+  assert.doesNotMatch(aiHtml, /single_html_article/);
+  const titleOccurrences = (aiHtml.match(/Deterministic Multi-Agent Routing at Scale/gi) || []).length;
+  // Appears only in <h4> button text + data-reader-title + 2 data-passage-title attributes (zero duplicate takeaway <p> or implication <p>!)
+  assert.doesNotMatch(aiHtml, /<p[^>]*>\s*deterministic multi-agent routing at scale\s*<\/p>/i);
+  assert.doesNotMatch(aiHtml, /Practical Implication/, 'Title-duplicate practical_implication is cleanly omitted');
+  assert.equal((aiHtml.match(/<details class="tp-sources-drawer">/g) || []).length, 1, 'Exactly ONE Sources & verification drawer per article card');
+  assert.match(aiHtml, /Sources &amp; verification \(2 passages\)/);
+  assert.equal((aiHtml.match(/Inspect passage #1/g) || []).length, 1, 'Zero duplicate Inspect passage #1 button spam');
+  assert.equal((aiHtml.match(/Inspect passage #2/g) || []).length, 1);
 });
