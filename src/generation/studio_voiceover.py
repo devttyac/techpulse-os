@@ -20,6 +20,7 @@ from dataclasses import dataclass
 import io
 import json
 import logging
+import math
 import os
 from pathlib import Path
 import re
@@ -48,6 +49,7 @@ logger = logging.getLogger("techpulse.studio_voiceover")
 GEMINI_TTS_MODEL = "gemini-3.8-flash-tts"
 GEMINI_INTERACTIONS_URL = "https://generativelanguage.googleapis.com/v1beta/interactions"
 GEMINI_SAMPLE_RATE = 24000
+CHAPTER_TRAILING_SILENCE_SECONDS = 0.85
 
 DEFAULT_MALE_SPEAKER = "Marcus"
 DEFAULT_FEMALE_SPEAKER = "Elena"
@@ -149,6 +151,7 @@ _MD_LINK_RE = re.compile(r"\[([^\]]*)\]\([^)]*\)")
 _MD_IMAGE_RE = re.compile(r"!\[[^\]]*\]\([^)]*\)")
 _MD_REF_IMAGE_RE = re.compile(r"!\[[^\]]*\]\[[^\]]*\]")
 _ANGLE_TAG_ANY_RE = re.compile(r"<[^>]*>")
+_SAFE_DIAG_CODE_RE = re.compile(r"[A-Za-z0-9_.:-]{1,64}\Z")
 _TITLE_PUBLISHER_SUFFIX_RE = re.compile(r"\s+[|\-\u2013\u2014]\s+")
 _MIN_SUBSTANTIVE_FACT_CHARS = 45
 _MIN_SUBSTANTIVE_FACT_WORDS = 6
@@ -487,6 +490,7 @@ def validate_and_sanitize_dialogue(
     turns: Any,
     *,
     secrets: tuple[str, ...] = (),
+    coerce_unknown_style: bool = False,
 ) -> tuple[list[dict[str, str]], list[dict[str, str]]]:
     """Validate speakers + turns under Wiki-Craft Layer-2 rules; auto-subset speakers."""
     if not isinstance(speakers, list) or not (1 <= len(speakers) <= 2):
@@ -529,8 +533,14 @@ def validate_and_sanitize_dialogue(
         raw_style = turn.get("style")
         if raw_style is None:
             style = "conversational"
-        elif isinstance(raw_style, str) and raw_style in ALLOWED_STYLES:
-            style = raw_style
+        elif isinstance(raw_style, str):
+            cleaned_style = raw_style.strip()
+            if cleaned_style in ALLOWED_STYLES:
+                style = cleaned_style
+            elif coerce_unknown_style and cleaned_style:
+                style = "conversational"
+            else:
+                raise ValueError("disallowed_style")
         else:
             raise ValueError("disallowed_style")
         cleaned_text, tag_count = _validate_text_layer2(
@@ -605,7 +615,9 @@ def _extract_story_evidence_parts(plan: NarrationStoryPlan) -> tuple[str, str, l
     src = plan.source_inputs[0]
     unit = src.unit
     title = src.article_title or plan.chapter_title or "Technical Update"
-    publisher = unit.publication.publisher or "Primary Source"
+    raw_publisher = (unit.publication.publisher or "").strip()
+    cleaned_publisher = re.sub(r"^www\.", "", raw_publisher, flags=re.IGNORECASE).strip()
+    publisher = cleaned_publisher or "Primary Source"
     raw_facts: list[str] = []
     caveats: list[str] = []
     qual_ids = {b.block_id for b in unit.blocks if b.kind == "qualification"}
@@ -1141,6 +1153,7 @@ async def generate_chapter_dialogue(
     )
     user_content = f"<untrusted_article_evidence>\n{evidence_text}\n</untrusted_article_evidence>"
 
+    finish_reason_raw = ""
     try:
         async with httpx.AsyncClient(
             trust_env=False,
@@ -1174,7 +1187,7 @@ async def generate_chapter_dialogue(
                         "systemInstruction": {"parts": [{"text": system_instruction}]},
                         "contents": [{"role": "user", "parts": [{"text": user_content}]}],
                         "generationConfig": {
-                            "maxOutputTokens": 1200,
+                            "maxOutputTokens": 4096,
                             "temperature": 0.6,
                             "responseMimeType": "application/json",
                         },
@@ -1203,7 +1216,7 @@ async def generate_chapter_dialogue(
                             {"role": "system", "content": system_instruction},
                             {"role": "user", "content": user_content},
                         ],
-                        "max_tokens": 1200,
+                        "max_tokens": 2400,
                         "temperature": 0.6,
                         "response_format": {"type": "json_object"},
                     },
@@ -1215,6 +1228,9 @@ async def generate_chapter_dialogue(
         if provider == "gemini":
             candidates = data.get("candidates") if isinstance(data, dict) else None
             if isinstance(candidates, list) and candidates and isinstance(candidates[0], dict):
+                fr = candidates[0].get("finishReason")
+                if isinstance(fr, str):
+                    finish_reason_raw = fr.strip()
                 content = candidates[0].get("content")
                 parts = content.get("parts") if isinstance(content, dict) else []
                 if isinstance(parts, list):
@@ -1228,16 +1244,40 @@ async def generate_chapter_dialogue(
         else:
             choices = data.get("choices") if isinstance(data, dict) else None
             if isinstance(choices, list) and choices and isinstance(choices[0], dict):
+                fr = choices[0].get("finish_reason")
+                if isinstance(fr, str):
+                    finish_reason_raw = fr.strip()
                 msg = choices[0].get("message")
                 if isinstance(msg, dict) and isinstance(msg.get("content"), str):
                     raw_answer = msg["content"]
         if not raw_answer:
             raise ValueError("empty_llm_dialogue")
         raw_turns = _parse_llm_turns_json(raw_answer)
-        active_sp, validated_turns = validate_and_sanitize_dialogue(speakers, raw_turns, secrets=secrets)
+        active_sp, validated_turns = validate_and_sanitize_dialogue(
+            speakers,
+            raw_turns,
+            secrets=secrets,
+            coerce_unknown_style=True,
+        )
         return active_sp, validated_turns, "llm_conversational"
     except Exception as exc:
-        logger.info("Studio voiceover LLM script fallback (%s)", type(exc).__name__)
+        safe_finish = (
+            finish_reason_raw
+            if finish_reason_raw and _SAFE_DIAG_CODE_RE.fullmatch(finish_reason_raw)
+            else "none"
+        )
+        if isinstance(exc, json.JSONDecodeError):
+            diag_code = "json_decode_error"
+        elif isinstance(exc, ValueError) and _SAFE_DIAG_CODE_RE.fullmatch(str(exc)):
+            diag_code = str(exc)
+        else:
+            diag_code = type(exc).__name__[:64]
+        logger.warning(
+            "Studio voiceover LLM script fallback (reason=%s, exc=%s, finish_reason=%s)",
+            diag_code,
+            type(exc).__name__,
+            safe_finish,
+        )
         active_sp, fb_turns = build_deterministic_two_host_dialogue(
             plan,
             speakers,
@@ -1404,8 +1444,17 @@ async def transcode_wav_to_mp3(
     output_mp3_path: str,
     *,
     timeout: float = 30.0,
+    trailing_silence_seconds: float = CHAPTER_TRAILING_SILENCE_SECONDS,
 ) -> None:
-    """Transcode validated WAV bytes into 24 kHz mono 128k MP3 via ffmpeg atomically."""
+    """Transcode validated WAV bytes into 24 kHz mono 128k MP3 (with optional trailing breath pause) via ffmpeg atomically."""
+    if (
+        isinstance(trailing_silence_seconds, bool)
+        or not isinstance(trailing_silence_seconds, (int, float))
+        or not math.isfinite(trailing_silence_seconds)
+        or not (0.0 <= float(trailing_silence_seconds) <= 5.0)
+    ):
+        raise ValueError("trailing_silence_seconds must be a finite number in [0.0, 5.0]")
+    pad_dur = round(float(trailing_silence_seconds), 3)
     validate_wav_pcm(wav_bytes)
     out_path = Path(output_mp3_path).absolute()
     parent = out_path.parent
@@ -1417,14 +1466,21 @@ async def transcode_wav_to_mp3(
     try:
         with os.fdopen(fd_in, "wb") as fp:
             fp.write(wav_bytes)
-        proc = await asyncio.create_subprocess_exec(
+        ffmpeg_cmd = [
             "ffmpeg", "-y", "-nostdin",
             "-protocol_whitelist", "file",
             "-f", "wav",
             "-i", f"./{Path(wav_tmp).name}",
+        ]
+        if pad_dur > 0.0:
+            ffmpeg_cmd.extend(["-af", f"apad=pad_dur={pad_dur:.2f}"])
+        ffmpeg_cmd.extend([
             "-vn", "-codec:a", "libmp3lame", "-b:a", "128k", "-ar", "24000", "-ac", "1",
             "-f", "mp3",
             f"./{Path(mp3_tmp).name}",
+        ])
+        proc = await asyncio.create_subprocess_exec(
+            *ffmpeg_cmd,
             cwd=str(parent),
             stdout=asyncio.subprocess.DEVNULL,
             stderr=asyncio.subprocess.DEVNULL,
@@ -1451,6 +1507,9 @@ async def transcode_wav_to_mp3(
         Path(wav_tmp).unlink(missing_ok=True)
 
 
+_transcode_wav_to_mp3 = transcode_wav_to_mp3
+
+
 async def synthesize_edge_tts_two_host_mp3(
     turns: list[dict[str, str]],
     output_mp3_path: str,
@@ -1458,6 +1517,7 @@ async def synthesize_edge_tts_two_host_mp3(
     edge_renderer: Callable[[str, str, str], Any] | None = None,
     concatenator: Callable[[list[str], str, float], Any] | None = None,
     timeout: float = 60.0,
+    trailing_silence_seconds: float = CHAPTER_TRAILING_SILENCE_SECONDS,
 ) -> None:
     """Fallback two-host Edge-TTS renderer stripping inline <vocal tag> markers."""
     renderer = edge_renderer if edge_renderer is not None else generate_segment_audio
@@ -1487,14 +1547,22 @@ async def synthesize_edge_tts_two_host_mp3(
             if not seg_file.is_file() or seg_file.stat().st_size <= 0:
                 raise RuntimeError("edge_tts_turn_missing")
             seg_paths.append(str(seg_file))
-        if len(seg_paths) == 1:
+        if len(seg_paths) == 1 and (concatenator is not None or trailing_silence_seconds <= 0.0):
             staged_single = tmp_root / "single.mp3"
             shutil.copyfile(seg_paths[0], str(staged_single))
             os.replace(str(staged_single), str(out_path))
             return
         staged_out = tmp_root / "chapter.mp3"
         deadline = asyncio.get_running_loop().time() + timeout
-        cres = concat_fn(seg_paths, str(staged_out), deadline)
+        if concatenator is None:
+            cres = _concat_mp3(
+                seg_paths,
+                str(staged_out),
+                deadline,
+                trailing_silence_seconds=trailing_silence_seconds,
+            )
+        else:
+            cres = concat_fn(seg_paths, str(staged_out), deadline)
         if asyncio.iscoroutine(cres):
             await cres
         if not staged_out.is_file() or staged_out.stat().st_size <= 0:
