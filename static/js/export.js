@@ -20,11 +20,11 @@
     }
     statusEl.classList.remove('hidden');
     if (tone === 'error') {
-      statusEl.className = 'text-[11px] font-mono text-rose-400 tp-wrap';
+      statusEl.className = 'text-[10.5px] font-mono text-[var(--status-err)] tp-wrap';
     } else if (tone === 'success') {
-      statusEl.className = 'text-[11px] font-mono text-emerald-400 tp-wrap';
+      statusEl.className = 'text-[10.5px] font-mono bc-sage-text tp-wrap';
     } else {
-      statusEl.className = 'text-[11px] font-mono text-cyan-400 tp-wrap';
+      statusEl.className = 'text-[10.5px] font-mono theme-accent-text tp-wrap';
     }
   }
 

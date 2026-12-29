@@ -1,13 +1,50 @@
 /**
- * TechPulse OS — Read-Only Interview Practice Flip Deck (TP30, TP42)
- * Reuses validated InterviewAngle / PracticeCard objects only.
- * Mastery %, XP, Freq scoring, and recall persistence are permanently removed.
+ * TechPulse OS — 3D Tactile Interview Practice Flip Deck (TP30, TP42)
+ * Real 3D rotateY(180deg) preserve-3d card with semantic <ul><li> talking points,
+ * click/Space flip interaction, and grounded 8-domain synthesis on demo/legacy episodes.
  */
 (function (global) {
   'use strict';
 
   let flashcards = [];
   let currentCardIndex = 0;
+  let eventsBound = false;
+
+  function resolveDomainSlug(rawDomain, domainIds) {
+    if (typeof rawDomain !== 'string' || !rawDomain.trim()) return '';
+    const cleaned = rawDomain.trim().toLowerCase();
+    if (domainIds.includes(cleaned)) return cleaned;
+    if (cleaned.includes('gov') || cleaned.includes('nist') || cleaned.includes('compliance')) return 'gov';
+    if (cleaned.includes('finops') || cleaned.includes('cost') || cleaned.includes('token')) return 'finops';
+    if (cleaned.includes('cloud') || cleaned.includes('azure') || cleaned.includes('aws')) return 'cloud';
+    if (cleaned.includes('data') || cleaned.includes('lake') || cleaned.includes('fabric')) return 'data';
+    if (cleaned.includes('sec') || cleaned.includes('trust') || cleaned.includes('spiffe')) return 'sec';
+    if (cleaned.includes('devops') || cleaned.includes('sre') || cleaned.includes('ebpf')) return 'devops';
+    if (cleaned.includes('arch') || cleaned.includes('distributed') || cleaned.includes('consensus')) return 'arch';
+    if (cleaned.includes('ai') || cleaned.includes('agent')) return 'ai';
+    return '';
+  }
+
+  function splitTalkingPoints(card) {
+    if (!card) return [];
+    if (Array.isArray(card.talking_points) && card.talking_points.length > 0) {
+      return card.talking_points
+        .map((pt) => String(pt == null ? '' : pt).trim())
+        .filter(Boolean);
+    }
+    const raw = typeof card.answer === 'string' ? card.answer.trim() : '';
+    if (!raw) return [];
+    const lines = raw
+      .split(/\r?\n+/)
+      .map((line) => line.replace(/^\s*(?:[-*•]|\d+\.)\s*/, '').trim())
+      .filter(Boolean);
+    if (lines.length > 1) return lines;
+    const sentences = raw
+      .split(/(?<=[.!?])\s+(?=[A-Z0-9])/)
+      .map((s) => s.trim())
+      .filter(Boolean);
+    return sentences.length > 1 ? sentences : [raw];
+  }
 
   function episodeCards(ep) {
     if (!ep || typeof ep !== 'object') return [];
@@ -23,27 +60,26 @@
         card && typeof card.front_question === 'string' && card.front_question.trim() &&
         (Array.isArray(card.back_talking_points) ? card.back_talking_points.length > 0 : typeof card.answer === 'string')
       ).map((card) => {
-        const dom = card.primary_domain || card.domain || 'ai';
-        const style = styles[dom] || styles.ai || { badgeBg: 'bg-indigo-500/20 text-indigo-300' };
-        const points = Array.isArray(card.back_talking_points)
-          ? card.back_talking_points.join(' • ')
-          : String(card.answer || '');
+        const dom = resolveDomainSlug(card.primary_domain || card.domain, domainIds) || 'ai';
+        const style = styles[dom] || styles.ai || { label: dom.toUpperCase() };
+        const pts = Array.isArray(card.back_talking_points)
+          ? card.back_talking_points
+          : [];
         const citations = Array.isArray(card.citations) ? card.citations : [];
         return {
           card_id: card.card_id || '',
           article_id: card.article_id || '',
           version_id: card.version_id || '',
           domain: dom,
-          domainLabel: (style.label || dom.toUpperCase()),
+          domainLabel: style.label || dom.toUpperCase(),
           question: card.front_question,
-          answer: points,
-          talking_points: Array.isArray(card.back_talking_points) ? card.back_talking_points : [],
+          answer: pts.length ? pts.join('\n') : String(card.answer || ''),
+          talking_points: pts,
           cite: (card.article_title ? card.article_title + ' · ' : '') + (card.publisher_url || ''),
           publisher_url: card.publisher_url || '',
           citations,
           is_hypothetical: Boolean(card.is_hypothetical),
           hypothetical_label: card.hypothetical_label || 'Hypothetical scenario',
-          color_class: style.badgeBg,
         };
       });
     }
@@ -55,29 +91,106 @@
       : { state: 'absent', byId: new Map() };
     const cards = Array.isArray(ep.flashcards) ? ep.flashcards : [];
     if (display.state === 'invalid') return [];
+
     if (display.state === 'absent') {
-      return cards.filter((card) => card && (!ep.content_availability ||
-        (domainIds.includes(card.domain) && tp.episodes && tp.episodes.hasDomainContent(ep, card.domain))));
+      const hasContentFn = (d) => (!ep.content_availability ||
+        (domainIds.includes(d) && tp.episodes && typeof tp.episodes.hasDomainContent === 'function' && tp.episodes.hasDomainContent(ep, d)));
+
+      const result = [];
+      const coveredDomains = new Set();
+
+      cards.forEach((card) => {
+        if (!card || typeof card.question !== 'string' || !card.question.trim()) return;
+        const resolvedDom = resolveDomainSlug(card.domain, domainIds);
+        if (ep.content_availability && (!resolvedDom || !hasContentFn(resolvedDom))) return;
+        const domKey = resolvedDom || 'ai';
+        const style = styles[domKey] || { label: String(card.domain || domKey.toUpperCase()) };
+        const tk = ep.takeaways && typeof ep.takeaways === 'object' ? ep.takeaways[domKey] : null;
+        const fallbackUrl = (card.publisher_url) ||
+          (tk && Array.isArray(tk.sources) && tk.sources[0] && tk.sources[0].url) || '';
+        coveredDomains.add(domKey);
+        result.push({
+          domain: domKey,
+          domainLabel: style.label || String(card.domain || domKey.toUpperCase()),
+          question: card.question,
+          answer: String(card.answer || ''),
+          talking_points: Array.isArray(card.talking_points) ? card.talking_points : [],
+          cite: card.cite || '',
+          publisher_url: fallbackUrl,
+        });
+      });
+
+      // Synthesize grounded domain cards from ep.takeaways when ep.flashcards has fewer cards than populated takeaways
+      const takeawaysMap = ep.takeaways && typeof ep.takeaways === 'object' ? ep.takeaways : null;
+      if (takeawaysMap) {
+        domainIds.forEach((dom) => {
+          if (coveredDomains.has(dom)) return;
+          const tk = takeawaysMap[dom];
+          if (!tk || typeof tk !== 'object') return;
+          if (tk.status === 'no_received_candidates' || tk.status === 'source_unavailable') return;
+          if (ep.content_availability && !hasContentFn(dom)) return;
+          const bullets = Array.isArray(tk.bullets)
+            ? tk.bullets.filter((b) => typeof b === 'string' && b.trim()).map((b) => b.trim())
+            : [];
+          const framing = typeof tk.interview_framing === 'string' ? tk.interview_framing.trim() : '';
+          const title = typeof tk.title === 'string' ? tk.title.trim() : '';
+          if (!bullets.length && !framing && !title) return;
+
+          const style = styles[dom] || { label: dom.toUpperCase() };
+          const points = bullets.slice(0, 3);
+          if (framing) points.push(framing);
+          const firstSource = Array.isArray(tk.sources) && tk.sources[0] ? tk.sources[0] : null;
+          const sourceCite = firstSource
+            ? [firstSource.title, firstSource.url].filter(Boolean).join(' · ')
+            : (tk.badge || style.label || dom.toUpperCase());
+
+          coveredDomains.add(dom);
+          result.push({
+            domain: dom,
+            domainLabel: style.label || dom.toUpperCase(),
+            question: title
+              ? ('In an enterprise architecture review, how would you evaluate and frame ' + title + '?')
+              : ('Summarize the core architectural trade-offs for ' + (style.label || dom.toUpperCase()) + '.'),
+            answer: points.join('\n'),
+            talking_points: points,
+            cite: sourceCite,
+            publisher_url: (firstSource && firstSource.url) || '',
+          });
+        });
+      }
+
+      return result;
     }
+
     return cards.flatMap((card) => {
       const story = card && display.byId.get(card.story_id);
       if (!story || typeof card.question !== 'string' || typeof card.answer !== 'string') return [];
-      const style = styles[story.domain] || styles.ai || { badgeBg: 'bg-indigo-500/20 text-indigo-300' };
+      const style = styles[story.domain] || styles.ai || { label: story.domain.toUpperCase() };
       return [{
         domain: story.domain,
+        domainLabel: style.label || story.domain.toUpperCase(),
         story_id: story.story_id,
         question: card.question,
         answer: card.answer,
         cite: story.source_title + ' · ' + story.source_name + ' · ' + story.source_url,
         publisher_url: story.source_url,
-        color_class: style.badgeBg,
       }];
     });
+  }
+
+  function setFaceInert(faceEl, isInert) {
+    if (!faceEl) return;
+    faceEl.inert = Boolean(isInert);
+    if (typeof faceEl.setAttribute === 'function' && typeof faceEl.removeAttribute === 'function') {
+      if (isInert) faceEl.setAttribute('inert', '');
+      else faceEl.removeAttribute('inert');
+    }
   }
 
   function syncFaceState(flipped) {
     const doc = global.document;
     if (!doc) return;
+    const inner = doc.getElementById('flashcard-inner');
     const frontFace = doc.getElementById('fc-front-face');
     const backFace = doc.getElementById('fc-back-face');
     const flipBtn = doc.getElementById('fc-flip');
@@ -86,24 +199,30 @@
     const pubLink = doc.getElementById('fc-publisher-link');
     const hasCard = flashcards.length > 0;
 
+    if (inner && inner.classList) {
+      if (flipped) {
+        inner.classList.add('is-flipped');
+        inner.classList.add('flipped');
+      } else {
+        inner.classList.remove('is-flipped');
+        inner.classList.remove('flipped');
+      }
+    }
+
+    // Both faces stay mounted in the 3D CSS grid (never display:none / .hidden)
     if (frontFace) {
       frontFace.setAttribute('aria-hidden', String(flipped));
-      if (frontFace.classList) {
-        if (flipped) frontFace.classList.add('hidden');
-        else frontFace.classList.remove('hidden');
-      }
+      setFaceInert(frontFace, flipped);
     }
     if (backFace) {
       backFace.setAttribute('aria-hidden', String(!flipped));
-      if (backFace.classList) {
-        if (flipped) backFace.classList.remove('hidden');
-        else backFace.classList.add('hidden');
-      }
+      setFaceInert(backFace, !flipped);
     }
     if (flipBtn) {
       flipBtn.disabled = !hasCard || flipped;
       flipBtn.setAttribute('aria-disabled', String(!hasCard || flipped));
       flipBtn.setAttribute('aria-pressed', String(flipped));
+      flipBtn.setAttribute('tabindex', !flipped && hasCard ? '0' : '-1');
     }
     if (flipBackBtn) {
       flipBackBtn.disabled = !hasCard || !flipped;
@@ -116,6 +235,34 @@
     if (pubLink) {
       const canRead = flipped && pubLink.classList && !pubLink.classList.contains('hidden');
       pubLink.setAttribute('tabindex', canRead ? '0' : '-1');
+    }
+  }
+
+  function renderAnswerBullets(doc, answerEl, card) {
+    if (!answerEl) return;
+    if (typeof answerEl.replaceChildren === 'function') {
+      answerEl.replaceChildren();
+    } else {
+      answerEl.textContent = '';
+    }
+    if (!card) {
+      answerEl.textContent = '';
+      return;
+    }
+    const bullets = splitTalkingPoints(card);
+    if (!bullets.length) {
+      answerEl.textContent = '';
+      return;
+    }
+    if (doc && typeof doc.createElement === 'function' && typeof answerEl.appendChild === 'function') {
+      bullets.forEach((pt) => {
+        const li = doc.createElement('li');
+        li.className = 'tp-wrap';
+        li.textContent = pt;
+        answerEl.appendChild(li);
+      });
+    } else {
+      answerEl.textContent = bullets.join(' • ');
     }
   }
 
@@ -132,7 +279,6 @@
       else cardElement.removeAttribute('data-story-id');
       if (card && card.article_id) cardElement.setAttribute('data-article-id', card.article_id);
       else cardElement.removeAttribute('data-article-id');
-      cardElement.classList.remove('flipped');
     }
 
     for (const id of ['fc-prev', 'fc-next']) {
@@ -143,13 +289,13 @@
     const hypoBadge = doc.getElementById('fc-hypothetical-badge');
     const pubLink = doc.getElementById('fc-publisher-link');
     const inspectBtn = doc.getElementById('fc-inspect-passage-btn');
+    const answerEl = doc.getElementById('fc-answer');
 
     if (!card) {
       currentCardIndex = 0;
       const emptyMap = [
         ['fc-domain-badge', 'No cards'],
         ['fc-question', 'No practice cards available for this episode.'],
-        ['fc-answer', ''],
         ['fc-source-cite', ''],
         ['card-index-badge', 'Card 0/0']
       ];
@@ -157,6 +303,7 @@
         const el = doc.getElementById(id);
         if (el) el.textContent = text;
       }
+      renderAnswerBullets(doc, answerEl, null);
       if (hypoBadge) { hypoBadge.textContent = ''; hypoBadge.classList.add('hidden'); }
       if (pubLink) { pubLink.href = '#'; pubLink.classList.add('hidden'); }
       if (inspectBtn) { inspectBtn.classList.add('hidden'); }
@@ -167,7 +314,10 @@
     const badge = doc.getElementById('fc-domain-badge');
     if (badge) {
       badge.textContent = card.domainLabel || card.domain;
-      badge.className = 'px-2 py-0.5 rounded text-[10px] font-mono font-bold ' + (card.color_class || 'bg-indigo-500/20 text-indigo-300');
+      badge.className = 'tp-dom-badge';
+      if (typeof badge.setAttribute === 'function') {
+        badge.setAttribute('data-domain', card.domain || 'ai');
+      }
     }
 
     if (hypoBadge) {
@@ -183,8 +333,7 @@
     const q = doc.getElementById('fc-question');
     if (q) q.textContent = card.question;
 
-    const a = doc.getElementById('fc-answer');
-    if (a) a.textContent = card.answer;
+    renderAnswerBullets(doc, answerEl, card);
 
     const c = doc.getElementById('fc-source-cite');
     if (c) c.textContent = card.cite || '';
@@ -222,10 +371,10 @@
     if (!flashcards.length) return;
     const doc = global.document;
     const inner = doc ? doc.getElementById('flashcard-inner') : null;
-    if (!inner) return;
-    const flipped = inner.classList.toggle('flipped');
-    syncFaceState(flipped);
-    const targetBtn = doc.getElementById(flipped ? 'fc-flip-back' : 'fc-flip');
+    if (!inner || !inner.classList) return;
+    const willFlip = !(inner.classList.contains('is-flipped') || inner.classList.contains('flipped'));
+    syncFaceState(willFlip);
+    const targetBtn = doc.getElementById(willFlip ? 'fc-flip-back' : 'fc-flip');
     if (targetBtn && typeof targetBtn.focus === 'function') targetBtn.focus();
   }
 
@@ -243,10 +392,53 @@
     renderFlashcard();
   }
 
+  function selectCardByDomain(domainSlug) {
+    if (!flashcards.length || !domainSlug) return false;
+    const target = String(domainSlug).trim().toLowerCase();
+    const foundIdx = flashcards.findIndex((c) => c && String(c.domain || '').toLowerCase() === target);
+    if (foundIdx === -1) return false;
+    currentCardIndex = foundIdx;
+    renderFlashcard();
+    return true;
+  }
+
   function setEpisodeCards(ep) {
     flashcards = ep ? episodeCards(ep) : [];
     currentCardIndex = 0;
     renderFlashcard();
+  }
+
+  function bindPracticeEvents() {
+    const doc = global.document;
+    if (!doc || eventsBound) return;
+    eventsBound = true;
+    const cardInner = doc.getElementById('flashcard-inner');
+    if (cardInner && typeof cardInner.addEventListener === 'function') {
+      cardInner.addEventListener('click', (event) => {
+        if (!flashcards.length) return;
+        const interactive = event && event.target && typeof event.target.closest === 'function'
+          ? event.target.closest('a, button, input, select, textarea')
+          : null;
+        if (interactive) return;
+        flipFlashcard();
+      });
+    }
+    if (typeof doc.addEventListener === 'function') {
+      doc.addEventListener('keydown', (event) => {
+        if (!event || (event.key !== ' ' && event.code !== 'Space')) return;
+        const practiceSection = doc.getElementById('practice-deck-section');
+        if (!practiceSection || (practiceSection.classList && practiceSection.classList.contains('hidden'))) return;
+        const active = doc.activeElement;
+        const tag = active && active.tagName ? String(active.tagName).toUpperCase() : '';
+        if (['INPUT', 'TEXTAREA', 'SELECT', 'BUTTON', 'A'].includes(tag)) return;
+        const insidePractice = Boolean(
+          active && typeof active.closest === 'function' && active.closest('#practice-deck-section')
+        );
+        if (!insidePractice) return;
+        if (typeof event.preventDefault === 'function') event.preventDefault();
+        flipFlashcard();
+      });
+    }
   }
 
   const TechPulse = global.TechPulse || {};
@@ -256,7 +448,9 @@
     flipFlashcard,
     nextFlashcard,
     prevFlashcard,
+    selectCardByDomain,
     setEpisodeCards,
+    bindPracticeEvents,
     getCurrentCardIndex: () => currentCardIndex,
     getCards: () => flashcards.slice(),
   };

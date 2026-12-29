@@ -1,5 +1,5 @@
 /**
- * TechPulse OS — Recorded Per-Stage Source Health & Manual Refresh Controls (TP29, TP40)
+ * TechPulse OS — Recorded Per-Stage Source Health & Generate Episode Controls (TP29, TP40)
  * Strictly separates latest attempt, last completed check, and selected episode coverage.
  * Reading health never triggers acquisition or LLM calls.
  */
@@ -40,7 +40,6 @@
     if (lastHealthz.state === 'blocked' && lastRefresh.state !== 'offline') {
       return applyLiveStatusBadge('blocked', lastHealthz.detail);
     }
-    // Authoritative /api/refresh/status supersedes stale /healthz pipeline_status.running ('syncing')
     if (lastHealthz.state === 'syncing') {
       return applyLiveStatusBadge(lastRefresh.state, lastRefresh.detail);
     }
@@ -138,6 +137,49 @@
       .replace(/"/g, '&quot;').replace(/'/g, '&#039;');
   }
 
+  function formatSingaporeTimestamp(isoText) {
+    if (typeof isoText !== 'string' || !isoText.trim()) return '';
+    try {
+      const parsed = new Date(isoText);
+      if (Number.isNaN(parsed.getTime())) return isoText;
+      if (typeof Intl !== 'undefined' && typeof Intl.DateTimeFormat === 'function') {
+        const fmt = new Intl.DateTimeFormat('en-SG', {
+          timeZone: 'Asia/Singapore',
+          year: 'numeric',
+          month: 'short',
+          day: '2-digit',
+          hour: '2-digit',
+          minute: '2-digit',
+          hour12: false,
+        });
+        return fmt.format(parsed) + ' SGT';
+      }
+    } catch (e) { /* fall back to raw string */ }
+    return isoText;
+  }
+
+  function formatFunnelSummary(health, refreshState) {
+    const funnel = (refreshState && refreshState.funnel) ||
+      (health && health.latest_run && health.latest_run.funnel) ||
+      (health && health.funnel) || null;
+    if (funnel && typeof funnel === 'object') {
+      const disc = funnel.discovered != null ? funnel.discovered : '?';
+      const adm = funnel.admitted != null ? funnel.admitted : '?';
+      const syn = funnel.synthesized != null ? funnel.synthesized : '?';
+      return 'Discovered (' + disc + ') -> Admitted (' + adm + ') -> Synthesized (' + syn + ')';
+    }
+    const latestStages = health && health.latest && health.latest.stages;
+    if (latestStages && typeof latestStages === 'object') {
+      const discState = latestStages.discovery || 'never_checked';
+      const admState = latestStages.admission || 'never_checked';
+      const genState = latestStages.generation || 'never_checked';
+      if (discState !== 'never_checked' || admState !== 'never_checked' || genState !== 'never_checked') {
+        return 'Discovered (' + discState + ') -> Admitted (' + admState + ') -> Synthesized (' + genState + ')';
+      }
+    }
+    return '';
+  }
+
   function formatSummary(health) {
     const status = health.status || 'unknown';
     const total = Number.isInteger(health.total_sources) ? health.total_sources : 0;
@@ -176,12 +218,12 @@
           ? stages[stageName]
           : { state: 'never_checked', reason: null, checked_at: null, run_id: null };
         const row = doc.createElement('div');
-        row.className = 'flex items-center justify-between gap-2 rounded bg-black/30 px-2 py-1 border border-white/5';
+        row.className = 'flex items-center justify-between gap-2 rounded bg-[var(--bg-panel)] px-2 py-1 border border-[var(--border-subtle)]';
         const left = doc.createElement('span');
-        left.className = 'text-slate-300 font-semibold';
+        left.className = 'text-[var(--fg-secondary)] font-semibold';
         left.textContent = stageName;
         const right = doc.createElement('span');
-        right.className = 'text-slate-200 tp-wrap';
+        right.className = 'text-[var(--fg-primary)] tp-wrap';
         const parts = [entry.state || 'unknown'];
         if (entry.reason) parts.push('(' + entry.reason + ')');
         if (entry.checked_at) parts.push('@ ' + entry.checked_at);
@@ -248,7 +290,7 @@
       rows.forEach((src) => {
         if (!src || typeof src !== 'object') return;
         const li = doc.createElement('li');
-        li.className = 'flex items-center justify-between gap-2 text-[10px] font-mono text-slate-300';
+        li.className = 'flex items-center justify-between gap-2 text-[10px] font-mono text-[var(--fg-secondary)]';
         const name = src.name || src.edition_id || src.domain || 'source';
         const details = [src.outcome || 'not_checked'];
         if (Number.isInteger(src.accepted) && src.accepted > 0) details.push('accepted=' + src.accepted);
@@ -281,9 +323,14 @@
     } else if (lr) {
       parts.push('Latest run: ' + (lr.status || 'unknown'));
       if (lr.episode_id) parts.push('published ' + lr.episode_id);
-      if (lr.finished_at) parts.push('at ' + lr.finished_at);
+      if (lr.finished_at) parts.push(formatSingaporeTimestamp(lr.finished_at));
     } else if (refreshState && refreshState.message && refreshState.message !== 'Ready') {
       parts.push(refreshState.message);
+    }
+
+    const funnelSummary = formatFunnelSummary(health, refreshState);
+    if (funnelSummary && parts.length) {
+      parts.push(funnelSummary);
     }
 
     if (!parts.length) {
@@ -291,7 +338,7 @@
       if (banner.classList) banner.classList.add('hidden');
       return;
     }
-    banner.textContent = parts.join(' · ') + ' (independent of selected episode view)';
+    banner.textContent = parts.join(' · ');
     if (banner.classList) banner.classList.remove('hidden');
   }
 
@@ -337,8 +384,17 @@
   function updateRunControls(state) {
     const running = Boolean(state && state.running);
     const manualBtn = el('manual-run-btn');
+    const manualSpinner = el('manual-run-spinner');
+    const manualLabel = el('manual-run-label');
     const cancelBtn = el('cancel-run-btn');
     if (manualBtn) manualBtn.disabled = running;
+    if (manualSpinner && manualSpinner.classList) {
+      if (running) manualSpinner.classList.remove('hidden');
+      else manualSpinner.classList.add('hidden');
+    }
+    if (manualLabel) {
+      manualLabel.textContent = running ? 'Generating Episode\u2026' : 'Generate Episode \u00b7 Run';
+    }
     if (cancelBtn && cancelBtn.classList) {
       if (running) cancelBtn.classList.remove('hidden');
       else cancelBtn.classList.add('hidden');
@@ -359,7 +415,11 @@
     const fetchApi = apiFetchFn();
     if (typeof fetchApi !== 'function') return null;
     try {
-      const res = await fetchApi('/api/source-health', { suppressErrorBanner: true });
+      const res = await fetchApi('/api/source-health', {
+        suppressErrorBanner: true,
+        skipKeyPrompt: true,
+        skipUnauthorizedHandler: true,
+      });
       if (!res.ok) return null;
       const body = await res.json();
       if (body && body.source_health) {
@@ -377,7 +437,11 @@
     const fetchApi = apiFetchFn();
     if (typeof fetchApi !== 'function') return null;
     try {
-      const res = await fetchApi('/api/refresh/status', { suppressErrorBanner: true });
+      const res = await fetchApi('/api/refresh/status', {
+        suppressErrorBanner: true,
+        skipKeyPrompt: true,
+        skipUnauthorizedHandler: true,
+      });
       if (!res.ok) {
         if (res.status === 401 || res.status === 403) {
           pollRetryCount = 0;
@@ -405,6 +469,9 @@
       recomputeLiveStatusBadge();
       if (!opts.skipHealthzRefresh && (stoppedFromRunning || lastHealthz.state === 'syncing' || lastHealthz.state === 'offline' || lastHealthz.state === 'blocked')) {
         await checkServerHealthz();
+      }
+      if (stoppedFromRunning && typeof global.loadEpisodesFromBackend === 'function') {
+        global.loadEpisodesFromBackend();
       }
       if (data && data.source_health) {
         renderSourceHealth(data.source_health, data);
@@ -480,6 +547,8 @@
     initHealth,
     checkServerHealthz,
     updateLiveStatusBadge,
+    formatSingaporeTimestamp,
+    formatFunnelSummary,
     loadSourceHealth,
     renderSourceHealth,
     pollRefreshStatus,

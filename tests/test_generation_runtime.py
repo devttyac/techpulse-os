@@ -331,7 +331,7 @@ class GenerationRuntimeTests(unittest.IsolatedAsyncioTestCase):
 
     def test_hardened_receipt_loaders_reject_unsafe_paths_and_malformed_json(self):
         with tempfile.TemporaryDirectory(prefix="tp-rcpt-") as rdir:
-            base = Path(rdir)
+            base = Path(rdir).resolve()
             t57_file = base / "t57.json"
             t57_file.write_text(_t57_to_json(self.t57), encoding="utf-8")
             os.chmod(t57_file, 0o600)
@@ -522,7 +522,7 @@ class GenerationRuntimeTests(unittest.IsolatedAsyncioTestCase):
 
         # Non-gold and tampered-digest T57 receipts rejected by loader and acquire.
         with tempfile.TemporaryDirectory(prefix="tp-t57-neg-") as rdir:
-            base = Path(rdir)
+            base = Path(rdir).resolve()
             non_gold = json.loads(_t57_to_json(self.t57))
             non_gold["is_human_frozen_gold"] = False
             non_gold["adoption_eligible"] = False

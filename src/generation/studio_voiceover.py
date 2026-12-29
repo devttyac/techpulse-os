@@ -32,6 +32,12 @@ import wave
 import httpx
 
 from src.generation.narration_contracts import NarrationStoryPlan
+from src.provider_keys import (
+    ResolvedProviderCredential,
+    resolve_effective_provider_credential,
+    resolve_keygate_generate_url,
+    resolve_keygate_interactions_url,
+)
 from src.settings import HOMELAB_CHAT_MODELS, SettingsIntegrityError, SettingsService
 from src.state_store import StoreIntegrityError
 from src.tts_engine import _concat_mp3, _run_lock_pass_fds, generate_segment_audio
@@ -161,23 +167,61 @@ def is_studio_voiceover_enabled(environ: Mapping[str, str] | None = None) -> boo
 
 def resolve_studio_voice_pair(
     environ: Mapping[str, str] | None = None,
+    *,
+    storage_dir: Path | None = None,
+    male_voice: str | None = None,
+    female_voice: str | None = None,
 ) -> tuple[str, str]:
-    """Resolve validated (male_voice, female_voice) from optional env overrides."""
+    """Resolve validated (male_voice, female_voice) from explicit args, env, or SettingsService."""
     env = os.environ if environ is None else environ
-    raw_male = str(env.get("TECHPULSE_STUDIO_VOICE_MALE", "") or "").strip()
-    raw_female = str(env.get("TECHPULSE_STUDIO_VOICE_FEMALE", "") or "").strip()
-    male_voice = raw_male if raw_male in ALLOWED_GEMINI_VOICES else DEFAULT_MALE_VOICE
-    female_voice = raw_female if raw_female in ALLOWED_GEMINI_VOICES else DEFAULT_FEMALE_VOICE
-    return male_voice, female_voice
+    saved_male = ""
+    saved_female = ""
+    if storage_dir is not None:
+        try:
+            payload = SettingsService(storage_dir).read(environ=env)
+            cfg = payload.get("config") if isinstance(payload, dict) else None
+            if isinstance(cfg, dict):
+                saved_male = str(cfg.get("studio_voice_male", "") or "").strip()
+                saved_female = str(cfg.get("studio_voice_female", "") or "").strip()
+        except (SettingsIntegrityError, StoreIntegrityError, ValueError, OSError):
+            saved_male = ""
+            saved_female = ""
+    env_male = str(env.get("TECHPULSE_STUDIO_VOICE_MALE", "") or "").strip()
+    env_female = str(env.get("TECHPULSE_STUDIO_VOICE_FEMALE", "") or "").strip()
+    arg_male = str(male_voice or "").strip()
+    arg_female = str(female_voice or "").strip()
+
+    resolved_male = (
+        arg_male if arg_male in ALLOWED_GEMINI_VOICES
+        else env_male if env_male in ALLOWED_GEMINI_VOICES
+        else saved_male if saved_male in ALLOWED_GEMINI_VOICES
+        else DEFAULT_MALE_VOICE
+    )
+    resolved_female = (
+        arg_female if arg_female in ALLOWED_GEMINI_VOICES
+        else env_female if env_female in ALLOWED_GEMINI_VOICES
+        else saved_female if saved_female in ALLOWED_GEMINI_VOICES
+        else DEFAULT_FEMALE_VOICE
+    )
+    return resolved_male, resolved_female
 
 
 def build_default_speakers(
     environ: Mapping[str, str] | None = None,
+    *,
+    storage_dir: Path | None = None,
+    male_voice: str | None = None,
+    female_voice: str | None = None,
 ) -> list[dict[str, str]]:
-    male_voice, female_voice = resolve_studio_voice_pair(environ)
+    resolved_male, resolved_female = resolve_studio_voice_pair(
+        environ,
+        storage_dir=storage_dir,
+        male_voice=male_voice,
+        female_voice=female_voice,
+    )
     return [
-        {"speaker": DEFAULT_MALE_SPEAKER, "voice": male_voice},
-        {"speaker": DEFAULT_FEMALE_SPEAKER, "voice": female_voice},
+        {"speaker": DEFAULT_MALE_SPEAKER, "voice": resolved_male},
+        {"speaker": DEFAULT_FEMALE_SPEAKER, "voice": resolved_female},
     ]
 
 
@@ -592,15 +636,15 @@ def build_deterministic_two_host_dialogue(
 _UNINITIALIZED_SETTINGS_MSG = "Settings require explicit initialization or migration"
 
 
-def _resolve_provider_for_script(
+def _resolve_script_credential(
     storage_dir: Path | None,
     environ: Mapping[str, str],
     *,
     allow_env_fallback: bool = True,
-) -> tuple[str, str, str | None, tuple[str, ...]]:
-    """Resolve (provider, model, api_key, secrets) honoring SettingsService custody."""
+) -> tuple[str, str, ResolvedProviderCredential | None, tuple[str, ...]]:
+    """Resolve (provider, model, credential, secrets) honoring keygate + SettingsService custody."""
     default_provider = "gemini"
-    default_model = HOMELAB_CHAT_MODELS["gemini"][0]
+    default_model = "gemini-2.5-flash" if "gemini-2.5-flash" in HOMELAB_CHAT_MODELS["gemini"] else HOMELAB_CHAT_MODELS["gemini"][0]
     if storage_dir is not None:
         settings_service = SettingsService(storage_dir)
         provider = default_provider
@@ -615,7 +659,6 @@ def _resolve_provider_for_script(
                     provider = cp
                     model = cm if cm in HOMELAB_CHAT_MODELS[provider] else HOMELAB_CHAT_MODELS[provider][0]
         except SettingsIntegrityError as exc:
-            # Allow default Gemini only on a brand-new uninitialized store; fail closed on corruption.
             if str(exc) != _UNINITIALIZED_SETTINGS_MSG:
                 return default_provider, default_model, None, _collect_env_secrets(environ)
             provider = default_provider
@@ -624,17 +667,93 @@ def _resolve_provider_for_script(
             return default_provider, default_model, None, _collect_env_secrets(environ)
         try:
             cred = settings_service.resolve_provider_credential(provider, environ=environ)
-            api_key = cred.api_key if cred.available and cred.api_key else None
-            extra = (api_key,) if api_key else ()
-            return provider, model, api_key, _collect_env_secrets(environ, extra)
+            extra = tuple(
+                s for s in (cred.api_key, cred.caller_token) if isinstance(s, str) and s
+            )
+            return provider, model, cred if cred.available else None, _collect_env_secrets(environ, extra)
         except (SettingsIntegrityError, StoreIntegrityError, ValueError, OSError):
             return provider, model, None, _collect_env_secrets(environ)
+
+    # Storage-free invocation: check keygate first before raw env fallback.
+    try:
+        kg_cred = resolve_effective_provider_credential(Path("/nonexistent-tp-storage"), default_provider, environ=environ)
+        if kg_cred.source == "keygate":
+            extra = (kg_cred.caller_token,) if kg_cred.caller_token else ()
+            return (
+                default_provider,
+                default_model,
+                kg_cred if kg_cred.available else None,
+                _collect_env_secrets(environ, extra),
+            )
+    except (ValueError, OSError):
+        pass
 
     if not allow_env_fallback:
         return default_provider, default_model, None, _collect_env_secrets(environ)
     raw_key = str(environ.get("GEMINI_API_KEY", "") or "").strip() or None
-    extra = (raw_key,) if raw_key else ()
-    return default_provider, default_model, raw_key, _collect_env_secrets(environ, extra)
+    if not raw_key:
+        return default_provider, default_model, None, _collect_env_secrets(environ)
+    env_cred = ResolvedProviderCredential(
+        provider=default_provider,
+        source="environment",
+        status="present_unverified",
+        available=True,
+        credential_revision=f"{default_provider}:environment:implicit",
+        key_version=None,
+        reason=None,
+        api_key=raw_key,
+    )
+    return default_provider, default_model, env_cred, _collect_env_secrets(environ, (raw_key,))
+
+
+def _resolve_provider_for_script(
+    storage_dir: Path | None,
+    environ: Mapping[str, str],
+    *,
+    allow_env_fallback: bool = True,
+) -> tuple[str, str, str | None, tuple[str, ...]]:
+    """Backward-compatible wrapper returning (provider, model, api_key, secrets)."""
+    provider, model, cred, secrets = _resolve_script_credential(
+        storage_dir, environ, allow_env_fallback=allow_env_fallback
+    )
+    api_key = cred.api_key if (cred is not None and cred.available and cred.api_key) else None
+    return provider, model, api_key, secrets
+
+
+def _resolve_gemini_tts_credential(
+    storage_dir: Path | None,
+    environ: Mapping[str, str],
+    *,
+    allow_env_fallback: bool = True,
+) -> ResolvedProviderCredential | None:
+    """Resolve Gemini TTS credential (supporting llm-keygate first, then managed/env)."""
+    if storage_dir is not None:
+        try:
+            cred = SettingsService(storage_dir).resolve_provider_credential("gemini", environ=environ)
+            return cred if cred.available else None
+        except (SettingsIntegrityError, StoreIntegrityError, ValueError, OSError):
+            return None
+    try:
+        kg_cred = resolve_effective_provider_credential(Path("/nonexistent-tp-storage"), "gemini", environ=environ)
+        if kg_cred.source == "keygate":
+            return kg_cred if kg_cred.available else None
+    except (ValueError, OSError):
+        pass
+    if not allow_env_fallback:
+        return None
+    raw_key = str(environ.get("GEMINI_API_KEY", "") or "").strip()
+    if not raw_key:
+        return None
+    return ResolvedProviderCredential(
+        provider="gemini",
+        source="environment",
+        status="present_unverified",
+        available=True,
+        credential_revision="gemini:environment:implicit",
+        key_version=None,
+        reason=None,
+        api_key=raw_key,
+    )
 
 
 def _resolve_gemini_tts_key(
@@ -643,17 +762,11 @@ def _resolve_gemini_tts_key(
     *,
     allow_env_fallback: bool = True,
 ) -> str | None:
-    """Resolve Gemini key for TTS without bypassing explicit SettingsService disable."""
-    if storage_dir is not None:
-        try:
-            cred = SettingsService(storage_dir).resolve_provider_credential("gemini", environ=environ)
-            return cred.api_key if cred.available and cred.api_key else None
-        except (SettingsIntegrityError, StoreIntegrityError, ValueError, OSError):
-            return None
-    if not allow_env_fallback:
-        return None
-    raw_key = str(environ.get("GEMINI_API_KEY", "") or "").strip()
-    return raw_key or None
+    """Resolve Gemini raw key for TTS without bypassing explicit SettingsService disable."""
+    cred = _resolve_gemini_tts_credential(
+        storage_dir, environ, allow_env_fallback=allow_env_fallback
+    )
+    return cred.api_key if (cred is not None and cred.available and cred.api_key) else None
 
 
 def _parse_llm_turns_json(raw_text: str) -> list[dict[str, Any]]:
@@ -718,6 +831,8 @@ async def generate_chapter_dialogue(
     allow_env_fallback: bool = True,
     llm_transport: Any = None,
     timeout: float = 30.0,
+    male_voice: str | None = None,
+    female_voice: str | None = None,
 ) -> tuple[list[dict[str, str]], list[dict[str, str]], str]:
     """Generate a validated two-host conversational script with deterministic fallback.
 
@@ -725,12 +840,29 @@ async def generate_chapter_dialogue(
     either "llm_conversational" or "deterministic_fallback".
     """
     env = os.environ if environ is None else environ
-    speakers = build_default_speakers(env)
-    provider, model, api_key, secrets = _resolve_provider_for_script(
+    speakers = build_default_speakers(
+        env,
+        storage_dir=storage_dir,
+        male_voice=male_voice,
+        female_voice=female_voice,
+    )
+    provider, model, cred, secrets = _resolve_script_credential(
         storage_dir, env, allow_env_fallback=allow_env_fallback
     )
 
-    if not api_key or provider not in HOMELAB_CHAT_MODELS or model not in HOMELAB_CHAT_MODELS[provider]:
+    is_keygate_cred = (
+        cred is not None
+        and cred.available
+        and cred.source == "keygate"
+        and bool(cred.caller_token)
+        and bool(cred.endpoint_override)
+    )
+    has_raw_key = cred is not None and cred.available and bool(cred.api_key)
+    if (
+        (not is_keygate_cred and not has_raw_key)
+        or provider not in HOMELAB_CHAT_MODELS
+        or model not in HOMELAB_CHAT_MODELS[provider]
+    ):
         active_sp, fb_turns = build_deterministic_two_host_dialogue(plan, speakers, secrets=secrets)
         return active_sp, fb_turns, "deterministic_fallback"
 
@@ -775,11 +907,27 @@ async def generate_chapter_dialogue(
             transport=llm_transport,
         ) as client:
             if provider == "gemini":
-                url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
+                if is_keygate_cred and cred is not None:
+                    url = resolve_keygate_generate_url(
+                        "gemini",
+                        model=model,
+                        endpoint_override=cred.endpoint_override,
+                        environ=env,
+                    )
+                    req_headers = {
+                        "Authorization": f"Bearer {cred.caller_token}",
+                        "Content-Type": "application/json",
+                    }
+                else:
+                    url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
+                    req_headers = {
+                        "x-goog-api-key": str(cred.api_key if cred else ""),
+                        "Content-Type": "application/json",
+                    }
                 status_code, data = await _post_json_bounded(
                     client,
                     url,
-                    headers={"x-goog-api-key": api_key, "Content-Type": "application/json"},
+                    headers=req_headers,
                     json_body={
                         "systemInstruction": {"parts": [{"text": system_instruction}]},
                         "contents": [{"role": "user", "parts": [{"text": user_content}]}],
@@ -792,11 +940,21 @@ async def generate_chapter_dialogue(
                     max_bytes=MAX_LLM_RESP_BYTES,
                 )
             else:
-                url = "https://openrouter.ai/api/v1/chat/completions"
+                if is_keygate_cred and cred is not None:
+                    url = resolve_keygate_generate_url(
+                        "openrouter",
+                        model=model,
+                        endpoint_override=cred.endpoint_override,
+                        environ=env,
+                    )
+                    bearer_token = str(cred.caller_token)
+                else:
+                    url = "https://openrouter.ai/api/v1/chat/completions"
+                    bearer_token = str(cred.api_key if cred else "")
                 status_code, data = await _post_json_bounded(
                     client,
                     url,
-                    headers={"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"},
+                    headers={"Authorization": f"Bearer {bearer_token}", "Content-Type": "application/json"},
                     json_body={
                         "model": model,
                         "messages": [
@@ -941,28 +1099,44 @@ async def synthesize_gemini_tts_wav(
     speakers: list[dict[str, str]],
     turns: list[dict[str, str]],
     *,
-    api_key: str,
+    api_key: str | None = None,
+    keygate_url: str | None = None,
+    caller_token: str | None = None,
     transport: Any = None,
-    timeout: float = 60.0,
+    timeout: float | None = None,
 ) -> bytes:
-    """Call Gemini 3.8 Flash TTS via Interactions API and return validated WAV bytes."""
-    if not api_key or not isinstance(api_key, str):
+    """Call Gemini 3.8 Flash TTS via llm-keygate or direct Interactions API and return validated WAV bytes."""
+    use_keygate = bool(keygate_url and caller_token)
+    if not use_keygate and (not api_key or not isinstance(api_key, str)):
         raise ValueError("missing_gemini_api_key")
     payload = build_gemini_tts_payload(speakers, turns)
+    if use_keygate:
+        target_url = str(keygate_url)
+        req_headers = {
+            "Authorization": f"Bearer {caller_token}",
+            "X-Keygate-Timeout": "120",
+            "Content-Type": "application/json",
+            "Accept": "application/json",
+        }
+        effective_timeout = 125.0 if timeout is None else timeout
+    else:
+        target_url = GEMINI_INTERACTIONS_URL
+        req_headers = {
+            "x-goog-api-key": str(api_key),
+            "Content-Type": "application/json",
+            "Accept": "application/json",
+        }
+        effective_timeout = 60.0 if timeout is None else timeout
     async with httpx.AsyncClient(
         trust_env=False,
         follow_redirects=False,
-        timeout=timeout,
+        timeout=effective_timeout,
         transport=transport,
     ) as client:
         status_code, data = await _post_json_bounded(
             client,
-            GEMINI_INTERACTIONS_URL,
-            headers={
-                "x-goog-api-key": api_key,
-                "Content-Type": "application/json",
-                "Accept": "application/json",
-            },
+            target_url,
+            headers=req_headers,
             json_body=payload,
             max_bytes=MAX_TTS_RESP_BYTES,
         )
@@ -1092,10 +1266,17 @@ class StudioVoiceoverRenderer:
     edge_renderer: Callable[[str, str, str], Any] | None = None
     wav_transcoder: Callable[[bytes, str], Any] | None = None
     turn_concatenator: Callable[[list[str], str, float], Any] | None = None
+    male_voice: str | None = None
+    female_voice: str | None = None
 
     def __post_init__(self) -> None:
         env = os.environ if self.environ is None else self.environ
-        self.voices: tuple[str, str] = resolve_studio_voice_pair(env)
+        self.voices: tuple[str, str] = resolve_studio_voice_pair(
+            env,
+            storage_dir=self.storage_dir,
+            male_voice=self.male_voice,
+            female_voice=self.female_voice,
+        )
         self.engines_used: list[str] = []
         self.script_modes_used: list[str] = []
 
@@ -1117,19 +1298,41 @@ class StudioVoiceoverRenderer:
             environ=env,
             allow_env_fallback=self.allow_env_fallback,
             llm_transport=self.llm_transport,
+            male_voice=self.voices[0],
+            female_voice=self.voices[1],
         )
 
-        api_key = _resolve_gemini_tts_key(
+        tts_cred = _resolve_gemini_tts_credential(
             self.storage_dir, env, allow_env_fallback=self.allow_env_fallback
         )
-        if api_key:
+        if tts_cred is not None and tts_cred.available:
             try:
-                wav_bytes = await synthesize_gemini_tts_wav(
-                    active_speakers,
-                    turns,
-                    api_key=api_key,
-                    transport=self.tts_transport,
-                )
+                if (
+                    tts_cred.source == "keygate"
+                    and tts_cred.caller_token
+                    and tts_cred.endpoint_override
+                ):
+                    interactions_url = resolve_keygate_interactions_url(
+                        endpoint_override=tts_cred.endpoint_override,
+                        environ=env,
+                    )
+                    wav_bytes = await synthesize_gemini_tts_wav(
+                        active_speakers,
+                        turns,
+                        keygate_url=interactions_url,
+                        caller_token=tts_cred.caller_token,
+                        transport=self.tts_transport,
+                        timeout=125.0,
+                    )
+                elif tts_cred.api_key:
+                    wav_bytes = await synthesize_gemini_tts_wav(
+                        active_speakers,
+                        turns,
+                        api_key=tts_cred.api_key,
+                        transport=self.tts_transport,
+                    )
+                else:
+                    raise ValueError("missing_gemini_tts_credential")
                 transcoder = self.wav_transcoder if self.wav_transcoder is not None else transcode_wav_to_mp3
                 tres = transcoder(wav_bytes, output_path)
                 if asyncio.iscoroutine(tres):

@@ -22,20 +22,28 @@ from typing import Mapping, Optional, Tuple
 from urllib.parse import urlparse
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from apscheduler.triggers.cron import CronTrigger
-
 from src.auth.contracts import TransportPolicy
-from src.auth.crypto import MfaKeyError, constant_time_equals, load_mfa_encryption_key
+from src.auth.crypto import (
+    BOOTSTRAP_TOKEN_FILE_ENV_VAR,
+    MFA_KEY_FILE_ENV_VAR,
+    MfaKeyError,
+    constant_time_equals,
+    load_mfa_encryption_key,
+    read_secret_file_strict,
+    resolve_bootstrap_token_from_env,
+)
 from src.auth.service import resolve_transport_policy
 from src.operations import OperationEvent
 from src.provider_keys import (
     ALLOWED_PROVIDERS,
+    KEYGATE_ALIAS_ENV_NAMES,
     KEYGATE_CALLER_TOKEN_FILE_ENV_VAR,
     KEYGATE_ENV_NAMES,
     KEYGATE_PROVIDER_URL_ENV_VARS,
     PROVIDER_ENV_VARS,
     PROVIDER_KEY_NEXT_ENV_VAR,
     PROVIDER_KEY_VERSION_ENV_VAR,
+    PROVIDER_KEY_VERSION_NEXT_ENV_VAR,
     ProviderKeyCryptoError,
     ProviderKeyError,
     _resolve_keygate_credential,
@@ -43,6 +51,9 @@ from src.provider_keys import (
     decrypt_provider_key,
     decrypt_stored_provider_credential,
     encrypt_provider_key,
+    get_configured_keygate_token_path,
+    get_configured_keygate_url,
+    is_provider_keygate_managed,
     load_next_provider_encryption_key,
     load_provider_encryption_key,
     next_key_version_label,
@@ -56,13 +67,72 @@ from src.provider_keys import (
     validate_keygate_url,
     validate_provider_api_key,
 )
-from src.run_coordinator import capture_zone_rules
 from src.state_store import StateStore, StoreIntegrityError
 
 
+def _get_cron_trigger():
+    """Lazily import APScheduler CronTrigger so stdlib preflight/healthcheck run without third-party wheels."""
+    from apscheduler.triggers.cron import CronTrigger
+
+    return CronTrigger
+
+
 CONTROL_KEY = "settings_snapshot"
-FIELDS = frozenset({"max_episodes_retained", "cron_schedule", "timezone_id",
-                    "chat_provider", "chat_model"})
+MAX_EPISODES_RETAINED_LIMIT = 3650
+REQUIRED_FIELDS = frozenset({"max_episodes_retained", "cron_schedule", "timezone_id",
+                             "chat_provider", "chat_model"})
+DEFAULT_STUDIO_VOICE_MALE = "Puck"
+DEFAULT_STUDIO_VOICE_FEMALE = "Kore"
+STUDIO_VOICE_DEFAULTS = {
+    "studio_voice_male": DEFAULT_STUDIO_VOICE_MALE,
+    "studio_voice_female": DEFAULT_STUDIO_VOICE_FEMALE,
+}
+FIELDS = REQUIRED_FIELDS | frozenset(STUDIO_VOICE_DEFAULTS)
+
+_RAW_STUDIO_VOICES = (
+    ("Zephyr", "Bright, clear, upbeat"),
+    ("Puck", "Upbeat, lively, conversational"),
+    ("Charon", "Informative, steady, authoritative"),
+    ("Kore", "Firm, articulate, clear"),
+    ("Fenrir", "Excitable, energetic, dynamic"),
+    ("Leda", "Youthful, bright, engaging"),
+    ("Orus", "Firm, resonant, grounded"),
+    ("Aoede", "Breezy, warm, natural"),
+    ("Callirrhoe", "Easy-going, relaxed, approachable"),
+    ("Autonoe", "Bright, crisp, expressive"),
+    ("Enceladus", "Breathy, soft, intimate"),
+    ("Iapetus", "Clear, measured, composed"),
+    ("Umbriel", "Easy-going, calm, smooth"),
+    ("Algieba", "Smooth, polished, broadcast"),
+    ("Despina", "Smooth, warm, flowing"),
+    ("Erinome", "Clear, poised, precise"),
+    ("Algenib", "Gravelly, textured, distinct"),
+    ("Rasalgethi", "Informative, analytical, thoughtful"),
+    ("Laomedeia", "Upbeat, curious, lively"),
+    ("Achernar", "Soft, gentle, calm"),
+    ("Alnilam", "Firm, confident, direct"),
+    ("Schedar", "Even, balanced, neutral"),
+    ("Gacrux", "Mature, warm, seasoned"),
+    ("Pulcherrima", "Forward, crisp, projecting"),
+    ("Achird", "Friendly, warm, inviting"),
+    ("Zubenelgenubi", "Casual, natural, relaxed"),
+    ("Vindemiatrix", "Gentle, thoughtful, calm"),
+    ("Sadachbia", "Lively, animated, expressive"),
+    ("Sadaltager", "Knowledgeable, composed, explanatory"),
+    ("Sulafat", "Warm, welcoming, rich"),
+)
+STUDIO_PREBUILT_VOICES = tuple(
+    {
+        "id": vid,
+        "name": vid,
+        "style": desc,
+        "tone": desc,
+        "description": desc,
+        "label": f"{vid} — {desc}",
+    }
+    for vid, desc in _RAW_STUDIO_VOICES
+)
+STUDIO_VOICE_IDS = frozenset(item["id"] for item in STUDIO_PREBUILT_VOICES)
 HOMELAB_CHAT_MODELS = {
     "gemini": ("gemini-3.6-flash", "gemini-2.5-flash", "gemini-2.5-pro"),
     "openrouter": ("anthropic/claude-sonnet-4", "openai/gpt-4.1-mini", "google/gemini-2.5-flash"),
@@ -345,20 +415,39 @@ def assess_model(entry, current_bindings, runtime_bindings=None):
     return {"status": "approved", "reason": "current_reviewed_evidence"}
 
 
+_VOICE_FIELD_ALIASES = {
+    "voice_male": "studio_voice_male",
+    "voice_female": "studio_voice_female",
+}
+
+
 def validate_snapshot(value, *, allow_homelab_models: bool = False):
-    """Return a canonical snapshot or identify every invalid submitted field."""
+    """Return a canonical snapshot (backfilling 5-key studio_voice defaults) or identify invalid fields."""
     if not isinstance(value, dict):
         raise SettingsValidationError({"config": "object_required"})
+    normalized_input = dict(value)
+    for alias_key, canonical_key in _VOICE_FIELD_ALIASES.items():
+        if alias_key in normalized_input:
+            alias_val = normalized_input.pop(alias_key)
+            if canonical_key not in normalized_input or alias_val != normalized_input.get(canonical_key):
+                normalized_input[canonical_key] = alias_val
     errors = {}
-    for name in FIELDS - value.keys():
+    for name in REQUIRED_FIELDS - normalized_input.keys():
         errors[name] = "required"
-    for name in value.keys() - FIELDS:
+    for name in normalized_input.keys() - FIELDS:
         errors[name] = "unknown_field"
-    retained = value.get("max_episodes_retained")
-    if type(retained) is not int or retained < 1:
+    merged = {**STUDIO_VOICE_DEFAULTS, **normalized_input}
+    for voice_field, default_voice in STUDIO_VOICE_DEFAULTS.items():
+        if merged.get(voice_field) is None:
+            merged[voice_field] = default_voice
+        cand_voice = merged.get(voice_field)
+        if type(cand_voice) is not str or cand_voice not in STUDIO_VOICE_IDS:
+            errors[voice_field] = "approved_studio_voice_required"
+    retained = merged.get("max_episodes_retained")
+    if type(retained) is not int or retained < 1 or retained > MAX_EPISODES_RETAINED_LIMIT:
         errors["max_episodes_retained"] = "positive_integer_required"
-    cron = value.get("cron_schedule")
-    zone_id = value.get("timezone_id")
+    cron = merged.get("cron_schedule")
+    zone_id = merged.get("timezone_id")
     zone = None
     if not isinstance(zone_id, str) or not zone_id or len(zone_id) > 128:
         errors["timezone_id"] = "iana_zone_required"
@@ -372,25 +461,26 @@ def validate_snapshot(value, *, allow_homelab_models: bool = False):
     elif zone is not None:
         try:
             minute, hour, day, month, day_of_week = cron.split()
-            CronTrigger(minute=minute, hour=hour, day=day, month=month,
-                        day_of_week=day_of_week, timezone=zone)
+            cron_trigger_cls = _get_cron_trigger()
+            cron_trigger_cls(minute=minute, hour=hour, day=day, month=month,
+                             day_of_week=day_of_week, timezone=zone)
         except ValueError:
             errors["cron_schedule"] = "valid_cron_required"
     if allow_homelab_models:
-        provider = value.get("chat_provider")
-        model = value.get("chat_model")
+        provider = merged.get("chat_provider")
+        model = merged.get("chat_model")
         if provider not in HOMELAB_CHAT_MODELS:
             errors["chat_provider"] = "approved_provider_required"
         elif model not in HOMELAB_CHAT_MODELS[provider]:
             errors["chat_model"] = "named_initial_model_required"
     else:
-        if value.get("chat_provider") != "gemini":
+        if merged.get("chat_provider") != "gemini":
             errors["chat_provider"] = "approved_provider_required"
-        if value.get("chat_model") != "gemini-3.6-flash":
+        if merged.get("chat_model") != "gemini-3.6-flash":
             errors["chat_model"] = "named_initial_model_required"
     if errors:
         raise SettingsValidationError(errors)
-    return {key: value[key] for key in sorted(FIELDS)}
+    return {key: merged[key] for key in sorted(FIELDS)}
 
 
 def _decode(raw, *, allow_homelab_models: bool = False):
@@ -399,8 +489,11 @@ def _decode(raw, *, allow_homelab_models: bool = False):
         if (not isinstance(value, dict) or set(value) != {"schema_version", "config", "registry"}
                 or type(value["schema_version"]) is not int or value["schema_version"] != 2):
             raise ValueError("unsupported Settings snapshot")
+        raw_cfg = value["config"]
+        if isinstance(raw_cfg, dict):
+            raw_cfg = {**STUDIO_VOICE_DEFAULTS, **raw_cfg}
         return (
-            validate_snapshot(value["config"], allow_homelab_models=allow_homelab_models),
+            validate_snapshot(raw_cfg, allow_homelab_models=allow_homelab_models),
             _validate_registry(value["registry"]),
         )
     except (TypeError, ValueError, SettingsValidationError) as exc:
@@ -420,6 +513,8 @@ def _validate_legacy_config(path, zone_id):
         for name in ("max_episodes_retained", "chapters_per_episode"):
             if name in data and (type(data[name]) is not int or data[name] < 1):
                 raise ValueError("legacy integer")
+        if "max_episodes_retained" in data and data["max_episodes_retained"] > MAX_EPISODES_RETAINED_LIMIT:
+            raise ValueError("legacy integer")
         if "gemini_model" in data and (not isinstance(data["gemini_model"], str)
                                        or not data["gemini_model"]):
             raise ValueError("legacy model")
@@ -430,8 +525,9 @@ def _validate_legacy_config(path, zone_id):
             parts = cron.split()
             if len(parts) != 5:
                 raise ValueError("legacy cron")
-            CronTrigger(minute=parts[0], hour=parts[1], day=parts[2],
-                        month=parts[3], day_of_week=parts[4], timezone=ZoneInfo(zone_id))
+            cron_trigger_cls = _get_cron_trigger()
+            cron_trigger_cls(minute=parts[0], hour=parts[1], day=parts[2],
+                             month=parts[3], day_of_week=parts[4], timezone=ZoneInfo(zone_id))
     except (OSError, UnicodeError, ValueError, TypeError, ZoneInfoNotFoundError) as exc:
         raise SettingsIntegrityError("legacy configuration is invalid") from exc
 
@@ -449,6 +545,8 @@ def _has_retained_data(root):
 
 
 class SettingsService:
+    _decode = staticmethod(_decode)
+
     @staticmethod
     def fresh_defaults():
         """Only the two owner-approved new-install defaults."""
@@ -515,6 +613,9 @@ class SettingsService:
                     entry = {
                         "source": keygate_cred.source,
                         "status": keygate_cred.status,
+                        "keygate_managed": True,
+                        "configured": bool(keygate_cred.available),
+                        "keygate_url": keygate_cred.endpoint_override,
                         "credential_revision": keygate_cred.credential_revision,
                     }
                     if keygate_cred.reason is not None:
@@ -540,6 +641,9 @@ class SettingsService:
                     entry = {
                         "source": keygate_cred.source,
                         "status": keygate_cred.status,
+                        "keygate_managed": True,
+                        "configured": bool(keygate_cred.available),
+                        "keygate_url": keygate_cred.endpoint_override,
                         "credential_revision": keygate_cred.credential_revision,
                     }
                     if keygate_cred.reason is not None:
@@ -620,6 +724,8 @@ class SettingsService:
             return {
                 "revision": revision,
                 "config": config,
+                "available_studio_voices": [dict(v) for v in STUDIO_PREBUILT_VOICES],
+                "keygate_managed": is_provider_keygate_managed(environ=environ),
                 "registry_revision": retained_registry["revision"],
                 "registry_change_ref": retained_registry["change_ref"],
                 "model_registry": curated_registry,
@@ -640,6 +746,8 @@ class SettingsService:
         return {
             "revision": revision,
             "config": config,
+            "available_studio_voices": [dict(v) for v in STUDIO_PREBUILT_VOICES],
+            "keygate_managed": is_provider_keygate_managed(environ=environ),
             "registry_revision": retained_registry["revision"],
             "registry_change_ref": retained_registry["change_ref"],
             "model_registry": registry,
@@ -703,6 +811,8 @@ class SettingsService:
             return self._commit(store, config, registry, expected_revision, environ=environ)
 
     def _commit(self, store, config, registry, expected_revision, *, environ=None):
+        from src.run_coordinator import capture_zone_rules
+
         try:
             rules = capture_zone_rules(config["timezone_id"])
         except ValueError as exc:
@@ -1291,9 +1401,20 @@ COMPOSE_ENV_ALLOWLIST = (
     "TECHPULSE_PRIVATE_HTTP_OPT_IN",
     "TECHPULSE_AUTH_SECURITY_ACCEPTED",
     DEPLOYMENT_PROFILE_ENV_VAR,
+    "TECHPULSE_HOMELAB_GENERAL_FETCH",
+    "TECHPULSE_TLDR_DISCOVERY",
+    "TECHPULSE_STUDIO_VOICEOVER",
+    "TECHPULSE_STUDIO_VOICE_MALE",
+    "TECHPULSE_STUDIO_VOICE_FEMALE",
+    "TECHPULSE_MFA_ENCRYPTION_KEY_FILE",
+    "TECHPULSE_BOOTSTRAP_TOKEN_FILE",
+    PROVIDER_KEY_NEXT_ENV_VAR,
+    PROVIDER_KEY_VERSION_ENV_VAR,
+    PROVIDER_KEY_VERSION_NEXT_ENV_VAR,
     "CRON_SCHEDULE",
     "STORAGE_DIR",
     *KEYGATE_ENV_NAMES,
+    *KEYGATE_ALIAS_ENV_NAMES,
     *COMPOSE_SECRET_ENV_NAMES,
 )
 
@@ -1479,7 +1600,8 @@ def _validate_installation_secrets(env: Mapping[str, str]) -> Tuple[str, ...]:
             configured.append(name)
 
     raw_mfa = env.get("TECHPULSE_MFA_ENCRYPTION_KEY", "")
-    if isinstance(raw_mfa, str) and raw_mfa.strip():
+    raw_mfa_file = env.get(MFA_KEY_FILE_ENV_VAR, "")
+    if (isinstance(raw_mfa, str) and raw_mfa.strip()) or (isinstance(raw_mfa_file, str) and raw_mfa_file.strip()):
         try:
             load_mfa_encryption_key(env)
         except MfaKeyError as exc:
@@ -1487,6 +1609,19 @@ def _validate_installation_secrets(env: Mapping[str, str]) -> Tuple[str, ...]:
                 "TECHPULSE_MFA_ENCRYPTION_KEY is invalid",
                 reason="invalid_encryption_key",
             ) from exc
+        if isinstance(raw_mfa_file, str) and raw_mfa_file.strip() and MFA_KEY_FILE_ENV_VAR not in configured:
+            configured.append(MFA_KEY_FILE_ENV_VAR)
+
+    raw_boot_file = env.get(BOOTSTRAP_TOKEN_FILE_ENV_VAR, "")
+    if isinstance(raw_boot_file, str) and raw_boot_file.strip():
+        _tok, boot_err = resolve_bootstrap_token_from_env(env)
+        if boot_err is not None:
+            raise DeploymentConfigError(
+                f"{BOOTSTRAP_TOKEN_FILE_ENV_VAR} is invalid",
+                reason=boot_err,
+            )
+        if BOOTSTRAP_TOKEN_FILE_ENV_VAR not in configured:
+            configured.append(BOOTSTRAP_TOKEN_FILE_ENV_VAR)
 
     raw_provider_key = env.get("TECHPULSE_PROVIDER_KEY_ENCRYPTION_KEY", "")
     if isinstance(raw_provider_key, str) and raw_provider_key.strip():
@@ -1503,6 +1638,16 @@ def _validate_installation_secrets(env: Mapping[str, str]) -> Tuple[str, ...]:
         val = env.get(name, "")
         if isinstance(val, str) and val.strip():
             present_distinct.append((name, val.strip()))
+    if isinstance(raw_mfa_file, str) and raw_mfa_file.strip():
+        try:
+            present_distinct.append((MFA_KEY_FILE_ENV_VAR, read_secret_file_strict(raw_mfa_file, env_name=MFA_KEY_FILE_ENV_VAR)))
+        except ValueError:
+            pass
+    if isinstance(raw_boot_file, str) and raw_boot_file.strip():
+        try:
+            present_distinct.append((BOOTSTRAP_TOKEN_FILE_ENV_VAR, read_secret_file_strict(raw_boot_file, env_name=BOOTSTRAP_TOKEN_FILE_ENV_VAR)))
+        except ValueError:
+            pass
     for idx, (left_name, left_val) in enumerate(present_distinct):
         for right_name, right_val in present_distinct[idx + 1:]:
             if constant_time_equals(left_val, right_val):
@@ -1611,10 +1756,12 @@ def validate_deployment_config(
             "TECHPULSE_LLM_KEYGATE_ENABLED must be 0, 1, true, or false",
             reason="invalid_keygate_flag",
         ) from exc
+    if not keygate_enabled and is_provider_keygate_managed(environ=env):
+        keygate_enabled = True
     any_keygate_url = False
     has_tok_path = False
     if keygate_enabled:
-        raw_tok_path = env.get(KEYGATE_CALLER_TOKEN_FILE_ENV_VAR)
+        raw_tok_path = get_configured_keygate_token_path(env)
         has_tok_path = isinstance(raw_tok_path, str) and bool(raw_tok_path.strip())
         if has_tok_path:
             try:
@@ -1636,7 +1783,7 @@ def validate_deployment_config(
                         reason="key_separation_violation",
                     )
         for provider, url_env_var in KEYGATE_PROVIDER_URL_ENV_VARS.items():
-            raw_kg_url = env.get(url_env_var)
+            raw_kg_url = get_configured_keygate_url(provider, env)
             raw_provider_key = env.get(PROVIDER_ENV_VARS[provider], "")
             has_raw_key = isinstance(raw_provider_key, str) and bool(raw_provider_key.strip())
             if raw_kg_url is None or raw_kg_url == "":
@@ -1845,9 +1992,46 @@ def run_loopback_healthcheck(
     return payload
 
 
+def run_init_auth(environ: Optional[Mapping[str, str]] = None) -> dict:
+    """Initialize (in homelab mode) and inspect sole-admin auth bootstrap readiness without exposing secrets."""
+    from src.auth.service import AdminAuthService, AuthIntegrityError
+
+    env = os.environ if environ is None else environ
+    storage_dir = resolve_runtime_storage_dir(env)
+    svc = AdminAuthService(storage_dir)
+    try:
+        svc.ensure_homelab_bootstrap_ready(environ=env)
+        bstate = svc.bootstrap_state(environ=env)
+        mfa_ok = False
+        try:
+            load_mfa_encryption_key(env, storage_root=storage_dir, allow_auto_create=False)
+            mfa_ok = True
+        except MfaKeyError:
+            mfa_ok = False
+    except (AuthIntegrityError, MfaKeyError, OSError) as exc:
+        raise DeploymentConfigError(
+            f"Auth bootstrap status verification failed ({type(exc).__name__})",
+            reason="auth_init_failed",
+        ) from exc
+    if bstate.marker_state == "corrupt":
+        raise DeploymentConfigError(
+            "Auth database state is corrupt",
+            reason="auth_state_corrupt",
+        )
+    return {
+        "status": "ok",
+        "storage_dir": storage_dir,
+        "bootstrap_state": bstate.to_public_dict(),
+        "setup_open": bstate.setup_open,
+        "account_present": bstate.account_present,
+        "bootstrap_token_required": bstate.bootstrap_token_required,
+        "mfa_encryption_key_ready": mfa_ok,
+    }
+
+
 def _cli_main(argv=None) -> int:
     parser = argparse.ArgumentParser(prog="python -m src.settings")
-    parser.add_argument("command", choices=("preflight", "serve", "healthcheck"))
+    parser.add_argument("command", choices=("preflight", "serve", "healthcheck", "init-auth"))
     args = parser.parse_args(argv)
     try:
         if args.command == "preflight":
@@ -1861,6 +2045,10 @@ def _cli_main(argv=None) -> int:
             return 0
         if args.command == "healthcheck":
             run_loopback_healthcheck(os.environ)
+            return 0
+        if args.command == "init-auth":
+            summary = run_init_auth(os.environ)
+            sys.stdout.write(json.dumps(summary, indent=2, sort_keys=True) + "\n")
             return 0
     except DeploymentConfigError as exc:
         sys.stderr.write(f"Deployment {args.command} failed ({exc.reason}): {exc}\n")

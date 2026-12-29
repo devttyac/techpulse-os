@@ -1,5 +1,5 @@
 /**
- * TechPulse OS — Core API, Security, Escaping & Module Hook Registry
+ * TechPulse OS — Core API, Security, Escaping, Workbench Shell & Dialog Registry
  * (TP30, TP31, TP39, TP40, TP42)
  */
 (function (global) {
@@ -8,18 +8,26 @@
   const DOMAIN_IDS = ['ai', 'cloud', 'data', 'sec', 'devops', 'arch', 'finops', 'gov'];
 
   const DOMAIN_STYLES = {
-    ai: { badgeBg: 'bg-white/10 text-indigo-300 border border-white/10', dot: 'bg-indigo-400', label: 'AI & Agents' },
-    cloud: { badgeBg: 'bg-white/10 text-cyan-300 border border-white/10', dot: 'bg-cyan-400', label: 'Cloud & Platforms' },
-    data: { badgeBg: 'bg-white/10 text-emerald-300 border border-white/10', dot: 'bg-emerald-400', label: 'Data & Lakehouse' },
-    sec: { badgeBg: 'bg-white/10 text-rose-300 border border-white/10', dot: 'bg-rose-400', label: 'Zero Trust' },
-    devops: { badgeBg: 'bg-white/10 text-amber-300 border border-white/10', dot: 'bg-amber-400', label: 'SRE & eBPF' },
-    arch: { badgeBg: 'bg-white/10 text-purple-300 border border-white/10', dot: 'bg-purple-400', label: 'Distributed' },
-    finops: { badgeBg: 'bg-white/10 text-teal-300 border border-white/10', dot: 'bg-teal-400', label: 'FinOps' },
-    gov: { badgeBg: 'bg-white/10 text-orange-300 border border-white/10', dot: 'bg-orange-400', label: 'AI Governance' }
+    ai: { badgeBg: 'tp-dom-badge', dot: 'tp-dom-dot', domain: 'ai', label: 'AI & Agents' },
+    cloud: { badgeBg: 'tp-dom-badge', dot: 'tp-dom-dot', domain: 'cloud', label: 'Cloud & Platforms' },
+    data: { badgeBg: 'tp-dom-badge', dot: 'tp-dom-dot', domain: 'data', label: 'Data & Lakehouse' },
+    sec: { badgeBg: 'tp-dom-badge', dot: 'tp-dom-dot', domain: 'sec', label: 'Zero Trust' },
+    devops: { badgeBg: 'tp-dom-badge', dot: 'tp-dom-dot', domain: 'devops', label: 'SRE & eBPF' },
+    arch: { badgeBg: 'tp-dom-badge', dot: 'tp-dom-dot', domain: 'arch', label: 'Distributed' },
+    finops: { badgeBg: 'tp-dom-badge', dot: 'tp-dom-dot', domain: 'finops', label: 'FinOps' },
+    gov: { badgeBg: 'tp-dom-badge', dot: 'tp-dom-dot', domain: 'gov', label: 'AI Governance' }
   };
 
   const API_KEY_STORAGE = 'techpulse_api_key';
-  const THEMES = ['tokyo-night', 'cyberpunk', 'midnight', 'oled', 'cobalt', 'nordic', 'amber'];
+  const STUDIO_THEMES = ['cyberpunk', 'graphite', 'tokyo-night', 'warm-stone', 'nordic'];
+  const LEGACY_THEME_ALIASES = {
+    oled: 'graphite',
+    midnight: 'graphite',
+    cobalt: 'graphite',
+    amber: 'warm-stone',
+  };
+  const THEMES = ['cyberpunk', 'graphite', 'tokyo-night', 'warm-stone', 'nordic', 'oled', 'midnight', 'cobalt', 'amber'];
+  const DAYLIGHT_THEMES = new Set(['warm-stone', 'amber', 'nordic']);
   const MUTATING_METHODS = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
 
   const assetErrors = Array.isArray(global.__tpAssetErrorQueue)
@@ -105,13 +113,14 @@
       el = doc.createElement('div');
       el.id = 'api-error-banner';
       el.setAttribute('role', 'alert');
-      el.className = 'fixed bottom-4 left-4 right-4 sm:left-auto sm:max-w-md z-[100] flex items-start gap-3 p-3 rounded-xl bg-slate-900/95 backdrop-blur-sm border border-rose-500/40 text-rose-300 text-xs font-medium shadow-lg';
+      el.setAttribute('data-tone', 'err');
+      el.className = 'fixed bottom-20 left-4 right-4 sm:left-auto sm:max-w-md z-[100] flex items-start gap-3 p-3 tp-status-box text-xs font-medium';
       const span = doc.createElement('span');
       span.className = 'flex-1 break-words';
       const btn = doc.createElement('button');
       btn.type = 'button';
       btn.setAttribute('aria-label', 'Dismiss');
-      btn.className = 'text-rose-300 hover:text-white font-bold px-1';
+      btn.className = 'bc-tbtn bc-tbtn-danger px-2 py-0.5 text-xs';
       btn.textContent = '\u00d7';
       btn.addEventListener('click', () => el.classList.add('hidden'));
       el.appendChild(span);
@@ -187,7 +196,7 @@
       );
       const explicitLegacyKeyMode = Boolean(authStatus && authStatus.security_acceptance_active === false);
       if (useSessionAuth) {
-        if (typeof tp.auth.handleUnauthorized === 'function') {
+        if (!options.skipUnauthorizedHandler && typeof tp.auth.handleUnauthorized === 'function') {
           tp.auth.handleUnauthorized(url, res);
         }
       } else if (explicitLegacyKeyMode && !options.skipKeyPrompt) {
@@ -206,20 +215,27 @@
   }
 
   const THEME_LABELS = {
+    cyberpunk: 'Cyberpunk Studio',
+    graphite: 'Console Graphite',
     'tokyo-night': 'Tokyo Night',
-    cyberpunk: 'Cyberpunk',
-    midnight: 'Midnight',
-    oled: 'OLED',
-    cobalt: 'Cobalt',
-    nordic: 'Nordic',
-    amber: 'Amber',
+    'warm-stone': 'Warm Stone Paper',
+    nordic: 'Nordic Daylight',
+    oled: 'Console Graphite',
+    midnight: 'Console Graphite',
+    cobalt: 'Console Graphite',
+    amber: 'Warm Stone Paper',
   };
 
   function setTheme(themeName) {
     const chosen = THEMES.includes(themeName) ? themeName : 'cyberpunk';
+    const canonical = LEGACY_THEME_ALIASES[chosen] || chosen;
     const doc = global.document;
     if (doc && doc.documentElement) {
       doc.documentElement.setAttribute('data-theme', chosen);
+      if (doc.documentElement.classList) {
+        if (DAYLIGHT_THEMES.has(chosen)) doc.documentElement.classList.remove('dark');
+        else doc.documentElement.classList.add('dark');
+      }
     }
     try {
       if (global.localStorage) global.localStorage.setItem('techpulse-theme', chosen);
@@ -228,19 +244,15 @@
     const labelEl = doc.getElementById('theme-dropdown-label');
     if (labelEl) labelEl.textContent = THEME_LABELS[chosen] || chosen;
     const swatchEl = doc.getElementById('theme-dropdown-swatch');
-    if (swatchEl) swatchEl.className = 'studio-swatch swatch-' + chosen;
+    if (swatchEl) swatchEl.className = 'studio-swatch swatch-' + canonical;
     const dropdown = doc.getElementById('theme-dropdown');
     if (dropdown && typeof dropdown.removeAttribute === 'function') dropdown.removeAttribute('open');
-    THEMES.forEach((t) => {
+    STUDIO_THEMES.forEach((t) => {
       const btn = doc.getElementById('btn-theme-' + t);
       if (!btn) return;
-      if (t === chosen) {
-        btn.className = 'theme-pill inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md text-[11px] font-semibold whitespace-nowrap transition';
-        btn.setAttribute('aria-pressed', 'true');
-      } else {
-        btn.className = 'theme-pill inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md text-[11px] whitespace-nowrap transition';
-        btn.setAttribute('aria-pressed', 'false');
-      }
+      const active = t === canonical;
+      btn.className = 'theme-pill inline-flex items-center gap-2 px-2.5 py-1.5 rounded-md text-xs whitespace-nowrap' + (active ? ' font-semibold' : '');
+      btn.setAttribute('aria-pressed', active ? 'true' : 'false');
     });
   }
 
@@ -250,6 +262,110 @@
       if (global.localStorage) savedTheme = global.localStorage.getItem('techpulse-theme') || 'cyberpunk';
     } catch (e) { /* ignore */ }
     setTheme(savedTheme);
+  }
+
+  function isMobileViewport() {
+    return Boolean(global.window && typeof global.window.innerWidth === 'number' && global.window.innerWidth < 1024);
+  }
+
+  function syncMobileScrim() {
+    const doc = global.document;
+    if (!doc) return;
+    const leftDrawer = doc.getElementById('left-archive-drawer');
+    const rightDrawer = doc.getElementById('right-producer-drawer');
+    const scrim = doc.getElementById('workbench-drawer-scrim');
+    if (!scrim) return;
+    const anyOpen = Boolean(
+      (leftDrawer && leftDrawer.getAttribute('data-mobile-open') === 'true') ||
+      (rightDrawer && rightDrawer.getAttribute('data-mobile-open') === 'true')
+    );
+    scrim.setAttribute('data-open', anyOpen ? 'true' : 'false');
+  }
+
+  function toggleLeftDrawer() {
+    const doc = global.document;
+    if (!doc) return;
+    const wb = doc.getElementById('tp-workbench');
+    const drawer = doc.getElementById('left-archive-drawer');
+    const btn = doc.getElementById('toggle-left-drawer-btn');
+    if (!wb) return;
+    const currentlyOpen = wb.getAttribute('data-left-open') !== 'false' && wb.getAttribute('data-left-collapsed') !== 'true';
+    const next = !currentlyOpen;
+    wb.setAttribute('data-left-open', next ? 'true' : 'false');
+    wb.setAttribute('data-left-collapsed', next ? 'false' : 'true');
+    if (drawer) drawer.setAttribute('data-mobile-open', next ? 'true' : 'false');
+    if (btn) btn.setAttribute('aria-expanded', next ? 'true' : 'false');
+    syncMobileScrim();
+  }
+
+  function toggleRightDrawer() {
+    const doc = global.document;
+    if (!doc) return;
+    const wb = doc.getElementById('tp-workbench');
+    const drawer = doc.getElementById('right-producer-drawer');
+    const btn = doc.getElementById('toggle-right-drawer-btn');
+    if (!wb) return;
+    const currentlyOpen = wb.getAttribute('data-right-open') !== 'false' && wb.getAttribute('data-right-collapsed') !== 'true';
+    const next = !currentlyOpen;
+    wb.setAttribute('data-right-open', next ? 'true' : 'false');
+    wb.setAttribute('data-right-collapsed', next ? 'false' : 'true');
+    if (drawer) drawer.setAttribute('data-mobile-open', next ? 'true' : 'false');
+    if (btn) btn.setAttribute('aria-expanded', next ? 'true' : 'false');
+    syncMobileScrim();
+  }
+
+  function closeMobileDrawers() {
+    const doc = global.document;
+    if (!doc) return;
+    const wb = doc.getElementById('tp-workbench');
+    const leftDrawer = doc.getElementById('left-archive-drawer');
+    const rightDrawer = doc.getElementById('right-producer-drawer');
+    const leftBtn = doc.getElementById('toggle-left-drawer-btn');
+    const rightBtn = doc.getElementById('toggle-right-drawer-btn');
+    if (wb) {
+      wb.setAttribute('data-left-open', 'false');
+      wb.setAttribute('data-left-collapsed', 'true');
+      wb.setAttribute('data-right-open', 'false');
+      wb.setAttribute('data-right-collapsed', 'true');
+    }
+    if (leftDrawer) leftDrawer.setAttribute('data-mobile-open', 'false');
+    if (rightDrawer) rightDrawer.setAttribute('data-mobile-open', 'false');
+    if (leftBtn) leftBtn.setAttribute('aria-expanded', 'false');
+    if (rightBtn) rightBtn.setAttribute('aria-expanded', 'false');
+    syncMobileScrim();
+  }
+
+  let provenanceTriggerEl = null;
+
+  function closeProvenanceDrawer() {
+    const doc = global.document;
+    if (!doc) return;
+    const drawer = doc.getElementById('system-provenance-drawer');
+    const btn = doc.getElementById('toggle-provenance-drawer-btn');
+    if (drawer && drawer.classList) drawer.classList.add('hidden');
+    if (btn) btn.setAttribute('aria-expanded', 'false');
+    if (provenanceTriggerEl && typeof provenanceTriggerEl.focus === 'function') {
+      provenanceTriggerEl.focus();
+      provenanceTriggerEl = null;
+    }
+  }
+
+  function toggleProvenanceDrawer() {
+    const doc = global.document;
+    if (!doc) return;
+    const drawer = doc.getElementById('system-provenance-drawer');
+    const btn = doc.getElementById('toggle-provenance-drawer-btn');
+    if (!drawer || !drawer.classList) return;
+    const isHidden = drawer.classList.contains('hidden');
+    if (isHidden) {
+      provenanceTriggerEl = btn || doc.activeElement || null;
+      drawer.classList.remove('hidden');
+      if (btn) btn.setAttribute('aria-expanded', 'true');
+      const closeBtn = doc.getElementById('close-provenance-drawer-btn');
+      if (closeBtn && typeof closeBtn.focus === 'function') closeBtn.focus();
+    } else {
+      closeProvenanceDrawer();
+    }
   }
 
   const dialogState = new WeakMap();
@@ -264,6 +380,9 @@
         return true;
       }
       if (typeof cur.getAttribute === 'function' && cur.getAttribute('aria-hidden') === 'true') {
+        return true;
+      }
+      if (cur.inert === true || (typeof cur.getAttribute === 'function' && cur.getAttribute('inert') !== null && cur.getAttribute('inert') !== undefined)) {
         return true;
       }
       cur = cur.parentElement || null;
@@ -365,6 +484,7 @@
   TechPulse.DOMAIN_IDS = DOMAIN_IDS;
   TechPulse.DOMAIN_STYLES = DOMAIN_STYLES;
   TechPulse.THEMES = THEMES;
+  TechPulse.STUDIO_THEMES = STUDIO_THEMES;
   TechPulse.api = {
     API_KEY_STORAGE,
     escapeHtml,
@@ -380,6 +500,13 @@
     initTheme,
     reportAssetError,
     getAssetErrors: () => assetErrors.slice(),
+  };
+  TechPulse.workbench = {
+    toggleLeftDrawer,
+    toggleRightDrawer,
+    closeMobileDrawers,
+    toggleProvenanceDrawer,
+    closeProvenanceDrawer,
   };
   TechPulse.dialog = {
     openModal,
@@ -413,4 +540,9 @@
   global.reportApiFailure = reportApiFailure;
   global.apiFetch = apiFetch;
   global.setTheme = setTheme;
+  global.toggleLeftDrawer = toggleLeftDrawer;
+  global.toggleRightDrawer = toggleRightDrawer;
+  global.closeMobileDrawers = closeMobileDrawers;
+  global.toggleProvenanceDrawer = toggleProvenanceDrawer;
+  global.closeProvenanceDrawer = closeProvenanceDrawer;
 })(typeof globalThis !== 'undefined' ? globalThis : window);

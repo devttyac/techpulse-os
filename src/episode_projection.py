@@ -724,6 +724,12 @@ def _serialize_briefing_job(job: BriefingJobResult) -> dict[str, Any]:
 def _serialize_practice_card(card: PracticeCard) -> dict[str, Any]:
     data = asdict(card)
     data["publisher_url"] = safe_url(card.publisher_url)
+    bullets = [
+        pt if isinstance(pt, str) and pt.lstrip().startswith("- ") else f"- {pt}"
+        for pt in card.back_talking_points
+        if isinstance(pt, str) and pt.strip()
+    ]
+    data["answer"] = "\n".join(bullets)
     return data
 
 
@@ -1003,8 +1009,22 @@ def _project_audio_and_chapters(
                 "time": format_duration_mm_ss(onset) if onset is not None else None,
                 "measured_start_seconds": onset,
             })
+        version_tag = artifact.version_tag
+        custom_audio_url = (
+            audio_meta.get("audio_url")
+            if isinstance(audio_meta, dict) and isinstance(audio_meta.get("audio_url"), str)
+            else ""
+        )
+        if custom_audio_url and re.fullmatch(
+            rf"/audio/{re.escape(episode_id)}\.mp3(?:\?v=v[0-9]+)?", custom_audio_url
+        ):
+            resolved_audio_url = custom_audio_url
+        elif version_tag and version_tag != "v1":
+            resolved_audio_url = f"/audio/{episode_id}.mp3?v={version_tag}"
+        else:
+            resolved_audio_url = f"/audio/{episode_id}.mp3"
         return {
-            "audio_url": f"/audio/{episode_id}.mp3",
+            "audio_url": resolved_audio_url,
             "audio_availability": {
                 "podcast": {"status": "available", "reason": None, "artifact_id": artifact.artifact_id}
             },
@@ -1014,6 +1034,7 @@ def _project_audio_and_chapters(
             "seeks_enabled": seeks_enabled,
             "chapters": chapters,
             "presenter": artifact.recipe.presenter_name,
+            "version_tag": version_tag,
         }
 
     # No verified audio artifact; preserve script/chapter citations without invented seeks.
@@ -1045,6 +1066,7 @@ def _project_audio_and_chapters(
         "seeks_enabled": False,
         "chapters": chapters,
         "presenter": presenter,
+        "version_tag": None,
     }
 
 
@@ -1156,6 +1178,82 @@ def _build_content_availability(
     return {"schema_version": 1, "domains": domains_out}
 
 
+def _project_voiceover_metadata(
+    metadata: dict[str, Any],
+    audio_info: dict[str, Any],
+) -> dict[str, Any]:
+    raw_vo = metadata.get("voiceover")
+    vtag = audio_info.get("version_tag")
+    if not isinstance(vtag, str) or not vtag.startswith("v"):
+        if isinstance(raw_vo, dict) and isinstance(raw_vo.get("audio_version_tag"), str):
+            vtag = raw_vo["audio_version_tag"]
+        else:
+            vtag = "v1" if audio_info.get("audio_url") else None
+    ver_num = 1
+    if isinstance(vtag, str) and vtag.startswith("v") and vtag[1:].isdecimal():
+        ver_num = max(1, int(vtag[1:]))
+    elif isinstance(raw_vo, dict) and type(raw_vo.get("version")) is int and raw_vo["version"] >= 1:
+        ver_num = raw_vo["version"]
+
+    if isinstance(raw_vo, dict):
+        speakers = raw_vo.get("speakers") if isinstance(raw_vo.get("speakers"), list) else []
+        voices = raw_vo.get("gemini_voices") if isinstance(raw_vo.get("gemini_voices"), list) else []
+        engines = [str(e) for e in (raw_vo.get("engines_used") or []) if isinstance(e, str)]
+        male_host = _scrub_text(
+            str(raw_vo.get("male_host") or (speakers[0] if len(speakers) >= 1 else "Marcus"))
+        ) or "Marcus"
+        female_host = _scrub_text(
+            str(raw_vo.get("female_host") or (speakers[1] if len(speakers) >= 2 else "Elena"))
+        ) or "Elena"
+        male_voice = _scrub_text(
+            str(raw_vo.get("male_voice") or (voices[0] if len(voices) >= 1 else "Puck"))
+        ) or "Puck"
+        female_voice = _scrub_text(
+            str(raw_vo.get("female_voice") or (voices[1] if len(voices) >= 2 else "Kore"))
+        ) or "Kore"
+        is_studio_tts = "gemini-3.8-flash-tts" in engines or raw_vo.get("mode") == "studio_two_host"
+        mode = (
+            "studio_two_host"
+            if is_studio_tts
+            else ("edge_two_host" if engines or raw_vo.get("mode") else "single_presenter")
+        )
+        default_label = (
+            f"Studio Two-Host ({male_host}/{male_voice} & {female_host}/{female_voice})"
+            if mode == "studio_two_host"
+            else f"Two-Host Edge Fallback ({male_host} & {female_host})"
+        )
+        label = _scrub_text(str(raw_vo.get("label") or default_label)) or default_label
+        out: dict[str, Any] = {
+            "mode": mode,
+            "label": label,
+            "male_host": male_host,
+            "female_host": female_host,
+            "male_voice": male_voice,
+            "female_voice": female_voice,
+            "version": ver_num,
+            "audio_version_tag": vtag or f"v{ver_num}",
+        }
+        if engines:
+            out["engines_used"] = engines
+        if isinstance(raw_vo.get("script_modes"), list):
+            out["script_modes"] = [str(m) for m in raw_vo["script_modes"] if isinstance(m, str)]
+        if isinstance(raw_vo.get("verification_status"), str):
+            out["verification_status"] = _scrub_text(raw_vo["verification_status"])
+        return out
+
+    presenter_label = _scrub_text(str(audio_info.get("presenter") or "Avery Lin")) or "Avery Lin"
+    return {
+        "mode": "single_presenter",
+        "label": f"Single Presenter ({presenter_label})",
+        "male_host": "Marcus",
+        "female_host": "Elena",
+        "male_voice": "Puck",
+        "female_voice": "Kore",
+        "version": ver_num,
+        "audio_version_tag": vtag or "v1",
+    }
+
+
 def _project_summary_from_parts(
     episode_id: str,
     ep_num: int,
@@ -1178,6 +1276,7 @@ def _project_summary_from_parts(
         "episode_number": ep_num,
         "schema": metadata.get("schema") or EPISODE_SCHEMA,
         "is_managed": True,
+        "is_seed_demo": False,
         "title": title,
         "summary": summary,
         "date": date_str,
@@ -1189,6 +1288,7 @@ def _project_summary_from_parts(
         "seeks_enabled": audio_info["seeks_enabled"],
         "presenter": audio_info["presenter"],
         "hosts": None,
+        "voiceover": _project_voiceover_metadata(metadata, audio_info),
         "timezone_id": metadata.get("timezone_id") if isinstance(metadata.get("timezone_id"), str) else None,
         "window": window,
         "run_id": metadata.get("run_id") if isinstance(metadata.get("run_id"), str) else None,
@@ -1288,6 +1388,7 @@ def list_managed_episode_summaries(
                     "episode_number": ep_num,
                     "schema": EPISODE_SCHEMA,
                     "is_managed": True,
+                    "is_seed_demo": False,
                     "title": f"Episode {ep_num}" if ep_num else episode_id,
                     "summary": "",
                     "date": "",

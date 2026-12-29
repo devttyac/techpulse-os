@@ -1,0 +1,24 @@
+{
+  "turns": [
+    {
+      "speaker": "Marcus",
+      "style": "warm and welcoming",
+      "text": "Today we are unpacking how SPIFFE replaces static service secrets with cryptographic workload identities."
+    },
+    {
+      "speaker": "Elena",
+      "style": "analytical and measured",
+      "text": "Instead of distributing long-lived tokens, each workload receives an automatically rotated SVID attested at runtime. <short pause> That shrinks lateral movement dramatically."
+    },
+    {
+      "speaker": "Marcus",
+      "style": "thoughtful and inquisitive",
+      "text": "And what is the practical caveat teams need to watch when rolling it out?"
+    },
+    {
+      "speaker": "Elena",
+      "style": "calm and clear",
+      "text": "Single-region benchmarks do not capture cross-cluster trust bundle federation latency, so measure multi-region rotation early."
+    }
+  ]
+}
