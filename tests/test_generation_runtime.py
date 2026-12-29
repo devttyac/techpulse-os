@@ -701,3 +701,46 @@ class GenerationRuntimeTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(p_inv, [])
         self.assertEqual(cur_inv, "source-unit:bad-2")
         self.assertIn("GLOB 'source-unit:*'", _InvalidPageStore._db.last_sql)
+
+    def test_deterministic_briefing_skips_duplicate_headline_passages_and_homelab_yield_limits(self):
+        from src.acquisition.homelab_fetch import (
+            HOMELAB_BATCH_TIMEOUT_SECONDS,
+            HOMELAB_PER_URL_TIMEOUT_SECONDS,
+            MAX_HOMELAB_DECOMPRESSED_BYTES,
+            MAX_HOMELAB_FETCH_BYTES,
+            MAX_HOMELAB_FETCH_CANDIDATES,
+        )
+        from src.generation.briefing_contracts import BriefingSelectionInput
+
+        self.assertEqual(MAX_HOMELAB_FETCH_CANDIDATES, 32)
+        self.assertEqual(HOMELAB_BATCH_TIMEOUT_SECONDS, 45.0)
+        self.assertEqual(HOMELAB_PER_URL_TIMEOUT_SECONDS, 10.0)
+        self.assertEqual(MAX_HOMELAB_FETCH_BYTES, 2_000_000)
+        self.assertEqual(MAX_HOMELAB_DECOMPRESSED_BYTES, 4_000_000)
+
+        headline = "Distributed Consensus Engine Cuts Tail Latency Across Multi-Region Clusters"
+        body_1 = "Quorum leases eliminate cross-region round trips on leader reads under steady workloads."
+        body_2 = "Deterministic log compaction reduces p99 tail spikes during snapshot transfers."
+        u_dup_title, _ = _make_unit(
+            "art-dup-headline",
+            "InfraPub",
+            "https://infrapub.example.com/consensus",
+            [
+                ("b0", "paragraph", headline, None),
+                ("b1", "paragraph", body_1, None),
+                ("b2", "paragraph", body_2, None),
+            ],
+        )
+        draft = gen_runtime._build_deterministic_briefing_draft(
+            BriefingSelectionInput(
+                unit=u_dup_title,
+                primary_domain="arch",
+                article_title=headline,
+            )
+        )
+        self.assertEqual(draft.summary_claim.claim_text, body_1)
+        self.assertNotEqual(draft.summary_claim.claim_text, headline)
+        self.assertEqual([t.claim.claim_text for t in draft.takeaways], [body_1, body_2])
+        self.assertEqual(draft.practical_implication.claim.claim_text, body_2)
+        for tp in draft.interview_angle.talking_point_claims:
+            self.assertNotIn(headline, tp.claim_text)
