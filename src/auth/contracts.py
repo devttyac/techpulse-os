@@ -61,6 +61,7 @@ class BootstrapState:
     setup_open: bool
     bootstrap_token_configured: bool
     recovery_policy: str = "verified_owner_backup_only"
+    bootstrap_token_required: bool = True
 
     def to_public_dict(self) -> Dict[str, Any]:
         return {
@@ -69,6 +70,7 @@ class BootstrapState:
             "account_present": self.account_present,
             "setup_open": self.setup_open,
             "bootstrap_token_configured": self.bootstrap_token_configured,
+            "bootstrap_token_required": self.bootstrap_token_required,
             "recovery_policy": self.recovery_policy,
         }
 
@@ -154,6 +156,7 @@ class AccessStatusSnapshot:
             "schema_version": self.schema_version,
             "security_acceptance_active": self.security_acceptance_active,
             "setup_open": self.setup_open,
+            "bootstrap_token_required": self.bootstrap_state.bootstrap_token_required,
             "bootstrap_state": self.bootstrap_state.to_public_dict(),
             "account_configured": self.account_configured,
             "username": self.username if self.authenticated else None,

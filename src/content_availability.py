@@ -497,6 +497,16 @@ def _sanitize_discovery_health(value):
                                 'episode_id': _identifier(latest.get('episode_id'))}
     raw_body_acq = value.get('body_acquisition')
     result['body_acquisition'] = raw_body_acq if isinstance(raw_body_acq, str) and raw_body_acq in BODY_ACQUISITION_STATES else 'not_checked'
+    if 'error_category' in value:
+        raw_err_cat = value.get('error_category')
+        result['error_category'] = _identifier(raw_err_cat) if isinstance(raw_err_cat, str) and raw_err_cat else None
+    raw_funnel = value.get('funnel')
+    if isinstance(raw_funnel, dict):
+        result['funnel'] = {
+            'discovered_candidates': _discovery_count(raw_funnel.get('discovered_candidates')),
+            'admitted_articles': _discovery_count(raw_funnel.get('admitted_articles')),
+            'synthesized_stories': _discovery_count(raw_funnel.get('synthesized_stories')),
+        }
     return result
 
 
@@ -572,6 +582,29 @@ def _build_source_health(diagnostics, run_id, checked_at):
                 result['body_acquisition'] = 'admitted'
             else:
                 result['body_acquisition'] = 'attempted_none_admitted'
+        raw_funnel = diagnostics.get('funnel')
+        if isinstance(raw_funnel, dict):
+            result['funnel'] = {
+                'discovered_candidates': _discovery_count(raw_funnel.get('discovered_candidates')),
+                'admitted_articles': _discovery_count(raw_funnel.get('admitted_articles')),
+                'synthesized_stories': _discovery_count(raw_funnel.get('synthesized_stories')),
+            }
+        elif isinstance(homelab_acq, dict) and homelab_acq.get('enabled') is True:
+            discovered_total = sum(
+                _discovery_count(row.get('candidates'))
+                for row in rows
+                if isinstance(row, dict)
+            )
+            admitted_total = homelab_acq.get('admitted') if type(homelab_acq.get('admitted')) is int else 0
+            synth_total = diagnostics.get('synthesized_stories') if type(diagnostics.get('synthesized_stories')) is int else 0
+            result['funnel'] = {
+                'discovered_candidates': discovered_total,
+                'admitted_articles': max(0, admitted_total),
+                'synthesized_stories': max(0, synth_total),
+            }
+        if 'error_category' in diagnostics:
+            raw_err = diagnostics.get('error_category')
+            result['error_category'] = _identifier(raw_err) if isinstance(raw_err, str) and raw_err else None
         return sanitize_source_health(result)
     result = _empty_legacy_source_health()
     feeds = diagnostics.get('feeds', []) if isinstance(diagnostics, dict) else []

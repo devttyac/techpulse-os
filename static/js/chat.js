@@ -1,9 +1,7 @@
 /**
- * TechPulse OS — Selected-Episode Grounded Chat & Activity Timeline (TP18, TP19, TP20, TP39)
- * Enforces per-episode conversation isolation, AbortController Stop with Cancelled terminal
- * guard, manual Retry bound to the same episode + question with a new idempotency key,
- * ordered Activity timeline, separate Provider Summary, and 3-part Answer explanation.
- * Zero offline keyword fallback and zero ep-142 default.
+ * TechPulse OS — Selected-Episode Grounded Chat & Strict DOM-Only Markdown Renderer
+ * (TP18, TP19, TP20, TP39, TP46)
+ * CRITICAL INVARIANT: 100% document.createElement + .textContent — ZERO .innerHTML anywhere!
  */
 (function (global) {
   'use strict';
@@ -105,8 +103,15 @@
 
   function clearChildren(node) {
     if (!node) return;
-    if (typeof node.replaceChildren === 'function') node.replaceChildren();
-    else node.innerHTML = '';
+    node.textContent = '';
+    if (typeof node.replaceChildren === 'function') {
+      node.replaceChildren();
+      return;
+    }
+    while (node.firstChild && typeof node.removeChild === 'function') {
+      node.removeChild(node.firstChild);
+    }
+    node.textContent = '';
   }
 
   function setStatusBanner(text, tone) {
@@ -119,12 +124,11 @@
     }
     banner.textContent = String(text);
     if (banner.classList) banner.classList.remove('hidden');
-    if (tone === 'error') {
-      banner.className = 'rounded-xl border border-rose-500/40 bg-rose-500/15 px-3 py-2 text-[11px] text-rose-200 tp-wrap';
-    } else if (tone === 'info') {
-      banner.className = 'rounded-xl border border-cyan-500/40 bg-cyan-500/10 px-3 py-2 text-[11px] text-cyan-200 tp-wrap';
-    } else {
-      banner.className = 'rounded-xl border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-[11px] text-amber-200 tp-wrap';
+    banner.className = 'tp-status-box text-[11px] tp-wrap';
+    if (typeof banner.setAttribute === 'function') {
+      if (tone === 'error') banner.setAttribute('data-tone', 'err');
+      else if (tone === 'info') banner.setAttribute('data-tone', 'info');
+      else banner.setAttribute('data-tone', 'warn');
     }
   }
 
@@ -178,7 +182,7 @@
       if (!rawEvents.length) {
         if (doc && typeof doc.createElement === 'function') {
           const li = doc.createElement('li');
-          li.className = 'text-slate-400';
+          li.className = 'text-[var(--fg-muted)]';
           li.textContent = state ? 'No activity events recorded for this attempt.' : 'No episode selected.';
           timelineEl.appendChild(li);
         } else {
@@ -249,7 +253,7 @@
     prompts.forEach((promptText) => {
       const btn = global.document.createElement('button');
       btn.type = 'button';
-      btn.className = 'px-2.5 py-1 rounded-full bg-white/5 hover:bg-white/10 text-slate-300 border border-white/10 text-[10px] whitespace-nowrap transition';
+      btn.className = 'tp-starter-chip';
       btn.textContent = promptText;
       if (typeof btn.addEventListener === 'function') {
         btn.addEventListener('click', () => {
@@ -261,17 +265,161 @@
     });
   }
 
+  // Strict DOM-Only Inline Markdown Tokenizer (`code`, **bold**, *italic*)
+  const INLINE_MD_RE = /(`[^`\n]+`|\*\*[^*\n]+\*\*|(?<=^|[\s(])\*[^*\n]+\*(?=$|[\s).,!?:;]))/g;
+
+  function appendInlineMarkdown(doc, targetEl, text) {
+    const str = String(text == null ? '' : text);
+    if (!INLINE_MD_RE.test(str)) {
+      INLINE_MD_RE.lastIndex = 0;
+      targetEl.textContent = str;
+      return;
+    }
+    INLINE_MD_RE.lastIndex = 0;
+    let lastIndex = 0;
+    let match;
+    while ((match = INLINE_MD_RE.exec(str)) !== null) {
+      if (match.index > lastIndex) {
+        const plainSpan = doc.createElement('span');
+        plainSpan.textContent = str.slice(lastIndex, match.index);
+        targetEl.appendChild(plainSpan);
+      }
+      const token = match[0];
+      if (token.startsWith('`') && token.endsWith('`')) {
+        const codeEl = doc.createElement('code');
+        codeEl.className = 'tp-md-code';
+        codeEl.textContent = token.slice(1, -1);
+        targetEl.appendChild(codeEl);
+      } else if (token.startsWith('**') && token.endsWith('**')) {
+        const strongEl = doc.createElement('strong');
+        strongEl.textContent = token.slice(2, -2);
+        targetEl.appendChild(strongEl);
+      } else if (token.startsWith('*') && token.endsWith('*')) {
+        const emEl = doc.createElement('em');
+        emEl.textContent = token.slice(1, -1);
+        targetEl.appendChild(emEl);
+      }
+      lastIndex = match.index + token.length;
+    }
+    if (lastIndex < str.length) {
+      const tailSpan = doc.createElement('span');
+      tailSpan.textContent = str.slice(lastIndex);
+      targetEl.appendChild(tailSpan);
+    }
+  }
+
+  // Strict DOM-Only Block Markdown Renderer (<p>, <ul>, <ol>, <li>, <pre><code>)
+  function renderMarkdownBlocks(doc, parent, rawText) {
+    const body = doc.createElement('div');
+    body.className = 'tp-md-body tp-wrap';
+    const text = String(rawText == null ? '' : rawText);
+    if (!text.trim()) {
+      parent.appendChild(body);
+      return;
+    }
+
+    const lines = text.split(/\r?\n/);
+    let i = 0;
+    while (i < lines.length) {
+      const line = lines[i];
+      const trimmed = line.trim();
+
+      if (!trimmed) {
+        i += 1;
+        continue;
+      }
+
+      // Fenced code block ```
+      if (trimmed.startsWith('```')) {
+        const codeLines = [];
+        i += 1;
+        while (i < lines.length && !lines[i].trim().startsWith('```')) {
+          codeLines.push(lines[i]);
+          i += 1;
+        }
+        if (i < lines.length) i += 1;
+        const pre = doc.createElement('pre');
+        pre.className = 'tp-md-pre';
+        const code = doc.createElement('code');
+        code.textContent = codeLines.join('\n');
+        pre.appendChild(code);
+        body.appendChild(pre);
+        continue;
+      }
+
+      // Unordered list (- / * / •)
+      if (/^\s*(?:[-*•])\s+\S/.test(line)) {
+        const ul = doc.createElement('ul');
+        ul.className = 'tp-md-ul';
+        while (i < lines.length && /^\s*(?:[-*•])\s+\S/.test(lines[i])) {
+          const li = doc.createElement('li');
+          li.className = 'tp-wrap';
+          appendInlineMarkdown(doc, li, lines[i].replace(/^\s*(?:[-*•])\s+/, ''));
+          ul.appendChild(li);
+          i += 1;
+        }
+        body.appendChild(ul);
+        continue;
+      }
+
+      // Ordered list (1. / 2.)
+      if (/^\s*\d+\.\s+\S/.test(line)) {
+        const ol = doc.createElement('ol');
+        ol.className = 'tp-md-ol';
+        while (i < lines.length && /^\s*\d+\.\s+\S/.test(lines[i])) {
+          const li = doc.createElement('li');
+          li.className = 'tp-wrap';
+          appendInlineMarkdown(doc, li, lines[i].replace(/^\s*\d+\.\s+/, ''));
+          ol.appendChild(li);
+          i += 1;
+        }
+        body.appendChild(ol);
+        continue;
+      }
+
+      // Standard paragraph (collect consecutive plain lines)
+      const paraLines = [trimmed];
+      i += 1;
+      while (
+        i < lines.length &&
+        lines[i].trim() &&
+        !lines[i].trim().startsWith('```') &&
+        !/^\s*(?:[-*•]|\d+\.)\s+\S/.test(lines[i])
+      ) {
+        paraLines.push(lines[i].trim());
+        i += 1;
+      }
+      const p = doc.createElement('p');
+      p.className = 'tp-md-p leading-relaxed tp-wrap';
+      appendInlineMarkdown(doc, p, paraLines.join(' '));
+      body.appendChild(p);
+    }
+
+    parent.appendChild(body);
+  }
+
+  function isPlaceholderText(value) {
+    if (typeof value !== 'string') return true;
+    const norm = value.trim().toLowerCase();
+    if (!norm) return true;
+    return (
+      norm.startsWith('no saved evidence') ||
+      norm.startsWith('no separate techpulse interpretation') ||
+      norm.startsWith('no additional uncertainty')
+    );
+  }
+
   function appendExplanationSection(doc, parent, title, bodyText, items) {
     const sec = doc.createElement('div');
-    sec.className = 'rounded-lg bg-black/40 border border-white/10 p-2 space-y-1';
+    sec.className = 'tp-chat-exp-card space-y-1';
     const heading = doc.createElement('p');
-    heading.className = 'text-[10px] font-mono font-bold uppercase text-cyan-300';
+    heading.className = 'text-[10px] font-mono font-bold uppercase theme-accent-text';
     heading.textContent = title;
     sec.appendChild(heading);
 
     if (Array.isArray(items) && items.length) {
       const ul = doc.createElement('ul');
-      ul.className = 'list-disc ml-4 space-y-0.5 text-[11px] text-slate-200';
+      ul.className = 'list-disc ml-4 space-y-0.5 text-[11px] text-[var(--fg-secondary)]';
       items.forEach((line) => {
         const li = doc.createElement('li');
         li.className = 'tp-wrap';
@@ -281,7 +429,7 @@
       sec.appendChild(ul);
     } else {
       const p = doc.createElement('p');
-      p.className = 'text-[11px] text-slate-200 tp-wrap';
+      p.className = 'text-[11px] text-[var(--fg-secondary)] tp-wrap';
       p.textContent = bodyText;
       sec.appendChild(p);
     }
@@ -295,114 +443,108 @@
     wrapper.setAttribute('data-episode-id', turn.episode_id || '');
 
     const userBox = doc.createElement('div');
-    userBox.className = 'ms-6 p-2.5 rounded-xl bg-cyan-500/15 border border-cyan-500/30 text-slate-100 text-xs tp-wrap';
+    userBox.className = 'ms-6 text-xs tp-wrap';
     userBox.textContent = turn.question || '';
     wrapper.appendChild(userBox);
 
     const botBox = doc.createElement('div');
-    botBox.className = 'me-2 p-3 rounded-xl bg-black/40 border border-white/10 text-slate-200 text-xs space-y-2';
+    botBox.className = 'me-2 text-xs space-y-2';
 
     if (typeof turn.disclosure === 'string' && turn.disclosure.trim()) {
       const discP = doc.createElement('p');
-      discP.className = 'text-[10px] font-mono text-amber-300 bg-amber-500/10 border border-amber-500/30 rounded-md px-2 py-1 tp-wrap';
+      discP.className = 'tp-status-box text-[10px] font-mono tp-wrap';
+      discP.setAttribute('data-tone', 'warn');
       discP.setAttribute('data-chat-disclosure', 'true');
       discP.textContent = turn.disclosure.trim();
       botBox.appendChild(discP);
     }
 
-    const answerP = doc.createElement('p');
-    answerP.className = 'text-slate-100 leading-relaxed tp-wrap';
-    answerP.textContent = turn.answer || '';
-    botBox.appendChild(answerP);
+    renderMarkdownBlocks(doc, botBox, turn.answer || '');
 
     const exp = turn.answer_explanation || turn.explanation || {};
-    const expContainer = doc.createElement('div');
-    expContainer.className = 'space-y-1.5 pt-2 border-t border-white/10';
-    expContainer.setAttribute('data-answer-explanation', 'true');
-
-    const evidenceItems = Array.isArray(exp.evidence_support) && exp.evidence_support.length
-      ? exp.evidence_support
+    const evidenceItems = Array.isArray(exp.evidence_support)
+      ? exp.evidence_support.filter((item) => typeof item === 'string' && !isPlaceholderText(item))
       : [];
-    appendExplanationSection(
-      doc,
-      expContainer,
-      'Saved evidence',
-      evidenceItems.length ? '' : 'No saved evidence summary recorded.',
-      evidenceItems
-    );
-
+    const hasInterpretation = !isPlaceholderText(exp.interpretation);
+    const hasUncertainty = !isPlaceholderText(exp.uncertainty);
     const citations = Array.isArray(turn.citations) ? turn.citations : [];
     const pubHref = resolvePublisherLink(turn, ep);
-    if (citations.length || pubHref !== '#') {
-      const citBar = doc.createElement('div');
-      citBar.className = 'flex flex-wrap items-center gap-1.5 pt-1';
-      citations.forEach((cit, idx) => {
-        if (!cit || !cit.article_id) return;
-        if (cit.version_id && cit.passage_id) {
-          const btn = doc.createElement('button');
-          btn.type = 'button';
-          btn.className = 'tp-inspect-passage px-2 py-0.5 rounded bg-cyan-500/15 hover:bg-cyan-500/25 text-cyan-300 border border-cyan-500/30 text-[10px] font-mono';
-          btn.textContent = 'Inspect saved passage #' + (idx + 1);
-          btn.setAttribute('data-passage-article', String(cit.article_id));
-          btn.setAttribute('data-passage-version', String(cit.version_id));
-          btn.setAttribute('data-passage-id', String(cit.passage_id));
-          btn.setAttribute('data-passage-quote', String(cit.quoted_span || ''));
-          btn.setAttribute('data-passage-url', pubHref !== '#' ? pubHref : '');
-          citBar.appendChild(btn);
-          return;
-        }
-        const artBtn = doc.createElement('button');
-        artBtn.type = 'button';
-        artBtn.className = 'tp-open-cited-article px-2 py-0.5 rounded bg-cyan-500/15 hover:bg-cyan-500/25 text-cyan-300 border border-cyan-500/30 text-[10px] font-mono';
-        artBtn.textContent = 'Read: ' + String(cit.publisher || cit.title || 'source');
-        artBtn.setAttribute('data-article-id', String(cit.article_id));
-        if (typeof artBtn.addEventListener === 'function') {
-          artBtn.addEventListener('click', () => {
-            const tpNow = global.TechPulse || {};
-            if (tpNow.briefings && typeof tpNow.briefings.openArticleReader === 'function') {
-              tpNow.briefings.openArticleReader({
-                episodeId: turn.episode_id || (ep && ep.id) || '',
-                articleId: String(cit.article_id),
-                title: String(cit.title || ''),
-                publisher: String(cit.publisher || ''),
-                sourceUrl: String(cit.source_url || ''),
-                triggerEl: artBtn,
-              });
-            }
-          });
-        }
-        citBar.appendChild(artBtn);
-      });
-      if (pubHref !== '#') {
-        const link = doc.createElement('a');
-        link.href = pubHref;
-        link.target = '_blank';
-        link.rel = 'noopener noreferrer';
-        link.className = 'px-2 py-0.5 rounded bg-white/5 hover:bg-white/10 text-cyan-400 border border-white/10 text-[10px] font-mono';
-        link.textContent = 'Read at publisher';
-        citBar.appendChild(link);
+    const hasCitations = citations.length > 0 || pubHref !== '#';
+
+    if (evidenceItems.length || hasInterpretation || hasUncertainty || hasCitations) {
+      const expContainer = doc.createElement('div');
+      expContainer.className = 'space-y-1.5 pt-2 border-t border-[var(--border-subtle)]';
+      expContainer.setAttribute('data-answer-explanation', 'true');
+
+      if (evidenceItems.length) {
+        appendExplanationSection(doc, expContainer, 'Saved evidence', '', evidenceItems);
       }
-      expContainer.appendChild(citBar);
+
+      if (hasCitations) {
+        const citBar = doc.createElement('div');
+        citBar.className = 'flex flex-wrap items-center gap-1.5 pt-0.5';
+        citations.forEach((cit, idx) => {
+          if (!cit || !cit.article_id) return;
+          if (cit.version_id && cit.passage_id) {
+            const btn = doc.createElement('button');
+            btn.type = 'button';
+            btn.className = 'tp-inspect-passage bc-tbtn bc-tbtn-accent py-0.5 px-2 text-[10px] font-mono';
+            btn.textContent = 'Inspect saved passage #' + (idx + 1);
+            btn.setAttribute('data-passage-article', String(cit.article_id));
+            btn.setAttribute('data-passage-version', String(cit.version_id));
+            btn.setAttribute('data-passage-id', String(cit.passage_id));
+            btn.setAttribute('data-passage-quote', String(cit.quoted_span || ''));
+            btn.setAttribute('data-passage-url', pubHref !== '#' ? pubHref : '');
+            citBar.appendChild(btn);
+            return;
+          }
+          const artBtn = doc.createElement('button');
+          artBtn.type = 'button';
+          artBtn.className = 'tp-open-cited-article bc-tbtn bc-tbtn-accent py-0.5 px-2 text-[10px] font-mono';
+          artBtn.textContent = 'Read: ' + String(cit.publisher || cit.title || 'source');
+          artBtn.setAttribute('data-article-id', String(cit.article_id));
+          if (typeof artBtn.addEventListener === 'function') {
+            artBtn.addEventListener('click', () => {
+              const tpNow = global.TechPulse || {};
+              if (tpNow.briefings && typeof tpNow.briefings.openArticleReader === 'function') {
+                tpNow.briefings.openArticleReader({
+                  episodeId: turn.episode_id || (ep && ep.id) || '',
+                  articleId: String(cit.article_id),
+                  title: String(cit.title || ''),
+                  publisher: String(cit.publisher || ''),
+                  sourceUrl: String(cit.source_url || ''),
+                  triggerEl: artBtn,
+                });
+              }
+            });
+          }
+          citBar.appendChild(artBtn);
+        });
+        if (pubHref !== '#') {
+          const link = doc.createElement('a');
+          link.href = pubHref;
+          link.target = '_blank';
+          link.rel = 'noopener noreferrer';
+          link.className = 'bc-tbtn py-0.5 px-2 text-[10px] font-mono';
+          link.textContent = 'Read at publisher';
+          citBar.appendChild(link);
+        }
+        expContainer.appendChild(citBar);
+      }
+
+      if (hasInterpretation) {
+        appendExplanationSection(doc, expContainer, 'TechPulse interpretation', exp.interpretation.trim());
+      }
+
+      if (hasUncertainty) {
+        const uncNote = doc.createElement('p');
+        uncNote.className = 'tp-chat-uncertainty tp-wrap';
+        uncNote.textContent = 'Uncertainty: ' + exp.uncertainty.trim();
+        expContainer.appendChild(uncNote);
+      }
+
+      botBox.appendChild(expContainer);
     }
-
-    appendExplanationSection(
-      doc,
-      expContainer,
-      'TechPulse interpretation',
-      (typeof exp.interpretation === 'string' && exp.interpretation.trim())
-        ? exp.interpretation.trim()
-        : 'No separate TechPulse interpretation recorded.'
-    );
-    appendExplanationSection(
-      doc,
-      expContainer,
-      'Uncertainty',
-      (typeof exp.uncertainty === 'string' && exp.uncertainty.trim())
-        ? exp.uncertainty.trim()
-        : 'No additional uncertainty or caveats recorded.'
-    );
-
-    botBox.appendChild(expContainer);
 
     const metaParts = [];
     if (turn.actual_provider) metaParts.push(turn.actual_provider);
@@ -411,7 +553,7 @@
     if (turn.actual_cost_usd != null) metaParts.push('US$' + turn.actual_cost_usd);
     if (metaParts.length) {
       const metaP = doc.createElement('p');
-      metaP.className = 'text-[10px] font-mono text-slate-400 pt-1';
+      metaP.className = 'text-[10px] font-mono text-[var(--fg-dim)] pt-1';
       metaP.textContent = metaParts.join(' · ');
       botBox.appendChild(metaP);
     }
@@ -422,25 +564,26 @@
 
   function renderAttemptNode(doc, attempt) {
     const card = doc.createElement('div');
-    card.className = 'p-2.5 rounded-xl bg-amber-500/10 border border-amber-500/30 text-[11px] space-y-1';
+    card.className = 'tp-status-box text-[11px] space-y-1';
+    card.setAttribute('data-tone', 'warn');
     card.setAttribute('data-attempt-id', attempt.attempt_id || '');
     card.setAttribute('data-attempt-state', attempt.state || 'unknown');
 
     const title = doc.createElement('p');
-    title.className = 'font-mono font-bold text-amber-300';
+    title.className = 'font-mono font-bold';
     title.textContent = 'Attempt ' + (attempt.state || 'unknown') +
       (attempt.terminal_reason ? ' (' + attempt.terminal_reason + ')' : '');
     card.appendChild(title);
 
     if (attempt.question) {
       const q = doc.createElement('p');
-      q.className = 'text-slate-200 tp-wrap';
+      q.className = 'text-[var(--fg-primary)] tp-wrap';
       q.textContent = 'Question: ' + attempt.question;
       card.appendChild(q);
     }
     if (attempt.detail_message) {
       const d = doc.createElement('p');
-      d.className = 'text-slate-300 tp-wrap';
+      d.className = 'text-[var(--fg-secondary)] tp-wrap';
       d.textContent = attempt.detail_message;
       card.appendChild(d);
     }
@@ -458,6 +601,7 @@
       if (retryBtn && retryBtn.classList) retryBtn.classList.add('hidden');
       renderActivityPanel(null);
       if (threadEl) {
+        clearChildren(threadEl);
         threadEl.textContent = 'No episode selected. Select an episode to ask grounded questions.';
       }
       return;
@@ -489,15 +633,14 @@
 
     const nonCompleteAttempts = state.attempts.filter((a) => a && a.state && a.state !== 'complete');
     if (!state.turns.length && !nonCompleteAttempts.length) {
+      const promptText = 'Ask a grounded question about ' + epId + ' saved articles.';
       if (doc && typeof doc.createElement === 'function') {
         const emptyP = doc.createElement('p');
-        emptyP.className = 'text-xs text-slate-400 tp-wrap';
-        emptyP.textContent = state.historyLoading
-          ? 'Loading selected-episode chat history...'
-          : 'Ask a grounded question about ' + epId + ' saved articles.';
+        emptyP.className = 'text-xs text-[var(--fg-muted)] tp-wrap';
+        emptyP.textContent = promptText;
         threadEl.appendChild(emptyP);
       } else {
-        threadEl.textContent = 'Ask a grounded question about ' + epId + ' saved articles.';
+        threadEl.textContent = promptText;
       }
       return;
     }
@@ -581,6 +724,8 @@
     try {
       const res = await fetchApi('/api/episodes/' + encodeURIComponent(epId) + '/chat', {
         suppressErrorBanner: true,
+        skipKeyPrompt: true,
+        skipUnauthorizedHandler: true,
       });
       if (!res.ok) {
         state.historyLoaded = true;
@@ -660,7 +805,14 @@
     clearChildren(el('chat-starter-chips'));
     renderConversation('');
     if (message && el('chat-messages') && !currentEpisodeId()) {
-      el('chat-messages').textContent = 'No episode selected. ' + String(message);
+      const trimmed = String(message).trim();
+      if (/^no episode selected\.?$/i.test(trimmed)) {
+        el('chat-messages').textContent = 'No episode selected. Select an episode to ask grounded questions.';
+      } else if (/^no episode selected\b/i.test(trimmed)) {
+        el('chat-messages').textContent = trimmed;
+      } else {
+        el('chat-messages').textContent = 'No episode selected. ' + trimmed;
+      }
     }
   }
 
@@ -755,7 +907,6 @@
         suppressErrorBanner: true,
       });
 
-      // Terminal guard: late response after Stop/Cancelled must be ignored completely
       if (attemptMeta.cancelled || attemptMeta.terminal) {
         return { ok: false, cancelled: true, ignoredLateReply: true };
       }
@@ -771,7 +922,6 @@
       state.inFlight = null;
 
       if (res.status === 401) {
-        // Preserve unsent input in #chat-input!
         recordLocalEvent(state, attemptId, 'terminal', 'failed', 'unauthorized_401');
         recordFailedAttempt(
           state,
@@ -1113,6 +1263,7 @@
     retryLastChat,
     clearChat,
     toggleActivityPanel,
+    renderMarkdownBlocks,
     getEpisodeConversation: (epId) => conversationsByEpisode.get(epId) || null,
   };
   TechPulse.modules = { ...(TechPulse.modules || {}), chat: true };

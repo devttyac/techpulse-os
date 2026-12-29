@@ -23,6 +23,11 @@ VALID = {
     "chat_provider": "gemini",
     "chat_model": "gemini-3.6-flash",
 }
+EXPECTED_VALID = {
+    **VALID,
+    "studio_voice_male": "Puck",
+    "studio_voice_female": "Kore",
+}
 
 
 class SettingsServiceTests(unittest.TestCase):
@@ -35,14 +40,14 @@ class SettingsServiceTests(unittest.TestCase):
         result = SettingsService(self.root).save(VALID, expected_revision=0,
                                                  initialization="fresh")
         self.assertEqual(result["revision"], 1)
-        self.assertEqual(result["config"], VALID)
+        self.assertEqual(result["config"], EXPECTED_VALID)
         self.assertEqual(result["selected_model_status"], "disabled")
         self.assertFalse(result["approved_chat_available"])
         self.assertEqual(result["legacy_chat_route_status"], "unconverted_unapproved")
         self.assertEqual(result["model_registry"][0]["current_bindings"]["model_version"],
                          "3.6-flash-07-2026")
         self.assertIsNone(result["model_registry"][0]["current_bindings"]["price_revision"])
-        self.assertEqual(SettingsService(self.root).read()["config"], VALID)
+        self.assertEqual(SettingsService(self.root).read()["config"], EXPECTED_VALID)
         with StateStore.open(self.root / "state") as store:
             schedules = store.schedule_revisions()
             self.assertEqual(len(schedules), 1)
@@ -123,7 +128,7 @@ class SettingsServiceTests(unittest.TestCase):
                 with self.assertRaises(SettingsValidationError):
                     service.save({**VALID, field: bad}, expected_revision=1)
                 self.assertEqual(service.read()["revision"], 1)
-                self.assertEqual(service.read()["config"], VALID)
+                self.assertEqual(service.read()["config"], EXPECTED_VALID)
 
     def test_stale_revision_and_partial_save_are_rejected(self):
         service = SettingsService(self.root)
@@ -132,7 +137,7 @@ class SettingsServiceTests(unittest.TestCase):
             service.save({**VALID, "max_episodes_retained": 30}, expected_revision=0)
         with self.assertRaises(SettingsValidationError):
             service.save({"max_episodes_retained": 30}, expected_revision=1)
-        self.assertEqual(service.read()["config"], VALID)
+        self.assertEqual(service.read()["config"], EXPECTED_VALID)
 
     def test_legacy_configuration_needs_explicit_migration_disposition(self):
         (self.root / "config.json").write_text(json.dumps({
@@ -148,7 +153,10 @@ class SettingsServiceTests(unittest.TestCase):
                     "cron_schedule": "0 6 * * *"}
         self.assertEqual(service.save(proposed, expected_revision=0,
                                       initialization="migrate")["revision"], 1)
-        self.assertEqual(service.read()["config"], proposed)
+        self.assertEqual(
+            service.read()["config"],
+            {**proposed, "studio_voice_male": "Puck", "studio_voice_female": "Kore"},
+        )
         self.assertTrue((self.root / "config.json").is_file())
 
     def test_malformed_legacy_configuration_cannot_be_silently_replaced(self):
@@ -214,7 +222,7 @@ class SettingsServiceTests(unittest.TestCase):
             with self.assertRaises(OSError):
                 service.save({**VALID, "max_episodes_retained": 30},
                              expected_revision=1)
-        self.assertEqual(service.read()["config"], VALID)
+        self.assertEqual(service.read()["config"], EXPECTED_VALID)
         self.assertEqual(service.read()["revision"], 1)
 
     def test_post_commit_read_failure_cannot_turn_success_into_unknown_outcome(self):
@@ -314,6 +322,26 @@ class SettingsServiceTests(unittest.TestCase):
         self.assertFalse(result["approved_chat_available"])
         self.assertEqual(result["application_status"]["chat"],
                          "blocked_pending_model_and_adapter_gate")
+
+    def test_max_episodes_retained_enforces_upper_bound(self):
+        service = SettingsService(self.root)
+        first = service.save({**VALID, "max_episodes_retained": 1},
+                             expected_revision=0, initialization="fresh")
+        self.assertEqual(first["config"]["max_episodes_retained"], 1)
+
+        upper = service.save({**VALID, "max_episodes_retained": 3650},
+                             expected_revision=1)
+        self.assertEqual(upper["config"]["max_episodes_retained"], 3650)
+
+        for bad in (3651, 2**65):
+            with self.subTest(bad=bad):
+                with self.assertRaises(SettingsValidationError) as ctx:
+                    service.save({**VALID, "max_episodes_retained": bad},
+                                 expected_revision=2)
+                self.assertEqual(ctx.exception.fields,
+                                 {"max_episodes_retained": "positive_integer_required"})
+        self.assertEqual(service.read()["revision"], 2)
+        self.assertEqual(service.read()["config"]["max_episodes_retained"], 3650)
 
 
 if __name__ == "__main__":

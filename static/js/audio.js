@@ -1,18 +1,23 @@
 /**
- * TechPulse OS — In-App Main Audio & Measured Chapter Seek Engine (TP22, TP30, T24, T39)
- * Uses <audio id="native-audio" src="/audio/..."> directly (no fetch-to-Blob,
- * preserving Range 206 seeking and session-cookie media auth).
- * Domain audio UI and per-domain listen controls are permanently removed (Option 4A).
+ * TechPulse OS — Studio Audio Transport, Range Scrubber, Chapter Stepper & Re-Voicing Engine
+ * (TP22, TP30, T24, T39)
+ * Uses <audio id="native-audio" src="/audio/..."> directly (preserving Range 206 seeking
+ * and session-cookie media auth) with optional ?v=<version> hot-swap support.
  */
 (function (global) {
   'use strict';
 
   let isPlaying = false;
+  let userInitiatedPlay = false;
   let audioInitSeq = 0;
   let audioSessionKey = '';
   let audioSessionAt = 0;
   let audioSessionInflight = null;
+  let revoicePollTimer = null;
+  let revoiceActiveEpisodeId = '';
   const AUDIO_SESSION_REFRESH_MS = 45 * 60 * 1000;
+  const DEMO_REVOICE_TITLE = 'Demo episode \u2014 generate a live episode to re-voice';
+  const DEMO_REVOICE_BADGE = 'Demo only';
 
   function readStoredKey() {
     const tp = global.TechPulse || {};
@@ -73,9 +78,26 @@
     if (!el) return;
     el.classList.remove('hidden');
     el.className = isError
-      ? 'text-[10px] font-mono text-rose-400 mt-1'
-      : 'text-[10px] font-mono text-cyan-400 mt-1';
+      ? 'text-[10px] font-mono text-[var(--status-err)] truncate'
+      : 'text-[10px] font-mono theme-accent-text truncate';
     el.textContent = msg;
+  }
+
+  function hideAudioStatus() {
+    const doc = global.document;
+    if (!doc) return;
+    const el = doc.getElementById('audio-status-msg');
+    if (!el) return;
+    el.textContent = '';
+    if (el.classList) el.classList.add('hidden');
+  }
+
+  function cleanPlayerChapterTitle(rawTitle) {
+    return String(rawTitle || '')
+      .replace(/^\d+\.\s*/, '')
+      .replace(/^[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}\uFE0F]+\s*/u, '')
+      .replace(/^\d+\.\s*/, '')
+      .trim() || 'Chapter';
   }
 
   function setEqPlaying(playing) {
@@ -88,7 +110,16 @@
     }
   }
 
+  function clearRevoicePoll() {
+    if (revoicePollTimer && typeof global.clearTimeout === 'function') {
+      global.clearTimeout(revoicePollTimer);
+    }
+    revoicePollTimer = null;
+    revoiceActiveEpisodeId = '';
+  }
+
   function clearAudio() {
+    clearRevoicePoll();
     const audio = getAudio();
     if (audio) {
       audio.pause();
@@ -96,6 +127,7 @@
       if (typeof audio.load === 'function') audio.load();
     }
     isPlaying = false;
+    userInitiatedPlay = false;
     setEqPlaying(false);
     const doc = global.document;
     if (!doc) return;
@@ -103,12 +135,16 @@
     const pauseIcon = doc.getElementById('pause-icon');
     if (playIcon) playIcon.classList.remove('hidden');
     if (pauseIcon) pauseIcon.classList.add('hidden');
+    const scrubber = doc.getElementById('audio-scrubber');
+    if (scrubber) scrubber.value = '0';
   }
 
   function mediaUrl(value) {
     if (typeof value !== 'string') return '';
-    const path = value.startsWith('/audio/') ? value : '/audio/' + value;
-    return /^\/audio\/ep-[0-9]+\.mp3$/.test(path) ? path : '';
+    const trimmed = value.trim();
+    if (!trimmed) return '';
+    const path = trimmed.startsWith('/audio/') ? trimmed : '/audio/' + trimmed;
+    return /^\/audio\/ep-[0-9]+\.mp3(?:\?v=[A-Za-z0-9._-]+)?$/.test(path) ? path : '';
   }
 
   function episodeAudioUrl(ep) {
@@ -160,7 +196,6 @@
   function isSeekAlignedForEpisode(ep) {
     const status = getCueAlignmentStatus(ep);
     if (status === null) {
-      // Legacy retained episodes without cue_alignment_status follow numeric/time validation.
       const tp = global.TechPulse || {};
       const isManaged = tp.episodes && typeof tp.episodes.isManagedEpisode === 'function'
         ? tp.episodes.isManagedEpisode(ep)
@@ -168,6 +203,349 @@
       return !isManaged;
     }
     return status === 'measured_aligned';
+  }
+
+  function applySafeCurrentTime(audio, seconds) {
+    if (!audio || typeof seconds !== 'number' || !Number.isFinite(seconds) || seconds < 0) return;
+    if (typeof audio.readyState === 'number' && audio.readyState === 0 && typeof audio.addEventListener === 'function') {
+      const onLoadedMeta = () => {
+        if (typeof audio.removeEventListener === 'function') {
+          audio.removeEventListener('loadedmetadata', onLoadedMeta);
+        }
+        try { audio.currentTime = seconds; } catch (e) { /* ignore */ }
+      };
+      audio.addEventListener('loadedmetadata', onLoadedMeta);
+      try { audio.currentTime = seconds; } catch (e) { /* ignore */ }
+      return;
+    }
+    audio.currentTime = seconds;
+  }
+
+  function updateVoiceMetadata(ep) {
+    const doc = global.document;
+    if (!doc) return;
+    const voiceEl = doc.getElementById('audio-voice-info');
+    if (!voiceEl) return;
+    const voiceLabel = ep && ep.voiceover && typeof ep.voiceover.label === 'string' && ep.voiceover.label.trim()
+      ? ep.voiceover.label.trim()
+      : '';
+    const presenter = ep && (ep.presenter || ep.presenter_name || (ep.narration && ep.narration.presenter_name));
+    const voiceId = ep && (ep.voice_id || ep.audio_voice || (ep.narration && ep.narration.voice_id));
+    if (voiceLabel) {
+      voiceEl.textContent = voiceLabel;
+    } else if (ep && ep.is_seed_demo === true) {
+      voiceEl.textContent = 'Gemini Studio TTS';
+    } else if (presenter && voiceId) {
+      voiceEl.textContent = 'Presenter: ' + presenter + ' (' + voiceId + ')';
+    } else if (presenter) {
+      voiceEl.textContent = 'Presenter: ' + presenter;
+    } else if (ep && typeof ep.hosts === 'string' && ep.hosts.trim()) {
+      voiceEl.textContent = 'Recorded hosts: ' + ep.hosts;
+    } else {
+      voiceEl.textContent = 'Presenter voice metadata unavailable';
+    }
+  }
+
+  function isDemoEpisodeRecord(ep) {
+    if (!ep || typeof ep !== 'object') return false;
+    const tp = global.TechPulse || {};
+    if (tp.episodes && typeof tp.episodes.isDemoEpisode === 'function') {
+      return tp.episodes.isDemoEpisode(ep);
+    }
+    if (ep.is_seed_demo === true) return true;
+    const isManaged = ep.is_managed === true || ep.schema === 'techpulse-managed-episode-v1';
+    return !isManaged && /^ep-(?:139|140|141|142)$/.test(String(ep.id || ''));
+  }
+
+  function setRevoiceUi(opts) {
+    const doc = global.document;
+    if (!doc) return;
+    const btn = doc.getElementById('regenerate-audio-btn');
+    const spinner = doc.getElementById('revoice-spinner');
+    const badge = doc.getElementById('revoice-status-badge');
+    if (btn) {
+      btn.disabled = Boolean(opts.disabled);
+      if (typeof btn.setAttribute === 'function') {
+        btn.setAttribute('aria-disabled', String(Boolean(opts.disabled)));
+        if (opts.title) btn.setAttribute('title', opts.title);
+      }
+    }
+    if (spinner && spinner.classList) {
+      if (opts.spinning) spinner.classList.remove('hidden');
+      else spinner.classList.add('hidden');
+    }
+    if (badge) {
+      badge.textContent = opts.caption || '';
+      if (badge.classList) {
+        if (opts.caption) badge.classList.remove('hidden');
+        else badge.classList.add('hidden');
+      }
+    }
+  }
+
+  function updateRevoiceControls(ep) {
+    if (!ep || typeof ep !== 'object') {
+      setRevoiceUi({ disabled: true, spinning: false, title: 'Select a live managed episode to re-voice', caption: '' });
+      return;
+    }
+    if (isDemoEpisodeRecord(ep)) {
+      setRevoiceUi({
+        disabled: true,
+        spinning: false,
+        title: DEMO_REVOICE_TITLE,
+        caption: DEMO_REVOICE_BADGE,
+      });
+      return;
+    }
+    const tp = global.TechPulse || {};
+    const isManaged = tp.episodes && typeof tp.episodes.isManagedEpisode === 'function'
+      ? tp.episodes.isManagedEpisode(ep)
+      : ep.schema === 'techpulse-managed-episode-v1';
+    if (!isManaged) {
+      setRevoiceUi({
+        disabled: true,
+        spinning: false,
+        title: DEMO_REVOICE_TITLE,
+        caption: DEMO_REVOICE_BADGE,
+      });
+      return;
+    }
+    setRevoiceUi({
+      disabled: false,
+      spinning: false,
+      title: 'Regenerate Studio Audio with configured Gemini Studio voices',
+      caption: '',
+    });
+  }
+
+  function hotSwapRevoicedEpisode(ep, statusData) {
+    if (!ep || !statusData || typeof statusData !== 'object') return false;
+    const epId = ep.id;
+    const ver = statusData.version || (statusData.voiceover && statusData.voiceover.version) || 'v2';
+    const candidateUrl = statusData.audio_url || ('/audio/' + epId + '.mp3?v=' + ver);
+    const validUrl = mediaUrl(candidateUrl);
+    if (!validUrl) return false;
+
+    ep.audio_url = validUrl;
+    if (!ep.audio_availability) ep.audio_availability = { podcast: { status: 'available' } };
+    else if (!ep.audio_availability.podcast) ep.audio_availability.podcast = { status: 'available' };
+    else ep.audio_availability.podcast.status = 'available';
+
+    if (statusData.voiceover && typeof statusData.voiceover === 'object') {
+      ep.voiceover = statusData.voiceover;
+    }
+    if (Array.isArray(statusData.chapters)) {
+      ep.chapters = statusData.chapters;
+    }
+    if (typeof statusData.cue_alignment_status === 'string') {
+      ep.cue_alignment_status = statusData.cue_alignment_status;
+    }
+    if (typeof statusData.duration === 'string') {
+      ep.duration = statusData.duration;
+      const doc = global.document;
+      const totalEl = doc ? doc.getElementById('total-time') : null;
+      if (totalEl) totalEl.textContent = statusData.duration;
+    }
+    if (typeof statusData.total_seconds === 'number' && Number.isFinite(statusData.total_seconds)) {
+      ep.total_seconds = statusData.total_seconds;
+    }
+
+    const tp = global.TechPulse || {};
+    const curId = tp.state && typeof tp.state.getCurrentEpisodeId === 'function' ? tp.state.getCurrentEpisodeId() : '';
+    if (curId === epId) {
+      if (tp.episodes && typeof tp.episodes.renderEpisodeContext === 'function') {
+        tp.episodes.renderEpisodeContext(ep);
+      }
+      updateVoiceMetadata(ep);
+    }
+
+    const audio = getAudio();
+    if (audio && curId === epId) {
+      const wasPlaying = !audio.paused && isPlaying;
+      const resumeAt = typeof audio.currentTime === 'number' && Number.isFinite(audio.currentTime) ? audio.currentTime : 0;
+      audio.src = validUrl;
+      if (typeof audio.load === 'function') audio.load();
+      if (resumeAt > 0) applySafeCurrentTime(audio, resumeAt);
+      const playBtn = global.document ? global.document.getElementById('play-btn') : null;
+      if (playBtn) playBtn.disabled = false;
+      if (wasPlaying && typeof audio.play === 'function') {
+        Promise.resolve(audio.play()).catch(() => {});
+      }
+      renderChapters(ep);
+    }
+    return true;
+  }
+
+  async function pollRevoiceStatusOnce(epId) {
+    const tp = global.TechPulse || {};
+    const fetchApi = tp.api && typeof tp.api.apiFetch === 'function' ? tp.api.apiFetch : global.apiFetch;
+    if (typeof fetchApi !== 'function') return null;
+    try {
+      const res = await fetchApi('/api/episodes/' + encodeURIComponent(epId) + '/revoice/status', {
+        suppressErrorBanner: true,
+      });
+      let body = null;
+      try { body = await res.json(); } catch (e) { body = null; }
+      const curId = tp.state && typeof tp.state.getCurrentEpisodeId === 'function' ? tp.state.getCurrentEpisodeId() : '';
+      if (!res.ok) {
+        clearRevoicePoll();
+        if (curId === epId) {
+          setRevoiceUi({ disabled: false, spinning: false, title: 'Regenerate Studio Audio', caption: 'Re-voice check failed' });
+        }
+        return { ok: false, status: res.status };
+      }
+      const st = (body && body.status) || '';
+      const ver = (body && (body.target_version || body.version)) || 'v2';
+      if (st === 'completed' || st === 'available' || (body && body.completed === true)) {
+        clearRevoicePoll();
+        const ep = tp.state && typeof tp.state.getEpisode === 'function' ? tp.state.getEpisode(epId) : null;
+        if (ep) hotSwapRevoicedEpisode(ep, body);
+        if (curId === epId) {
+          setRevoiceUi({
+            disabled: false,
+            spinning: false,
+            title: 'Regenerate Studio Audio',
+            caption: 'Studio audio ' + ver + ' active',
+          });
+        }
+        return { ok: true, status: 'completed', data: body };
+      }
+      if (st === 'failed' || st === 'error' || st === 'blocked') {
+        clearRevoicePoll();
+        if (curId === epId) {
+          setRevoiceUi({
+            disabled: false,
+            spinning: false,
+            title: 'Regenerate Studio Audio',
+            caption: (body && body.message) || 'Re-voicing failed',
+          });
+        }
+        return { ok: false, status: st, data: body };
+      }
+      if (curId === epId) {
+        setRevoiceUi({
+          disabled: true,
+          spinning: true,
+          title: 'Background re-voicing in progress',
+          caption: 'Re-voicing ' + ver + '...',
+        });
+      }
+      if (revoiceActiveEpisodeId === epId && typeof global.setTimeout === 'function') {
+        revoicePollTimer = global.setTimeout(() => pollRevoiceStatusOnce(epId), 2000);
+      }
+      return { ok: true, status: st || 'running', data: body };
+    } catch (e) {
+      clearRevoicePoll();
+      const curId = tp.state && typeof tp.state.getCurrentEpisodeId === 'function' ? tp.state.getCurrentEpisodeId() : '';
+      if (curId === epId) {
+        setRevoiceUi({
+          disabled: false,
+          spinning: false,
+          title: 'Regenerate Studio Audio',
+          caption: 'Re-voice status unreachable',
+        });
+      }
+      return { ok: false, reason: 'network_error' };
+    }
+  }
+
+  async function regenerateEpisodeAudio() {
+    const tp = global.TechPulse || {};
+    const epId = tp.state && typeof tp.state.getCurrentEpisodeId === 'function' ? tp.state.getCurrentEpisodeId() : '';
+    const ep = tp.state && typeof tp.state.getEpisode === 'function' ? tp.state.getEpisode(epId) : null;
+    if (!epId || !ep) return { ok: false, reason: 'no_episode_selected' };
+    if (isDemoEpisodeRecord(ep)) {
+      setRevoiceUi({ disabled: true, spinning: false, title: DEMO_REVOICE_TITLE, caption: DEMO_REVOICE_BADGE });
+      return { ok: false, status: 409, reason: 'demo_episode' };
+    }
+    const fetchApi = tp.api && typeof tp.api.apiFetch === 'function' ? tp.api.apiFetch : global.apiFetch;
+    if (typeof fetchApi !== 'function') return { ok: false, reason: 'fetch_unavailable' };
+
+    clearRevoicePoll();
+    revoiceActiveEpisodeId = epId;
+    setRevoiceUi({
+      disabled: true,
+      spinning: true,
+      title: 'Background re-voicing in progress',
+      caption: 'Re-voicing v2...',
+    });
+
+    const isStillSelected = () => {
+      const curId = tp.state && typeof tp.state.getCurrentEpisodeId === 'function' ? tp.state.getCurrentEpisodeId() : '';
+      return curId === epId;
+    };
+
+    try {
+      const res = await fetchApi('/api/episodes/' + encodeURIComponent(epId) + '/revoice', {
+        method: 'POST',
+        suppressErrorBanner: true,
+      });
+      let body = null;
+      try { body = await res.json(); } catch (e) { body = null; }
+      if (res.status === 409) {
+        clearRevoicePoll();
+        const detailCode = body && ((body.detail && body.detail.code) || body.code || body.detail);
+        const isDemo409 = String(detailCode || '').includes('demo');
+        if (isStillSelected()) {
+          setRevoiceUi({
+            disabled: isDemo409,
+            spinning: false,
+            title: isDemo409 ? DEMO_REVOICE_TITLE : 'Re-voicing unavailable',
+            caption: isDemo409 ? DEMO_REVOICE_BADGE : 'Re-voicing already active or blocked',
+          });
+        }
+        return { ok: false, status: 409, data: body };
+      }
+      if (!res.ok) {
+        clearRevoicePoll();
+        if (isStillSelected()) {
+          setRevoiceUi({
+            disabled: false,
+            spinning: false,
+            title: 'Regenerate Studio Audio',
+            caption: 'Re-voicing unavailable (HTTP ' + res.status + ')',
+          });
+        }
+        return { ok: false, status: res.status, data: body };
+      }
+      const ver = (body && (body.target_version || body.version)) || 'v2';
+      if (body && (body.status === 'completed' || body.audio_url)) {
+        clearRevoicePoll();
+        hotSwapRevoicedEpisode(ep, body);
+        if (isStillSelected()) {
+          setRevoiceUi({
+            disabled: false,
+            spinning: false,
+            title: 'Regenerate Studio Audio',
+            caption: 'Studio audio ' + ver + ' active',
+          });
+        }
+        return { ok: true, status: 'completed', data: body };
+      }
+      if (isStillSelected()) {
+        setRevoiceUi({
+          disabled: true,
+          spinning: true,
+          title: 'Background re-voicing in progress',
+          caption: 'Re-voicing ' + ver + '...',
+        });
+      }
+      if (revoiceActiveEpisodeId === epId && isStillSelected() && typeof global.setTimeout === 'function') {
+        revoicePollTimer = global.setTimeout(() => pollRevoiceStatusOnce(epId), 1500);
+      }
+      return { ok: true, status: 'accepted', version: ver, data: body };
+    } catch (e) {
+      clearRevoicePoll();
+      if (isStillSelected()) {
+        setRevoiceUi({
+          disabled: false,
+          spinning: false,
+          title: 'Regenerate Studio Audio',
+          caption: 'Re-voicing request failed',
+        });
+      }
+      return { ok: false, reason: 'network_error' };
+    }
   }
 
   function initAudioSource(epId) {
@@ -180,28 +558,20 @@
     const doc = global.document;
     const playBtn = doc ? doc.getElementById('play-btn') : null;
     if (playBtn) playBtn.disabled = !url;
-
-    const voiceEl = doc ? doc.getElementById('audio-voice-info') : null;
-    if (voiceEl) {
-      const presenter = ep && (ep.presenter || ep.presenter_name || (ep.narration && ep.narration.presenter_name));
-      const voiceId = ep && (ep.voice_id || ep.audio_voice || (ep.narration && ep.narration.voice_id));
-      if (presenter && voiceId) {
-        voiceEl.textContent = 'Presenter: ' + presenter + ' (' + voiceId + ')';
-      } else if (presenter) {
-        voiceEl.textContent = 'Presenter: ' + presenter;
-      } else if (ep && typeof ep.hosts === 'string' && ep.hosts.trim()) {
-        voiceEl.textContent = 'Recorded hosts: ' + ep.hosts;
-      } else {
-        voiceEl.textContent = 'Presenter voice metadata unavailable';
-      }
+    const scrubber = doc ? doc.getElementById('audio-scrubber') : null;
+    if (scrubber) {
+      scrubber.disabled = !url;
+      scrubber.value = '0';
     }
+
+    updateVoiceMetadata(ep);
 
     if (audio && url) {
       const attach = () => {
         if (seq !== audioInitSeq) return;
         audio.src = url;
         if (typeof audio.load === 'function') audio.load();
-        showAudioStatus('Ready: ' + epId + ' — Main episode briefing', false);
+        hideAudioStatus();
       };
       if (readStoredKey()) {
         ensureAudioSession().then((ok) => {
@@ -227,6 +597,7 @@
     if (!audio || !epId || !url) return;
     if (!readStoredKey() && !audio.src) return;
     if (audio.paused) {
+      userInitiatedPlay = true;
       const selected = epId;
       const playNow = () => {
         const nowId = tp.state && typeof tp.state.getCurrentEpisodeId === 'function' ? tp.state.getCurrentEpisodeId() : '';
@@ -259,10 +630,8 @@
     const doc = global.document;
     if (!doc || typeof doc.querySelectorAll !== 'function') return;
     doc.querySelectorAll('.speed-btn').forEach((b) => {
-      b.className = 'speed-btn px-2 sm:px-2.5 py-1 rounded-lg text-slate-400 hover:text-white text-[11px]';
-      if (b.textContent === speed + 'x' || b.innerText === speed + 'x') {
-        b.className = 'speed-btn px-2 sm:px-2.5 py-1 rounded-lg text-white font-bold bg-white/15 text-[11px]';
-      }
+      const match = b.textContent === speed + 'x' || b.innerText === speed + 'x' || Number(b.getAttribute('data-playback-speed')) === speed;
+      b.className = match ? 'speed-btn is-active' : 'speed-btn';
     });
   }
 
@@ -273,6 +642,7 @@
     const a = getAudio();
     const url = episodeAudioUrl(ep);
     if (!a || !url || !isSeekAlignedForEpisode(ep) || typeof seconds !== 'number' || !Number.isFinite(seconds) || seconds < 0) return;
+    userInitiatedPlay = true;
     const runJump = () => {
       const nowId = tp.state && typeof tp.state.getCurrentEpisodeId === 'function' ? tp.state.getCurrentEpisodeId() : '';
       if (nowId !== epId) return;
@@ -283,8 +653,9 @@
       }
       const doc = global.document;
       const curTime = doc ? doc.getElementById('current-time') : null;
-      if (curTime) curTime.textContent = label;
-      a.currentTime = seconds;
+      if (curTime && label) curTime.textContent = label;
+      applySafeCurrentTime(a, seconds);
+      syncActiveChapter(seconds, true);
       if (a.paused) {
         Promise.resolve(a.play()).catch(() => showAudioStatus('Episode audio unavailable.', true));
       }
@@ -297,19 +668,52 @@
   }
 
   function seekAudio(event) {
+    if (!event || !event.currentTarget || typeof event.currentTarget.getBoundingClientRect !== 'function') return;
+    if (event.target && event.target.id === 'audio-scrubber') return;
     const tp = global.TechPulse || {};
     const epId = tp.state && typeof tp.state.getCurrentEpisodeId === 'function' ? tp.state.getCurrentEpisodeId() : '';
     const ep = tp.state && typeof tp.state.getEpisode === 'function' ? tp.state.getEpisode(epId) : null;
     if (!episodeAudioUrl(ep)) return;
     const rect = event.currentTarget.getBoundingClientRect();
+    if (!rect || !(rect.width > 0)) return;
     const clickX = event.clientX - rect.left;
     const pct = Math.max(0, Math.min(100, (clickX / rect.width) * 100));
     const doc = global.document;
     const prog = doc ? doc.getElementById('progress-bar') : null;
     if (prog) prog.style.width = pct + '%';
+    const scrubber = doc ? doc.getElementById('audio-scrubber') : null;
+    if (scrubber) scrubber.value = String(Math.round(pct * 10));
     const a = getAudio();
-    if (a && !isNaN(a.duration) && a.duration > 0) {
-      a.currentTime = (pct / 100) * a.duration;
+    const dur = (a && !isNaN(a.duration) && a.duration > 0)
+      ? a.duration
+      : (ep && typeof ep.total_seconds === 'number' && ep.total_seconds > 0 ? ep.total_seconds : 0);
+    if (a && dur > 0) {
+      applySafeCurrentTime(a, (pct / 100) * dur);
+    }
+  }
+
+  function seekFromScrubberValue(rawVal) {
+    const tp = global.TechPulse || {};
+    const epId = tp.state && typeof tp.state.getCurrentEpisodeId === 'function' ? tp.state.getCurrentEpisodeId() : '';
+    const ep = tp.state && typeof tp.state.getEpisode === 'function' ? tp.state.getEpisode(epId) : null;
+    if (!episodeAudioUrl(ep)) return;
+    const val = Math.max(0, Math.min(1000, Number(rawVal) || 0));
+    const pct = val / 10;
+    const doc = global.document;
+    const prog = doc ? doc.getElementById('progress-bar') : null;
+    if (prog) prog.style.width = pct + '%';
+    const a = getAudio();
+    const dur = (a && !isNaN(a.duration) && a.duration > 0)
+      ? a.duration
+      : (ep && typeof ep.total_seconds === 'number' && ep.total_seconds > 0 ? ep.total_seconds : 0);
+    if (a && dur > 0) {
+      const targetSecs = (pct / 100) * dur;
+      const mins = String(Math.floor(targetSecs / 60)).padStart(2, '0');
+      const secs = String(Math.floor(targetSecs % 60)).padStart(2, '0');
+      const curTime = doc ? doc.getElementById('current-time') : null;
+      if (curTime) curTime.textContent = mins + ':' + secs;
+      applySafeCurrentTime(a, targetSecs);
+      syncActiveChapter(targetSecs, true);
     }
   }
 
@@ -330,6 +734,30 @@
       .replace(/'/g, '&#39;');
   }
 
+  function stepNextChapter() {
+    if (!renderedChapters.length) return -1;
+    const nextIdx = (activeChapterIndex + 1) % renderedChapters.length;
+    activeChapterIndex = nextIdx;
+    lastSyncedRenderKey = '';
+    const targetCh = renderedChapters[nextIdx];
+    syncActiveChapter(null, true);
+    if (targetCh && targetCh._seekable && typeof targetCh._seconds === 'number') {
+      jumpTo(targetCh._seconds, targetCh._jumpTime || '');
+    }
+    return nextIdx;
+  }
+
+  function selectChapterIndex(idx, shouldSeek) {
+    if (!Number.isInteger(idx) || idx < 0 || idx >= renderedChapters.length) return;
+    activeChapterIndex = idx;
+    lastSyncedRenderKey = '';
+    const targetCh = renderedChapters[idx];
+    syncActiveChapter(null, true);
+    if (shouldSeek && targetCh && targetCh._seekable && typeof targetCh._seconds === 'number') {
+      jumpTo(targetCh._seconds, targetCh._jumpTime || '');
+    }
+  }
+
   function syncActiveChapter(currentSeconds, notifyBriefing = true) {
     const doc = global.document;
     if (!renderedChapters.length) {
@@ -337,6 +765,8 @@
       if (doc) {
         const chCounter = doc.getElementById('console-ch-counter');
         if (chCounter) chCounter.textContent = 'Ch 0 of 0';
+        const playerCh = doc.getElementById('player-active-chapter');
+        if (playerCh) playerCh.textContent = 'No active chapter';
       }
       return;
     }
@@ -358,6 +788,11 @@
     if (doc) {
       const chCounter = doc.getElementById('console-ch-counter');
       if (chCounter) chCounter.textContent = 'Ch ' + (idx + 1) + ' of ' + renderedChapters.length;
+      const activeCh = renderedChapters[idx];
+      const playerCh = doc.getElementById('player-active-chapter');
+      if (playerCh && activeCh) {
+        playerCh.textContent = 'Ch ' + String(idx + 1).padStart(2, '0') + ' \u00b7 ' + cleanPlayerChapterTitle(activeCh._title || activeCh.title || 'Chapter');
+      }
       const list = doc.getElementById('chapters-list');
       if (list && typeof list.querySelectorAll === 'function') {
         const segs = list.querySelectorAll('.bc-seg');
@@ -522,6 +957,11 @@
   function bindAudioEvents() {
     const audio = getAudio();
     const doc = global.document;
+    const scrubber = doc ? doc.getElementById('audio-scrubber') : null;
+    if (scrubber && typeof scrubber.addEventListener === 'function') {
+      scrubber.addEventListener('input', () => seekFromScrubberValue(scrubber.value));
+      scrubber.addEventListener('change', () => seekFromScrubberValue(scrubber.value));
+    }
     const chList = doc ? doc.getElementById('chapters-list') : null;
     if (chList && typeof chList.addEventListener === 'function') {
       chList.addEventListener('click', (event) => {
@@ -583,6 +1023,7 @@
     audio.addEventListener('error', () => {
       isPlaying = false;
       setEqPlaying(false);
+      if (!userInitiatedPlay) return;
       showAudioStatus('Episode audio playback failed; article evidence remains readable.', true);
     });
 
@@ -593,9 +1034,11 @@
         const secs = (curSecs % 60).toString().padStart(2, '0');
         const curTime = doc.getElementById('current-time');
         if (curTime) curTime.textContent = mins + ':' + secs;
-        const pct = (audio.currentTime / audio.duration) * 100;
+        const pct = Math.max(0, Math.min(100, (audio.currentTime / audio.duration) * 100));
         const prog = doc.getElementById('progress-bar');
         if (prog) prog.style.width = pct + '%';
+        const range = doc.getElementById('audio-scrubber');
+        if (range) range.value = String(Math.round(pct * 10));
         syncActiveChapter(audio.currentTime, true);
       }
     });
@@ -609,6 +1052,8 @@
       if (pauseIcon) pauseIcon.classList.add('hidden');
       const prog = doc.getElementById('progress-bar');
       if (prog) prog.style.width = '0%';
+      const range = doc.getElementById('audio-scrubber');
+      if (range) range.value = '0';
     });
   }
 
@@ -627,9 +1072,17 @@
     setSpeed,
     jumpTo,
     seekAudio,
+    seekFromScrubberValue,
+    stepNextChapter,
+    selectChapterIndex,
     renderChapters,
     syncActiveChapter,
+    updateRevoiceControls,
+    regenerateEpisodeAudio,
+    pollRevoiceStatusOnce,
     bindAudioEvents,
+    getRenderedChapters: () => renderedChapters.slice(),
+    getActiveChapterIndex: () => activeChapterIndex,
     isPlaying: () => isPlaying,
   };
   TechPulse.modules = { ...(TechPulse.modules || {}), audio: true };
@@ -645,5 +1098,7 @@
   global.setSpeed = setSpeed;
   global.jumpTo = jumpTo;
   global.seekAudio = seekAudio;
+  global.stepNextChapter = stepNextChapter;
+  global.regenerateEpisodeAudio = regenerateEpisodeAudio;
   global.renderChapters = renderChapters;
 })(typeof globalThis !== 'undefined' ? globalThis : window);

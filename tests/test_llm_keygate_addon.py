@@ -12,7 +12,11 @@ import unittest
 from unittest.mock import patch
 
 import httpx
-import yaml
+
+try:
+    import yaml
+except ImportError:  # pragma: no cover - PyYAML is not in runtime requirements.txt
+    yaml = None
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 if str(REPO_ROOT) not in sys.path:
@@ -257,6 +261,10 @@ class KeygateValidationTests(unittest.TestCase):
     def test_validate_keygate_url_loopback_only_and_ssrf_guards(self):
         for good_g in (
             "http://127.0.0.1:4195/v1/techpulse/gemini-stream?alt=sse",
+            "http://127.0.0.1:4195/v1/gemini",
+            "http://127.0.0.1:4195/v1/techpulse/gemini-3.6-flash",
+            "http://127.0.0.1:4195/v1/techpulse/gemini-2.5-flash",
+            "http://127.0.0.1:4195/v1/techpulse/gemini-interactions",
             "http://127.0.0.1:1024/v1/gemini?alt=sse",
             "http://127.0.0.1:65535/v1/models/gemini-3.6-flash:streamGenerateContent?alt=sse",
         ):
@@ -298,7 +306,6 @@ class KeygateValidationTests(unittest.TestCase):
             "http://127.0.0.1:4195/v1/gemini\\path?alt=sse",
             "http://127.0.0.1:4195/v1/gemini?alt=sse\n",
             " http://127.0.0.1:4195/v1/gemini?alt=sse",
-            "http://127.0.0.1:4195/v1/gemini",
             "http://127.0.0.1:4195/v1/gemini?key=leak",
             "http://127.0.0.1:4195/v1/gemini?alt=json",
             "http://127.0.0.1:4195/v1/gemini?alt=sse&extra=1",
@@ -699,10 +706,43 @@ class KeygateAdapterTransportTests(unittest.IsolatedAsyncioTestCase):
 
 class KeygateDeploymentArtifactsTests(unittest.TestCase):
     def _load_compose_yaml(self, text: str):
-        class _ComposeLoader(yaml.SafeLoader):
-            pass
-        _ComposeLoader.add_constructor("!reset", lambda loader, node: loader.construct_sequence(node))
-        return yaml.load(text, Loader=_ComposeLoader)
+        if yaml is not None:
+            class _ComposeLoader(yaml.SafeLoader):
+                pass
+            _ComposeLoader.add_constructor("!reset", lambda loader, node: loader.construct_sequence(node))
+            return yaml.load(text, Loader=_ComposeLoader)
+        # Pure-stdlib parser fallback for docker-compose.keygate.yml when PyYAML is absent.
+        env_list: list[str] = []
+        vol_list: list[str] = []
+        net_mode = ""
+        ports_val: list[str] = []
+        section = ""
+        for raw_line in text.splitlines():
+            line = raw_line.strip()
+            if not line or line.startswith("#"):
+                continue
+            if line.startswith("network_mode:"):
+                net_mode = line.split(":", 1)[1].strip()
+            elif line.startswith("ports:"):
+                ports_val = []
+            elif line == "environment:":
+                section = "env"
+            elif line == "volumes:":
+                section = "vol"
+            elif line.startswith("- ") and section == "env":
+                env_list.append(line[2:].strip())
+            elif line.startswith("- ") and section == "vol":
+                vol_list.append(line[2:].strip())
+        return {
+            "services": {
+                "techpulse-os": {
+                    "network_mode": net_mode,
+                    "ports": ports_val,
+                    "environment": env_list,
+                    "volumes": vol_list,
+                }
+            }
+        }
 
     def test_listen_host_and_preflight_keygate_validation(self):
         self.assertEqual(validate_listener_host(None), "0.0.0.0")
@@ -766,18 +806,42 @@ class KeygateDeploymentArtifactsTests(unittest.TestCase):
                 self.assertEqual(raw_ctx.exception.reason, "raw_key_forbidden_in_keygate_mode")
 
     def test_compose_allowlist_and_static_artifacts(self):
-        for name in ("TECHPULSE_LISTEN_HOST", "TECHPULSE_AUTH_SECURITY_ACCEPTED", *KEYGATE_ENV_NAMES):
+        for name in (
+            "TECHPULSE_LISTEN_HOST",
+            "TECHPULSE_LISTEN_PORT",
+            "TECHPULSE_STUDIO_VOICEOVER",
+            "TECHPULSE_MFA_ENCRYPTION_KEY_FILE",
+            "TECHPULSE_BOOTSTRAP_TOKEN_FILE",
+            "TECHPULSE_AUTH_SECURITY_ACCEPTED",
+            *KEYGATE_ENV_NAMES,
+        ):
             self.assertIn(name, COMPOSE_ENV_ALLOWLIST)
 
         preset = json.loads((REPO_ROOT / "deploy" / "llm-keygate" / "routes.techpulse.json").read_text(encoding="utf-8"))
         self.assertEqual(preset["port"], 4195)
+        self.assertEqual(
+            set(preset["routes"].keys()),
+            {
+                "techpulse-gemini-stream",
+                "techpulse-gemini-3-6-flash",
+                "techpulse-gemini-2-5-flash",
+                "techpulse-gemini-2-5-pro",
+                "techpulse-gemini-interactions",
+                "techpulse-openrouter",
+                "techpulse-openrouter-generate",
+            },
+        )
+        for route_id, route_cfg in preset["routes"].items():
+            self.assertEqual(route_cfg["caller_token_file"], "techpulse.token", route_id)
         self.assertEqual(preset["routes"]["techpulse-gemini-stream"]["key_id"], "gemini")
         self.assertTrue(preset["routes"]["techpulse-gemini-stream"]["stream"])
-        self.assertEqual(preset["routes"]["techpulse-gemini-stream"]["caller_token_file"], "techpulse.token")
         self.assertEqual(preset["routes"]["techpulse-gemini-stream"]["allowed_query_params"], {"alt": ["sse"]})
+        self.assertFalse(preset["routes"]["techpulse-gemini-2-5-flash"]["stream"])
+        self.assertFalse(preset["routes"]["techpulse-gemini-interactions"]["stream"])
+        self.assertEqual(preset["routes"]["techpulse-gemini-interactions"]["upstream_path"], "/v1beta/interactions")
         self.assertEqual(preset["routes"]["techpulse-openrouter"]["key_id"], "openrouter")
         self.assertTrue(preset["routes"]["techpulse-openrouter"]["stream"])
-        self.assertEqual(preset["routes"]["techpulse-openrouter"]["caller_token_file"], "techpulse.token")
+        self.assertFalse(preset["routes"]["techpulse-openrouter-generate"]["stream"])
         self.assertEqual(preset["routes"]["techpulse-openrouter"]["allowed_query_params"], {})
 
         override_text = (REPO_ROOT / "docker-compose.keygate.yml").read_text(encoding="utf-8")
@@ -787,13 +851,14 @@ class KeygateDeploymentArtifactsTests(unittest.TestCase):
         self.assertEqual(svc["network_mode"], "host")
         self.assertEqual(svc["ports"], [])
         self.assertIn("TECHPULSE_LISTEN_HOST=${TECHPULSE_LISTEN_HOST:-127.0.0.1}", svc["environment"])
+        self.assertIn("TECHPULSE_LISTEN_PORT=${TECHPULSE_LISTEN_PORT:-8088}", svc["environment"])
         self.assertIn(
-            "TECHPULSE_LLM_KEYGATE_CALLER_TOKEN_FILE=${TECHPULSE_LLM_KEYGATE_CALLER_TOKEN_FILE-/run/secrets/llm_keygate_caller.token}",
+            "TECHPULSE_KEYGATE_CALLER_TOKEN_FILE=${TECHPULSE_KEYGATE_CALLER_TOKEN_FILE-/run/secrets/techpulse.token}",
             svc["environment"],
         )
         self.assertEqual(
             svc["volumes"],
-            ["${TECHPULSE_LLM_KEYGATE_CALLER_TOKEN_HOST_PATH:-/etc/llm-keygate/callers/techpulse.token}:/run/secrets/llm_keygate_caller.token:ro"],
+            ["${TECHPULSE_KEYGATE_CALLER_TOKEN_HOST_PATH:-/etc/llm-keygate/callers/techpulse.token}:/run/secrets/techpulse.token:ro"],
         )
         self.assertIn("GEMINI_API_KEY=", svc["environment"])
         self.assertIn("OPENROUTER_API_KEY=", svc["environment"])
