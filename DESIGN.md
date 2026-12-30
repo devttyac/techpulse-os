@@ -1,6 +1,6 @@
 ---
 name: "TechPulse OS Studio v2 — Direction C (Cinematic Dark Audio Studio)"
-version: "5.0.0"
+version: "5.1.0"
 archetype: "cinematic-dark-audio-studio"
 allow:
   - "gradient:purple"
@@ -285,43 +285,60 @@ contrast_pairs:
 
 # TechPulse OS Studio v2 — Direction C (Cinematic Dark Audio Studio)
 
-## 1. Creative Direction & Studio Architecture
+## 1. Layout Shell & Studio Surfaces
 
-TechPulse OS Studio v2 adopts **Direction C — Cinematic Dark Audio Studio**, inspired by **Spotify**, **Snipd**, and **Apple Podcasts**:
+TechPulse OS Studio v2 uses an audio-first wide-screen layout (`max-width: 1560px` container) anchored by a persistent bottom transport bar (`min-height: 82px`).
 
-- **Audio-First Studio Canvas:** Replaces cramped 3-column engineering tables with a spacious wide-screen workspace (`max-width: 1440px` fluid container scaling smoothly across `1280px`, `1440px`, and `1920px+` ultra-wide displays), featuring a **Featured Episode Hero Banner** with bold square album art, a responsive multi-column **Visual Chapter Card Grid**, and a full-width **`76px` Bottom Transport Bar**.
-- **Dedicated Standalone Atmospheric Login & Setup:** Unauthenticated sessions and first-run admin setup render a full-bleed atmospheric deep-indigo split page (`#auth-modal` / `#studio-auth-page`) with zero app shell, sidebars, or player chrome visible behind a modal.
-- **Visible Top-Bar Navigation & One-Click Sign Out:** Top studio bar provides mode navigation (`Now Playing`, `Episodes`, `Reading`, `Practice`, `Saved`), a theme switcher (`Cinematic Dark` default plus `Cyberpunk Studio`, `Console Graphite`, `Tokyo Night`, `Warm Stone Paper`, and `Nordic Daylight`), `Settings`, and a visible **Account Menu** exposing the signed-in username, one-click `Sign Out`, and `MFA & Password`.
-- **Full-Page 2-Column Studio Settings:** Replaces cramped scrolling modals and raw pipe-delimited debug dumps with a clean 2-column Settings view: **Host Cast Voices**, **Selectable AI Chat Model Cards**, **Daily Schedule (`<input type="time">`) & Retention**, **Human-Readable Storage Meter** (with raw byte classes tucked inside a collapsed `"Advanced technical details"` `<details>` drawer), and **`llm-keygate` Zero-Secret Status** with side-by-side `Test Gemini` & `Test OpenRouter` controls.
-- **On-Demand Slide-Out Drawers:** **Episodes Archive**, **Producer AI Chat** (100% DOM-only `createElement` + `textContent`), and **System & Provenance** open cleanly on demand without crowding the primary listening canvas.
+- **Standalone Auth & Setup (`#auth-modal`):** Renders a full-bleed atmospheric login and first-run admin setup screen with zero app shell, sidebars, or player chrome exposed behind a modal.
+- **Studio Settings (`#settings-modal`):** Full-page 2-column layout covering host voices (30 Gemini prebuilt options), AI chat model cards, daily schedule and retention controls, human-readable storage metering (raw bytes tucked inside a collapsed `<details>` disclosure), and `llm-keygate` read-only status (`HTTP 409 keygate_managed` lockouts).
+- **Audio-First Primary Shell:** Top navigation switches between `Now Playing`, `Reading`, `Practice`, and `Sources` (with `Export Sources (ZIP)` backed by `GET /api/episodes/{id}/export-zip`). Bottom transport bar (`min-height: 82px`) remains pinned across desktop and mobile viewports.
+- **Status & Stats (`#system-provenance-drawer`):** Full-page 2-column view showing pipeline stage health, generation provenance, and physical storage classes.
+- **Evidence Modals:** `#passage-viewer-modal` displays verbatim saved source excerpts linked from inline `[N]` citation pills; `#article-reader-modal` opens full saved articles cleanly without external navigation.
 
----
+## 2. Producer AI Chat UX (NotebookLM-Style)
 
-## 2. Self-Hosted Typography (`/static/fonts/*.woff2`)
+- **Expanded Centered Modal:** Opens at `width: min(960px, 92vw)` for comfortable reading of cited answers and multi-turn exchanges.
+- **DOM-Only Rendering (`zero innerHTML`):** Formats `###` headings into `<h4>` elements, quoted italics, paragraphs, and inline clickable `[N]` citation pills wired directly to `#passage-viewer-modal`.
+- **Live Sending Lifecycle:** Displays an animated thinking bubble (`Searching saved sources...`), disables or marks prompt chips while requests run, swaps `Send` ↔ `Stop` in place (`AbortController`), and smart-scrolls to the start of each new answer.
+- **Follow-Up Chips:** Renders up to `3` validated `?`-ending follow-up chips (dropped automatically on refusal).
 
-All typefaces are self-hosted OFL `.woff2` assets served locally under `Content-Security-Policy: default-src 'self'`:
+## 3. Modular Frontend Architecture (`static/js/`)
 
-| Role | Family | Weight | Application |
-|---|---|---|---|
-| **Hero & Editorial Headings** | `Newsreader` | `600` | Hero headline (`#ep-title`), atmospheric login headline, practice prompt, article reader headline |
-| **Studio UI & Briefing Cards** | `Manrope` | `400`–`700` | Top navigation, chapter card titles & summaries, settings cards, grounded chat prose (`65ch` measure) |
-| **Studio Wordmark & Kickers** | `Sora` | `600` | `TechPulse Studio` brand wordmark, cover art uppercase labels, section kickers |
-| **Timecodes & Technical Metadata** | `Google Sans Code` | `400`–`600` | `tabular-nums` transport clock, chapter cues (`01 · PLAYING · 00:00`), collapsed technical drawers |
+Twelve ES/browser modules power the interface with zero CDN dependencies:
 
----
+1. `bootstrap.js` — Theme initialization and early startup guards.
+2. `api.js` — Fetch wrapper, CSRF header injection, and error normalization.
+3. `episodes.js` — Episode catalog, archive drawer, and selection state.
+4. `audio.js` — HTML5 transport bar, chapter seek cues, and background re-voice polling.
+5. `briefings.js` — Visual chapter cards, Reading tab, and Article Reader (`#article-reader-modal`).
+6. `practice.js` — Read-only active-recall Practice card deck.
+7. `export.js` — Whole-archive `GET /api/episodes/{id}/export-zip` download and retry controls.
+8. `chat.js` — Producer AI modal, citation pills, `#passage-viewer-modal`, and live-sending UX.
+9. `auth.js` — Standalone `#auth-modal`, session checks, TOTP MFA, and recovery codes.
+10. `settings.js` — 2-column `#settings-modal`, voice selection, schedule, and storage controls.
+11. `health.js` — 2-column Status & Stats view (`#system-provenance-drawer`) and 5-stage telemetry.
+12. `ui-bindings.js` — Shared keyboard shortcuts, navigation tabs, and modal wiring.
 
-## 3. Six-Theme Semantic OKLCH Token Matrix
+## 4. Self-Hosted Typography (`static/fonts/*.woff2`)
 
-Theme state is toggled exclusively on `<html data-theme="...">` (`cinematic` default):
+All typefaces are self-hosted OFL `.woff2` files served under `Content-Security-Policy: default-src 'self'`:
 
-| Token Role | Cinematic Dark (`cinematic`, default) | Cyberpunk Studio (`cyberpunk`) | Console Graphite (`graphite`) | Tokyo Night (`tokyo-night`) | Warm Stone (`warm-stone`) | Nordic Daylight (`nordic`) |
-|---|---|---|---|---|---|---|
-| `--bg-base` | `oklch(0.148 0.014 282)` (`#0b0b11`) | `oklch(0.145 0.008 260)` | `oklch(0.150 0.006 250)` | `oklch(0.165 0.024 268)` | `oklch(0.958 0.014 82)` | `oklch(0.972 0.007 165)` |
-| `--bg-panel` | `oklch(0.192 0.020 282)` (`#14141f`) | `oklch(0.175 0.010 260)` | `oklch(0.180 0.008 250)` | `oklch(0.195 0.026 268)` | `oklch(0.940 0.016 80)` | `oklch(0.952 0.010 165)` |
-| `--bg-card` | `oklch(0.230 0.024 282)` (`#1c1c2b`) | `oklch(0.205 0.012 260)` | `oklch(0.212 0.010 250)` | `oklch(0.228 0.028 268)` | `oklch(0.986 0.008 84)` | `oklch(0.994 0.003 165)` |
-| `--bg-player` | `oklch(0.168 0.016 282)` (`#101018`) | `oklch(0.160 0.009 260)` | `oklch(0.165 0.007 250)` | `oklch(0.178 0.025 268)` | `oklch(0.940 0.016 80)` | `oklch(0.952 0.010 165)` |
-| `--fg-primary` | `oklch(0.968 0.008 282)` (`#f4f4f9`) | `oklch(0.945 0.010 85)` | `oklch(0.950 0.006 250)` | `oklch(0.940 0.016 268)` | `oklch(0.195 0.022 52)` | `oklch(0.195 0.026 175)` |
-| `--fg-muted` | `oklch(0.755 0.026 282)` | `oklch(0.755 0.014 255)` | `oklch(0.755 0.014 250)` | `oklch(0.760 0.026 268)` | `oklch(0.400 0.020 58)` | `oklch(0.405 0.022 172)` |
-| `--accent-1` | `oklch(0.745 0.145 292)` (`#a78bfa`) | `oklch(0.720 0.165 30)` | `oklch(0.750 0.125 245)` | `oklch(0.770 0.115 255)` | `oklch(0.440 0.135 38)` | `oklch(0.420 0.095 160)` |
-| `--accent-2` | `oklch(0.765 0.135 232)` (`#38bdf8`) | `oklch(0.765 0.135 232)` | `oklch(0.765 0.135 232)` | `oklch(0.765 0.135 232)` | `oklch(0.440 0.135 38)` | `oklch(0.420 0.095 160)` |
-| `--status-ok` | `oklch(0.840 0.130 160)` (`#34d399`) | `oklch(0.840 0.130 160)` | `oklch(0.840 0.130 160)` | `oklch(0.840 0.130 160)` | `oklch(0.320 0.105 152)` | `oklch(0.320 0.105 152)` |
+| Role | Family | File | Application |
+| --- | --- | --- | --- |
+| **Hero & Editorial Headings** | `Newsreader` | `newsreader-600.woff2` | Episode hero titles, login headline, practice prompt, article reader |
+| **Studio UI & Briefing Cards** | `Manrope` | `manrope-400.woff2` | Navigation, chapter cards, settings panels, grounded chat prose |
+| **Studio Wordmark & Kickers** | `Sora` | `sora-600.woff2` | `TechPulse Studio` brand wordmark, uppercase labels, kickers |
+| **Timecodes & Technical Metadata** | `Google Sans Code` | `google-sans-code-400.woff2` | `tabular-nums` transport clock, chapter cues, technical drawers |
+
+## 5. Six Active Themes & Legacy Aliases
+
+Theme state toggles on `<html data-theme="...">`. Default theme is **`cinematic`** (`Cinematic Dark`).
+
+| Theme ID | Mode | Legacy Aliases | `--bg-base` | `--bg-card` | `--fg-primary` | `--accent-1` |
+| --- | --- | --- | --- | --- | --- | --- |
+| `cinematic` *(default)* | Dark | — | `oklch(0.148 0.014 282)` | `oklch(0.230 0.024 282)` | `oklch(0.968 0.008 282)` | `oklch(0.745 0.145 292)` |
+| `cyberpunk` | Dark | — | `oklch(0.145 0.008 260)` | `oklch(0.205 0.012 260)` | `oklch(0.945 0.010 85)` | `oklch(0.720 0.165 30)` |
+| `graphite` | Dark | `oled`, `midnight`, `cobalt` | `oklch(0.150 0.006 250)` | `oklch(0.212 0.010 250)` | `oklch(0.950 0.006 250)` | `oklch(0.750 0.125 245)` |
+| `tokyo-night` | Dark | — | `oklch(0.165 0.024 268)` | `oklch(0.228 0.028 268)` | `oklch(0.940 0.016 268)` | `oklch(0.770 0.115 255)` |
+| `warm-stone` | Light | `amber` | `oklch(0.958 0.014 82)` | `oklch(0.986 0.008 84)` | `oklch(0.195 0.022 52)` | `oklch(0.440 0.135 38)` |
+| `nordic` | Light | — | `oklch(0.972 0.007 165)` | `oklch(0.994 0.003 165)` | `oklch(0.195 0.026 175)` | `oklch(0.420 0.095 160)` |
