@@ -13,6 +13,9 @@ A self-hosted audio briefing studio that turns curated engineering feeds into ci
 
 <img src="assets/techpulse-studio-desktop.png" alt="TechPulse Studio desktop workspace showing the Cinematic Dark featured episode hero, visual chapter cards, and bottom transport bar" width="840" />
 
+<br />
+<sub><strong>Try the audio output:</strong> <a href="examples/sample-episode/sample-episode-148.mp3">Listen to a 45-second two-host sample briefing (MP3)</a> · <a href="examples/sample-episode/">Browse the full Episode 148 sample bundle</a></sub>
+
 </div>
 
 > [!IMPORTANT]
