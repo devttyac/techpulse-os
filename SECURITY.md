@@ -36,9 +36,9 @@ Include the following in your report:
 
 ### Acquisition, Chat & Frontend Containment
 - **Fail-closed `public` mode:** `src/acquisition/profiles.json` ships empty (`{"schema_version": 1, "profiles": []}`), so `public` mode creates no episodes without approved profiles and T57 receipts.
-- **SSRF-safe homelab fetch:** Enabled only with `TECHPULSE_HOMELAB_GENERAL_FETCH` and explicit `TECHPULSE_DEPLOYMENT_PROFILE=homelab`. Enforces HTTPS-only targets, blocks loopback/private/link-local addresses, caps batches at `32` candidates (`2 MB` wire / `4 MB` decompressed), and extracts text offline via `trafilatura`.
+- **SSRF-safe self-hosted fetch:** Enabled only with `TECHPULSE_HOMELAB_GENERAL_FETCH` and explicit `TECHPULSE_DEPLOYMENT_PROFILE=homelab`. Enforces HTTPS-only targets, blocks loopback/private/link-local addresses, caps batches at `32` candidates (`2 MB` wire / `4 MB` decompressed), and extracts text offline via `trafilatura`.
 - **Untrusted evidence separation:** Producer AI wraps saved sources and recent turns inside explicit untrusted-data boundaries (`<untrusted_conversation_history>`), renumbers inline `[N]` citations server-side, drops uncited references, and filters `FOLLOW_UP_QUESTIONS:` (max `3`, `?`-ending, stripping URLs, overrides, and role claims; dropped on refusal).
-- **Safe homelab chat memory:** Persists up to `20` turns (`256 KiB` cap) at `<STORAGE_DIR>/homelab_chat/<episode_id>.json` using `O_NOFOLLOW` and atomic `0600` replacement, separate from TP20 `StateStore` `chat_attempts`.
+- **Safe local chat memory:** Persists up to `20` turns (`256 KiB` cap) at `<STORAGE_DIR>/homelab_chat/<episode_id>.json` using `O_NOFOLLOW` and atomic `0600` replacement, separate from TP20 `StateStore` `chat_attempts`.
 - **DOM-only frontend & CSP:** Self-hosted `woff2` fonts and local Tailwind CSS (`static/styles.css`) run under `Content-Security-Policy: default-src 'self'`. All 12 JS modules under `static/js/` render untrusted content with DOM APIs (`zero innerHTML`).
 
 ### Retired Surfaces
@@ -58,6 +58,5 @@ Include the following in your report:
 
 These verified implementation behaviors are tracked for transparency and hardening:
 
-1. **Background re-voice flags (`src/main.py`):** `_run_managed_episode_revoice_async` currently calls rendering and script generation with `allow_homelab_unpinned=True`, `allow_env_fallback=True`, and `allow_homelab_unreceipted=True if t57_receipt is None else homelab_enabled`. Operators deploying in strict `public` mode should restrict access to `POST /api/episodes/{id}/revoice` accordingly.
-2. **Legacy Gemini SDK dependency (`requirements.txt`):** `google-generativeai==0.8.6` remains pinned alongside `google-genai==3.10.0` while `src/grounded_chat.py` still imports the legacy SDK.
-3. **Homelab flag parsing discrepancy:** `src/acquisition/homelab_fetch.py` (`is_homelab_general_fetch_enabled`) requires `TECHPULSE_DEPLOYMENT_PROFILE` to be explicitly set to `homelab` and accepts only `1` or `true`. By contrast, `src/auth/crypto.py` (`is_homelab_auto_auth_enabled`) treats an unset or empty `TECHPULSE_DEPLOYMENT_PROFILE` as `homelab` and accepts `1`, `true`, `yes`, or `on`. Always set `TECHPULSE_DEPLOYMENT_PROFILE` explicitly (`homelab` or `public`) in every deployment.
+1. **Legacy Gemini SDK dependency (`requirements.txt`):** `google-generativeai==0.8.6` remains pinned alongside `google-genai==3.10.0` while `src/grounded_chat.py` still imports the legacy SDK.
+2. **Self-hosted flag parsing discrepancy:** `src/acquisition/homelab_fetch.py` (`is_homelab_general_fetch_enabled`) requires `TECHPULSE_DEPLOYMENT_PROFILE` to be explicitly set to `homelab` and accepts only `1` or `true`. By contrast, `src/auth/crypto.py` (`is_homelab_auto_auth_enabled`) treats an unset or empty `TECHPULSE_DEPLOYMENT_PROFILE` as `homelab` and accepts `1`, `true`, `yes`, or `on`. Always set `TECHPULSE_DEPLOYMENT_PROFILE` explicitly (`homelab` or `public`) in every deployment.

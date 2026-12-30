@@ -129,4 +129,4 @@ Runtime targets: Python `3.11`, Node.js `24`, and `docker build`.
 
 - All CI checks run fully offline against deterministic fixtures and synthetic test vectors.
 - `publish-ghcr.yml` reuses `ci.yml` as a blocking dependency before building multi-arch images, scanning with Trivy (`CRITICAL`/`HIGH`, `ignore-unfixed: true`), and signing with Cosign.
-- Live upstream LLM, TTS, and publisher fetch checks require explicit homelab credentials or `llm-keygate` provisioning on a target host.
+- Live upstream LLM, TTS, and publisher fetch checks require explicit self-hosted credentials or `llm-keygate` provisioning on a target host.
