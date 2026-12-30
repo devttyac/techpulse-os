@@ -1422,7 +1422,7 @@ async def _run_managed_episode_revoice_async(
         story_plans: list[NarrationStoryPlan] = []
         for idx, vid in enumerate(vids):
             unit = validate_source_unit(
-                evidence.read(vid, environ=env, allow_homelab=homelab_enabled or t57_receipt is None)
+                evidence.read(vid, environ=env, allow_homelab=homelab_enabled)
             )
             domain = _infer_primary_domain(unit)
             title = _derive_article_title(unit)
@@ -1457,7 +1457,7 @@ async def _run_managed_episode_revoice_async(
             validator_id=VERIFIER_ID,
             t57_receipt=t57_receipt,
             require_human_frozen_t57=True,
-            allow_homelab_unreceipted=True if t57_receipt is None else homelab_enabled,
+            allow_homelab_unreceipted=homelab_enabled,
         )
         if isinstance(script_res, NarrationGenerationFailure):
             raise RuntimeError(f"narration_failed:{script_res.failure_reason}")
@@ -1477,7 +1477,7 @@ async def _run_managed_episode_revoice_async(
             story_by_spoken_text=story_by_spoken_text,
             storage_dir=Path(storage_dir),
             environ=env,
-            allow_env_fallback=True,
+            allow_env_fallback=homelab_enabled,
             llm_transport=_REVOICE_LLM_TRANSPORT_OVERRIDE,
             tts_transport=_REVOICE_TTS_TRANSPORT_OVERRIDE,
             male_voice=male_voice,
@@ -1496,7 +1496,7 @@ async def _run_managed_episode_revoice_async(
             segment_renderer=effective_renderer,
             audio_concatenator=_REVOICE_CONCATENATOR_OVERRIDE,
             audio_decoder=_REVOICE_DECODER_OVERRIDE,
-            allow_homelab_unpinned=True,
+            allow_homelab_unpinned=homelab_enabled,
             budget_seconds=300.0,
         )
         if not outcome.audio_available or outcome.artifact is None or outcome.cue_contract is None:

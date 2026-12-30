@@ -15,7 +15,7 @@
 # - Binds uvicorn strictly to TECHPULSE_LISTEN_HOST=127.0.0.1 on
 #   TECHPULSE_LISTEN_PORT=8088 by default so only a local reverse proxy/tunnel
 #   reaches TechPulse OS.
-# - Mounts /etc/llm-keygate/callers/techpulse.token (0640 keygate:1000 matching
+# - Mounts /etc/llm-keygate/callers/techpulse.token (0440 keygate:1000 matching
 #   Dockerfile USER app UID/GID 1000, non-symlink) read-only into
 #   /run/secrets/techpulse.token for per-caller Bearer auth.
 # - Forces GEMINI_API_KEY and OPENROUTER_API_KEY blank so raw upstream keys never

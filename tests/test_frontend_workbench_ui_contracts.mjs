@@ -269,9 +269,9 @@ test('Workbench Design System: DESIGN.md, self-hosted OFL fonts, 5 OKLCH studio 
   assert.match(html, /id="setting-model-cards"/);
   assert.match(html, /id="setting-schedule-time"/);
   assert.match(html, /id="auth-setup-heading"[^>]*class="[^"]*\bsr-only\b/);
-  assert.match(stylesCss, /\.tp-ch-bar\{[^}]*flex-wrap:nowrap/);
+  assert.match(stylesCss, /\.tp-ch-bar\{[^}]*flex-direction:column/);
   assert.match(stylesCss, /\.tp-ch-pub\{[^}]*text-overflow:ellipsis/);
-  assert.match(stylesCss, /\.tp-ch-actions,\.tp-ch-link\{[^}]*flex-shrink:0|\.tp-ch-actions\{[^}]*flex-shrink:0/);
+  assert.match(stylesCss, /\.tp-ch-actions\{[^}]*flex-wrap:wrap/);
   assert.match(stylesCss, /\(max-width:\s*640px\)\{[\s\S]*?\.tp-nav-cluster\{[^}]*overflow-x:auto/);
   assert.ok(
     html.indexOf('id="system-provenance-drawer"') < html.indexOf('id="ep-legacy-status"'),
