@@ -16,7 +16,7 @@ A self-hosted audio briefing studio that turns curated engineering feeds into ci
 </div>
 
 > [!IMPORTANT]
-> **Fail-closed by default:** TechPulse OS ships with an empty public source allowlist (`src/acquisition/profiles.json`) and blocks general article fetching unless you explicitly opt into `homelab` mode. For production and homelab hosts, route all LLM and TTS traffic through loopback [`llm-keygate`](DEPLOYMENT.md#zero-secret-homelab-deployment-recommended) so upstream API keys never enter container env files or SQLite.
+> **Fail-closed by default:** TechPulse OS ships with an empty public source allowlist (`src/acquisition/profiles.json`) and blocks general article fetching unless you explicitly opt into `homelab` mode. For production and self-hosted deployments, route all LLM and TTS traffic through loopback [`llm-keygate`](DEPLOYMENT.md#zero-secret-self-hosted-deployment-recommended) so upstream API keys never enter container env files or SQLite.
 
 ## Why TechPulse OS?
 
@@ -110,7 +110,7 @@ Deploy on Linux with Docker Compose and host-local `llm-keygate` (zero API keys 
 ```mermaid
 flowchart LR
   accTitle: TechPulse OS data and trust-boundary flow
-  accDescr: Six TLDR editions feed SSRF-safe HTTPS extraction into SQLite StateStore, which supplies two-host script and TTS synthesis through loopback llm-keygate and serves the FastAPI Studio UI backed by 0600 homelab chat memory.
+  accDescr: Six TLDR editions feed SSRF-safe HTTPS extraction into SQLite StateStore, which supplies two-host script and TTS synthesis through loopback llm-keygate and serves the FastAPI Studio UI backed by 0600 local chat memory.
   subgraph Sources["1. Acquisition"]
     TLDR["TLDR Editions (6)"]
     FETCH["SSRF-Safe HTTPS Fetch"]
@@ -118,7 +118,7 @@ flowchart LR
 
   subgraph Core["2. Evidence & State"]
     STORE["SQLite StateStore & Saved Articles"]
-    CHATMEM["Homelab Chat Memory (0600 JSON)"]
+    CHATMEM["Local Chat Memory (0600 JSON)"]
   end
 
   subgraph AI["3. Synthesis & Audio"]
@@ -150,7 +150,7 @@ flowchart LR
 | `TECHPULSE_DEPLOYMENT_PROFILE` | `homelab` | `homelab` or fail-closed `public` mode |
 | `TECHPULSE_HOMELAB_GENERAL_FETCH` | `0` | Opt-in SSRF-safe HTTPS fetch (`1` or `true` in `homelab`) |
 | `TECHPULSE_TLDR_DISCOVERY` | `pilot` | `pilot` (`ai`, `infosec`), `all` (6 editions), or `disabled` |
-| `TECHPULSE_HOMELAB_WINDOW_DAYS` | `14` | Candidate window clamped `7..30` (`7` outside homelab) |
+| `TECHPULSE_HOMELAB_WINDOW_DAYS` | `14` | Candidate window clamped `7..30` (`7` outside self-hosted mode) |
 | `TECHPULSE_LLM_KEYGATE_ENABLED` | `0` | Route all LLM/TTS calls through loopback `llm-keygate` |
 | `TECHPULSE_PRIVATE_HTTP_OPT_IN` | `0` | Allow loopback/private HTTP with transport warning |
 | `TECHPULSE_AUTH_SECURITY_ACCEPTED` | `false` | Enable mutating sole-admin `/auth/*` routes after review |
@@ -161,6 +161,7 @@ See [DEPLOYMENT.md](DEPLOYMENT.md#environment-variables) for the complete refere
 
 ## Documentation
 
+- [Sample Episode](examples/sample-episode/) — Sanitized synthetic Episode 148 bundle (`episode-148.json`, `reading-notes.md`, `producer-ai-qa-sample.json`).
 - [DEPLOYMENT.md](DEPLOYMENT.md) — Zero-secret `llm-keygate`, Dockge, GHCR images, backups, and troubleshooting.
 - [DESIGN.md](DESIGN.md) — Direction C design system, 6 OKLCH themes, self-hosted fonts, and UI layout specs.
 - [TESTING.md](TESTING.md) — CI parity suite (`883` Python tests, `136` Node tests), CSS drift gate, and Docker build.

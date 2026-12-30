@@ -1,0 +1,152 @@
+{
+  "schema_version": 1,
+  "episode_id": "ep-148",
+  "turns": [
+    {
+      "turn_id": "att-148-01",
+      "attempt_id": "att-148-01",
+      "request_id": "req-148-01",
+      "episode_id": "ep-148",
+      "question": "How do Episode 148 sources reduce risk in autonomous coding agents and service-mesh workloads?",
+      "answer": "### Bounded Agentic Execution\nEnforcing deterministic per-turn tool budgets and explicit schema-checked handoffs prevents runaway agent loops while reducing median token spend by 41 percent across multi-repository refactoring workloads [1]. Hard call ceilings pair with structured rejection errors so agents halt cleanly instead of issuing speculative retries [1].\n\n### Short-Lived Workload Identity\nFor service-mesh workloads, short-lived X.509 SPIFFE SVIDs rotate automatically every 30 minutes over mTLS via local workload APIs [2]. This eliminates static bearer secrets from container environment variables and caps exposure windows after host compromise [2].",
+      "completed": true,
+      "citations": [
+        {
+          "index": 1,
+          "passage_id": "psg-148-ai-01-p1",
+          "article_id": "art-148-ai-01",
+          "version_id": "ver-148-ai-01",
+          "title": "Bounded Tool-Calling Budgets for Autonomous Coding Agents",
+          "source_url": "https://ai-systems.example.org/bounded-tool-budgets",
+          "excerpt": "Enforcing deterministic per-turn tool budgets and explicit schema-checked handoffs prevents runaway agent loops while reducing median token spend by 41 percent across multi-repository refactoring workloads."
+        },
+        {
+          "index": 2,
+          "passage_id": "psg-148-sec-01-p1",
+          "article_id": "art-148-sec-01",
+          "version_id": "ver-148-sec-01",
+          "title": "Zero-Trust Workload Identity with 30-Minute SPIFFE SVID Rotation",
+          "source_url": "https://security-eng.example.org/spiffe-svid-rotation",
+          "excerpt": "Short-lived X.509 SPIFFE SVIDs rotate automatically every 30 minutes over mTLS via local workload APIs, eliminating static bearer secrets from container environment variables and capping exposure windows after host compromise."
+        }
+      ],
+      "cited_article_ids": ["art-148-ai-01", "art-148-sec-01"],
+      "cited_version_ids": ["ver-148-ai-01", "ver-148-sec-01"],
+      "cited_passages": ["psg-148-ai-01-p1", "psg-148-sec-01-p1"],
+      "answer_explanation": {
+        "evidence_support": [
+          {
+            "index": 1,
+            "passage_id": "psg-148-ai-01-p1",
+            "article_id": "art-148-ai-01",
+            "title": "Bounded Tool-Calling Budgets for Autonomous Coding Agents",
+            "source_url": "https://ai-systems.example.org/bounded-tool-budgets"
+          },
+          {
+            "index": 2,
+            "passage_id": "psg-148-sec-01-p1",
+            "article_id": "art-148-sec-01",
+            "title": "Zero-Trust Workload Identity with 30-Minute SPIFFE SVID Rotation",
+            "source_url": "https://security-eng.example.org/spiffe-svid-rotation"
+          }
+        ],
+        "uncertainty": "Synthetic sample response; unverified outside the saved Episode 148 fixture passages."
+      },
+      "follow_up_questions": [
+        "How do structured rejection errors keep agents from issuing speculative retries?",
+        "What operational failure modes arise when SPIFFE SVIDs rotate every 30 minutes?"
+      ],
+      "grounding_mode": "saved_full_source",
+      "verification_status": "homelab_unverified",
+      "actual_provider": "gemini",
+      "actual_model": "gemini-3.6-flash",
+      "usage": {
+        "input_tokens": 1840,
+        "output_tokens": 128,
+        "total_tokens": 1968
+      },
+      "publisher_link": "https://ai-systems.example.org/bounded-tool-budgets",
+      "created_at_utc": "2026-12-29T06:12:00+00:00",
+      "terminal_at_utc": "2026-12-29T06:12:03+00:00"
+    },
+    {
+      "turn_id": "att-148-02",
+      "attempt_id": "att-148-02",
+      "request_id": "req-148-02",
+      "episode_id": "ep-148",
+      "question": "Building on those agent tool budgets, how do teams stop loops without breaking the workflow?",
+      "answer": "They pair hard per-turn tool-call ceilings with explicit schema-checked handoffs and structured rejection errors [1]. Instead of silently retrying failed calls in a loop, the agent receives a clear rejection signal and halts cleanly [1].",
+      "completed": true,
+      "citations": [
+        {
+          "index": 1,
+          "passage_id": "psg-148-ai-01-p1",
+          "article_id": "art-148-ai-01",
+          "version_id": "ver-148-ai-01",
+          "title": "Bounded Tool-Calling Budgets for Autonomous Coding Agents",
+          "source_url": "https://ai-systems.example.org/bounded-tool-budgets",
+          "excerpt": "Teams pair hard call ceilings with structured rejection errors so agents halt cleanly instead of issuing speculative retries."
+        }
+      ],
+      "cited_article_ids": ["art-148-ai-01"],
+      "cited_version_ids": ["ver-148-ai-01"],
+      "cited_passages": ["psg-148-ai-01-p1"],
+      "answer_explanation": {
+        "evidence_support": [
+          {
+            "index": 1,
+            "passage_id": "psg-148-ai-01-p1",
+            "article_id": "art-148-ai-01",
+            "title": "Bounded Tool-Calling Budgets for Autonomous Coding Agents",
+            "source_url": "https://ai-systems.example.org/bounded-tool-budgets"
+          }
+        ],
+        "uncertainty": "Synthetic sample response; unverified outside the saved Episode 148 fixture passages."
+      },
+      "follow_up_questions": [
+        "Which metric in Episode 148 captures the token impact of bounded tool budgets?"
+      ],
+      "grounding_mode": "saved_full_source",
+      "verification_status": "homelab_unverified",
+      "actual_provider": "gemini",
+      "actual_model": "gemini-3.6-flash",
+      "usage": {
+        "input_tokens": 2110,
+        "output_tokens": 64,
+        "total_tokens": 2174
+      },
+      "publisher_link": "https://ai-systems.example.org/bounded-tool-budgets",
+      "created_at_utc": "2026-12-29T06:13:10+00:00",
+      "terminal_at_utc": "2026-12-29T06:13:12+00:00"
+    },
+    {
+      "turn_id": "att-148-03",
+      "attempt_id": "att-148-03",
+      "request_id": "req-148-03",
+      "episode_id": "ep-148",
+      "question": "What quantum annealing hardware benchmarks did Episode 148 report?",
+      "answer": "I cannot answer this from Episode 148. The saved sources for this episode do not contain quantum annealing hardware benchmarks.",
+      "completed": true,
+      "citations": [],
+      "cited_article_ids": [],
+      "cited_version_ids": [],
+      "cited_passages": [],
+      "answer_explanation": {
+        "evidence_support": [],
+        "uncertainty": "Insufficient saved source evidence in Episode 148 to answer this question."
+      },
+      "follow_up_questions": [],
+      "grounding_mode": "saved_full_source",
+      "verification_status": "homelab_unverified",
+      "actual_provider": "gemini",
+      "actual_model": "gemini-3.6-flash",
+      "usage": {
+        "input_tokens": 2250,
+        "output_tokens": 28,
+        "total_tokens": 2278
+      },
+      "created_at_utc": "2026-12-29T06:14:05+00:00",
+      "terminal_at_utc": "2026-12-29T06:14:06+00:00"
+    }
+  ]
+}

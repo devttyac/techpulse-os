@@ -2,7 +2,7 @@
 
 Deploy and operate TechPulse OS `3.5.0` on Linux with Docker Engine `24.0+` and Docker Compose v2+. TechPulse OS runs as a single-worker (`--workers 1`) non-root container (`app`, `uid=1000`, `gid=1000`) backed by local SQLite storage and `ffmpeg`.
 
-## Zero-Secret Homelab Deployment (Recommended)
+## Zero-Secret Self-Hosted Deployment (Recommended)
 
 Route 100% of Gemini, OpenRouter, Studio Voiceover script, and Gemini 3.8 Flash TTS calls through host-local [`llm-keygate`](https://github.com/devttyac/llm-keygate) (`127.0.0.1:4195`). Upstream API keys stay on the host and never enter `.env`, container environment variables, or SQLite.
 
@@ -31,7 +31,7 @@ The 7 static routes cover Gemini streaming (`gemini-3.6-flash:streamGenerateCont
 cp .env.example .env
 ```
 
-Set the required homelab options in `.env`:
+Set the required self-hosted options in `.env`:
 
 ```env
 HOST_URL=https://techpulse.example.com
@@ -118,7 +118,7 @@ services:
       - /etc/llm-keygate/callers/techpulse.token:/run/secrets/techpulse.token:ro
 ```
 
-## Direct-Key Homelab Option
+## Direct-Key Self-Hosted Option
 
 If you run without `llm-keygate`, launch `docker-compose.yml` directly:
 
@@ -158,7 +158,7 @@ Set `TECHPULSE_DEPLOYMENT_PROFILE=public` for shared or internet-facing hosts:
 | `TECHPULSE_DEPLOYMENT_PROFILE` | `homelab` | Explicit `homelab` or `public`. Always set explicitly (see [SECURITY.md](SECURITY.md#known-implementation-notes)). |
 | `TECHPULSE_HOMELAB_GENERAL_FETCH` | `0` | Set `1` (or `true`) with explicit `homelab` profile to enable SSRF-safe HTTPS fetch (`32` max candidates, `2 MB` wire / `4 MB` decompressed, `trafilatura`). |
 | `TECHPULSE_TLDR_DISCOVERY` | `pilot` | `pilot` (`ai`, `infosec`), `all` (6 editions: `ai`, `infosec`, `data`, `devops`, `it`, `dev`), or `disabled`. |
-| `TECHPULSE_HOMELAB_WINDOW_DAYS` | `14` | Candidate lookback window in homelab mode, clamped `7..30` (strictly `7` outside homelab). |
+| `TECHPULSE_HOMELAB_WINDOW_DAYS` | `14` | Candidate lookback window in self-hosted mode, clamped `7..30` (strictly `7` outside `homelab` profile). |
 | `TECHPULSE_STUDIO_VOICEOVER` | `1` | Toggle two-host Studio Voiceover dialogue synthesis. |
 | `TECHPULSE_STUDIO_VOICE_MALE` | `Puck` | Default Gemini prebuilt voice for Marcus (30 selectable voices). |
 | `TECHPULSE_STUDIO_VOICE_FEMALE` | `Kore` | Default Gemini prebuilt voice for Elena (30 selectable voices). |
@@ -169,8 +169,8 @@ Set `TECHPULSE_DEPLOYMENT_PROFILE=public` for shared or internet-facing hosts:
 | `TECHPULSE_KEYGATE_CALLER_TOKEN_FILE` | `/run/secrets/techpulse.token` | Path inside the container to the read-only `0440` caller token. |
 | `API_SECRET_KEY` | empty | Shared secret for scripted `X-API-Key` access to `/api/*`. |
 | `GEMINI_API_KEY` / `OPENROUTER_API_KEY` | empty | Direct upstream keys (blanked automatically in `docker-compose.keygate.yml`). |
-| `TECHPULSE_BOOTSTRAP_TOKEN` / `*_FILE` | empty | First-time admin bootstrap token (omit in homelab opt-in for one-time first-user claim). |
-| `TECHPULSE_MFA_ENCRYPTION_KEY` / `*_FILE` | empty | 64-hex AES-256-GCM key for TOTP seeds (auto-generated at `0600` in homelab opt-in). |
+| `TECHPULSE_BOOTSTRAP_TOKEN` / `*_FILE` | empty | First-time admin bootstrap token (omit in self-hosted opt-in for one-time first-user claim). |
+| `TECHPULSE_MFA_ENCRYPTION_KEY` / `*_FILE` | empty | 64-hex AES-256-GCM key for TOTP seeds (auto-generated at `0600` in self-hosted opt-in). |
 | `TECHPULSE_PROVIDER_KEY_ENCRYPTION_KEY` | empty | 64-hex key for encrypting provider keys stored in direct-key mode. |
 | `TECHPULSE_CHAT_T57_RECEIPT_FILE` | empty | `0600` non-symlink T57 evaluation receipt required in `public` mode for chat. |
 | `TECHPULSE_GENERATION_T57_RECEIPT_FILE` | empty | `0600` non-symlink T57 evaluation receipt required in `public` mode for generation. |
@@ -202,7 +202,7 @@ Important subdirectories inside `STORAGE_DIR`:
 
 - `state/` — SQLite `StateStore`, lifecycle metadata, and auto-generated `mfa_encryption.key` (`0600`).
 - `audio/` and `episodes/` — Rendered MP3 files and episode JSON payloads.
-- `homelab_chat/<episode_id>.json` — Per-episode multi-turn homelab chat memory (`0600`, max `20` turns / `256 KiB`), separate from TP20 `StateStore` `chat_attempts`.
+- `homelab_chat/<episode_id>.json` — Per-episode multi-turn local chat memory (`0600`, max `20` turns / `256 KiB`), separate from TP20 `StateStore` `chat_attempts`.
 - `runs.jsonl`, `audit.jsonl`, `latest_source_health.json` — Durable operational logs and recorded source-health snapshot.
 
 ### Backing Up a Single Episode Folder Safely

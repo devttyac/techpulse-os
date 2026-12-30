@@ -1,0 +1,283 @@
+{
+  "id": "ep-148",
+  "episode_number": 148,
+  "date": "2026-12-29",
+  "title": "Agentic Tool Budgets, Zero-Trust SPIFFE Mesh & eBPF Latency",
+  "summary": "Eight-domain daily engineering briefing covering bounded agentic tool budgets, cell-based Kubernetes control planes, non-blocking Iceberg compaction, 30-minute SPIFFE SVID rotation, eBPF tail-latency profiling, Merkle attestation planes, commitment-aware GPU autoscaling, and cryptographic audit trails.",
+  "duration": "04:32",
+  "total_seconds": 272,
+  "hosts": "Marcus (Puck) & Elena (Kore)",
+  "voiceover": {
+    "mode": "studio_two_host",
+    "label": "Studio Two-Host (Marcus/Puck & Elena/Kore)",
+    "male_host": "Marcus",
+    "female_host": "Elena",
+    "male_voice": "Puck",
+    "female_voice": "Kore",
+    "audio_format": "mp3 24kHz mono 128kbps libmp3lame",
+    "trailing_silence_seconds": 0.85
+  },
+  "chapters": [
+    {
+      "index": 1,
+      "domain_id": "ai",
+      "domain_label": "AI & Agents",
+      "cue": "00:00",
+      "seconds": 0,
+      "duration_seconds": 34,
+      "title": "Bounded Tool-Calling Budgets for Autonomous Coding Agents",
+      "source_url": "https://ai-systems.example.org/bounded-tool-budgets",
+      "article_id": "art-148-ai-01",
+      "version_id": "ver-148-ai-01"
+    },
+    {
+      "index": 2,
+      "domain_id": "cloud",
+      "domain_label": "Cloud & Platforms",
+      "cue": "00:34",
+      "seconds": 34,
+      "duration_seconds": 34,
+      "title": "Cell-Based Control Planes for Multi-Region Kubernetes Upgrades",
+      "source_url": "https://cloud-eng.example.org/cell-based-control-planes",
+      "article_id": "art-148-cloud-01",
+      "version_id": "ver-148-cloud-01"
+    },
+    {
+      "index": 3,
+      "domain_id": "data",
+      "domain_label": "Data & Lakehouse",
+      "cue": "01:08",
+      "seconds": 68,
+      "duration_seconds": 34,
+      "title": "Iceberg Catalog Compaction Without Streaming Write Stalls",
+      "source_url": "https://data-infra.example.org/iceberg-catalog-compaction",
+      "article_id": "art-148-data-01",
+      "version_id": "ver-148-data-01"
+    },
+    {
+      "index": 4,
+      "domain_id": "sec",
+      "domain_label": "Zero Trust",
+      "cue": "01:42",
+      "seconds": 102,
+      "duration_seconds": 34,
+      "title": "Zero-Trust Workload Identity with 30-Minute SPIFFE SVID Rotation",
+      "source_url": "https://security-eng.example.org/spiffe-svid-rotation",
+      "article_id": "art-148-sec-01",
+      "version_id": "ver-148-sec-01"
+    },
+    {
+      "index": 5,
+      "domain_id": "devops",
+      "domain_label": "SRE & eBPF",
+      "cue": "02:16",
+      "seconds": 136,
+      "duration_seconds": 34,
+      "title": "eBPF Tail-Latency Profiling Under Production Burst Loads",
+      "source_url": "https://sre-notes.example.org/ebpf-tail-latency",
+      "article_id": "art-148-devops-01",
+      "version_id": "ver-148-devops-01"
+    },
+    {
+      "index": 6,
+      "domain_id": "arch",
+      "domain_label": "Distributed",
+      "cue": "02:50",
+      "seconds": 170,
+      "duration_seconds": 34,
+      "title": "Deterministic Merkle Attestation Planes for Regional Consensus",
+      "source_url": "https://distributed-sys.example.org/merkle-attestation-planes",
+      "article_id": "art-148-arch-01",
+      "version_id": "ver-148-arch-01"
+    },
+    {
+      "index": 7,
+      "domain_id": "finops",
+      "domain_label": "FinOps",
+      "cue": "03:24",
+      "seconds": 204,
+      "duration_seconds": 34,
+      "title": "Commitment-Aware Autoscaling for Mixed GPU Inference Pools",
+      "source_url": "https://finops-lab.example.org/gpu-autoscaling",
+      "article_id": "art-148-finops-01",
+      "version_id": "ver-148-finops-01"
+    },
+    {
+      "index": 8,
+      "domain_id": "gov",
+      "domain_label": "AI Governance",
+      "cue": "03:58",
+      "seconds": 238,
+      "duration_seconds": 34,
+      "title": "Cryptographic Audit Trails for Regulated AI Decision Pipelines",
+      "source_url": "https://ai-gov.example.org/cryptographic-audit-trails",
+      "article_id": "art-148-gov-01",
+      "version_id": "ver-148-gov-01"
+    }
+  ],
+  "source_units": [
+    {
+      "article_id": "art-148-ai-01",
+      "version_id": "ver-148-ai-01",
+      "domain_id": "ai",
+      "domain_label": "AI & Agents",
+      "title": "Bounded Tool-Calling Budgets for Autonomous Coding Agents",
+      "source_url": "https://ai-systems.example.org/bounded-tool-budgets",
+      "published_date": "2026-12-28",
+      "summary": "Platform teams cap autonomous coding agents with per-turn tool-call limits, strict schema validation between handoffs, and automatic circuit breakers when retry depth exceeds policy thresholds.",
+      "passage_ids": ["psg-148-ai-01-p1"]
+    },
+    {
+      "article_id": "art-148-cloud-01",
+      "version_id": "ver-148-cloud-01",
+      "domain_id": "cloud",
+      "domain_label": "Cloud & Platforms",
+      "title": "Cell-Based Control Planes for Multi-Region Kubernetes Upgrades",
+      "source_url": "https://cloud-eng.example.org/cell-based-control-planes",
+      "published_date": "2026-12-28",
+      "summary": "Partitioning Kubernetes control planes into isolated regional cells limits upgrade blast radius to a single tenant shard while keeping automated canary rollbacks deterministic.",
+      "passage_ids": ["psg-148-cloud-01-p1"]
+    },
+    {
+      "article_id": "art-148-data-01",
+      "version_id": "ver-148-data-01",
+      "domain_id": "data",
+      "domain_label": "Data & Lakehouse",
+      "title": "Iceberg Catalog Compaction Without Streaming Write Stalls",
+      "source_url": "https://data-infra.example.org/iceberg-catalog-compaction",
+      "published_date": "2026-12-28",
+      "summary": "Decoupled snapshot compaction queues merge small streaming Parquet files out of band and swap catalog pointers atomically using optimistic concurrency checks.",
+      "passage_ids": ["psg-148-data-01-p1"]
+    },
+    {
+      "article_id": "art-148-sec-01",
+      "version_id": "ver-148-sec-01",
+      "domain_id": "sec",
+      "domain_label": "Zero Trust",
+      "title": "Zero-Trust Workload Identity with 30-Minute SPIFFE SVID Rotation",
+      "source_url": "https://security-eng.example.org/spiffe-svid-rotation",
+      "published_date": "2026-12-28",
+      "summary": "Replacing static service API tokens with short-lived X.509 SPIFFE Verifiable Identity Documents rotated every 30 minutes cuts credential dwell time across service-mesh workloads.",
+      "passage_ids": ["psg-148-sec-01-p1"]
+    },
+    {
+      "article_id": "art-148-devops-01",
+      "version_id": "ver-148-devops-01",
+      "domain_id": "devops",
+      "domain_label": "SRE & eBPF",
+      "title": "eBPF Tail-Latency Profiling Under Production Burst Loads",
+      "source_url": "https://sre-notes.example.org/ebpf-tail-latency",
+      "published_date": "2026-12-28",
+      "summary": "Kernel-level eBPF histograms isolate lock contention and scheduler queueing spikes during traffic bursts with sub-1 percent CPU overhead and zero application recompilation.",
+      "passage_ids": ["psg-148-devops-01-p1"]
+    },
+    {
+      "article_id": "art-148-arch-01",
+      "version_id": "ver-148-arch-01",
+      "domain_id": "arch",
+      "domain_label": "Distributed",
+      "title": "Deterministic Merkle Attestation Planes for Regional Consensus",
+      "source_url": "https://distributed-sys.example.org/merkle-attestation-planes",
+      "published_date": "2026-12-28",
+      "summary": "Signed Merkle tree checkpoints allow geo-distributed storage nodes to detect state divergence in logarithmic round trips before quorum failover completes.",
+      "passage_ids": ["psg-148-arch-01-p1"]
+    },
+    {
+      "article_id": "art-148-finops-01",
+      "version_id": "ver-148-finops-01",
+      "domain_id": "finops",
+      "domain_label": "FinOps",
+      "title": "Commitment-Aware Autoscaling for Mixed GPU Inference Pools",
+      "source_url": "https://finops-lab.example.org/gpu-autoscaling",
+      "published_date": "2026-12-28",
+      "summary": "Routing baseline inference requests to reserved GPU capacity while spilling burst batches to spot pools lowers blended cost per million tokens without breaking latency SLOs.",
+      "passage_ids": ["psg-148-finops-01-p1"]
+    },
+    {
+      "article_id": "art-148-gov-01",
+      "version_id": "ver-148-gov-01",
+      "domain_id": "gov",
+      "domain_label": "AI Governance",
+      "title": "Cryptographic Audit Trails for Regulated AI Decision Pipelines",
+      "source_url": "https://ai-gov.example.org/cryptographic-audit-trails",
+      "published_date": "2026-12-28",
+      "summary": "Append-only hash-chained decision logs bind model version digests, input policy hashes, and human override approvals so compliance reviews can verify provenance offline.",
+      "passage_ids": ["psg-148-gov-01-p1"]
+    }
+  ],
+  "passages_by_id": {
+    "psg-148-ai-01-p1": {
+      "passage_id": "psg-148-ai-01-p1",
+      "article_id": "art-148-ai-01",
+      "version_id": "ver-148-ai-01",
+      "domain_id": "ai",
+      "title": "Bounded Tool-Calling Budgets for Autonomous Coding Agents",
+      "source_url": "https://ai-systems.example.org/bounded-tool-budgets",
+      "text": "Enforcing deterministic per-turn tool budgets and explicit schema-checked handoffs prevents runaway agent loops while reducing median token spend by 41 percent across multi-repository refactoring workloads. Teams pair hard call ceilings with structured rejection errors so agents halt cleanly instead of issuing speculative retries."
+    },
+    "psg-148-cloud-01-p1": {
+      "passage_id": "psg-148-cloud-01-p1",
+      "article_id": "art-148-cloud-01",
+      "version_id": "ver-148-cloud-01",
+      "domain_id": "cloud",
+      "title": "Cell-Based Control Planes for Multi-Region Kubernetes Upgrades",
+      "source_url": "https://cloud-eng.example.org/cell-based-control-planes",
+      "text": "Each regional cell hosts its own etcd quorum and API server pool sized for 20 percent tenant capacity, allowing staged control-plane upgrades to soak for 24 hours per wave before advancing."
+    },
+    "psg-148-data-01-p1": {
+      "passage_id": "psg-148-data-01-p1",
+      "article_id": "art-148-data-01",
+      "version_id": "ver-148-data-01",
+      "domain_id": "data",
+      "title": "Iceberg Catalog Compaction Without Streaming Write Stalls",
+      "source_url": "https://data-infra.example.org/iceberg-catalog-compaction",
+      "text": "Background compaction workers read committed snapshots at low I/O priority and retry only the affected partition manifest when a concurrent streaming writer advances the table pointer."
+    },
+    "psg-148-sec-01-p1": {
+      "passage_id": "psg-148-sec-01-p1",
+      "article_id": "art-148-sec-01",
+      "version_id": "ver-148-sec-01",
+      "domain_id": "sec",
+      "title": "Zero-Trust Workload Identity with 30-Minute SPIFFE SVID Rotation",
+      "source_url": "https://security-eng.example.org/spiffe-svid-rotation",
+      "text": "Short-lived X.509 SPIFFE SVIDs rotate automatically every 30 minutes over mTLS via local workload APIs, eliminating static bearer secrets from container environment variables and capping exposure windows after host compromise."
+    },
+    "psg-148-devops-01-p1": {
+      "passage_id": "psg-148-devops-01-p1",
+      "article_id": "art-148-devops-01",
+      "version_id": "ver-148-devops-01",
+      "domain_id": "devops",
+      "title": "eBPF Tail-Latency Profiling Under Production Burst Loads",
+      "source_url": "https://sre-notes.example.org/ebpf-tail-latency",
+      "text": "Attaching eBPF tracepoints to socket send queues and futex wait paths exposes p99 tail-latency regressions caused by noisy-neighbor CPU throttling without adding heap allocations to hot paths."
+    },
+    "psg-148-arch-01-p1": {
+      "passage_id": "psg-148-arch-01-p1",
+      "article_id": "art-148-arch-01",
+      "version_id": "ver-148-arch-01",
+      "domain_id": "arch",
+      "title": "Deterministic Merkle Attestation Planes for Regional Consensus",
+      "source_url": "https://distributed-sys.example.org/merkle-attestation-planes",
+      "text": "By exchanging signed root hashes every heartbeat interval, regional replicas prove state equivalence immediately and stream only diverging leaf ranges during recovery."
+    },
+    "psg-148-finops-01-p1": {
+      "passage_id": "psg-148-finops-01-p1",
+      "article_id": "art-148-finops-01",
+      "version_id": "ver-148-finops-01",
+      "domain_id": "finops",
+      "title": "Commitment-Aware Autoscaling for Mixed GPU Inference Pools",
+      "source_url": "https://finops-lab.example.org/gpu-autoscaling",
+      "text": "A commitment-aware scheduler saturates reserved A100 nodes first, triggers scale-out to spot pools only above 78 percent queue depth, and drains spot replicas gracefully once bursts subside."
+    },
+    "psg-148-gov-01-p1": {
+      "passage_id": "psg-148-gov-01-p1",
+      "article_id": "art-148-gov-01",
+      "version_id": "ver-148-gov-01",
+      "domain_id": "gov",
+      "title": "Cryptographic Audit Trails for Regulated AI Decision Pipelines",
+      "source_url": "https://ai-gov.example.org/cryptographic-audit-trails",
+      "text": "Each automated decision appends a signed record referencing the exact model digest, active policy bundle hash, and reviewer approval identifier so independent auditors can verify chain integrity offline."
+    }
+  },
+  "note": "Synthetic public sample matching README Studio v2 screenshots; contains zero auth state, secrets, or third-party copyrighted article text."
+}
